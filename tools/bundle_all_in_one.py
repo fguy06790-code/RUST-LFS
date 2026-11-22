@@ -54,6 +54,8 @@ EMBED_FILES = [
     ("branding/os-release", "branding/os-release", 0o644),
     ("branding/seal-ascii.txt", "branding/seal-ascii.txt", 0o644),
     ("branding/install-branding.sh", "branding/install-branding.sh", 0o755),
+    ("lfs-plasma/lib/env.sh", "lfs-plasma/lib/env.sh", 0o755),
+    ("lfs-plasma/05-make-image.sh", "lfs-plasma/05-make-image.sh", 0o755),
 ]
 
 
@@ -137,8 +139,14 @@ set -eu
 : "${WITH_PELOADER:=1}"
 : "${WITH_PELOADER_GUI:=1}"
 : "${LIVE_HOST:=0}"               # Set 1 (--live) to run seal/rust/peloader directly on host instead of chroot
+: "${LOOP_BUILD_IMG:=}"           # Optional sparse loopback build disk image (no host repartitioning!)
+: "${LOOP_BUILD_SIZE:=70G}"
+: "${MAKE_IMAGE:=}"               # Optional final bootable image format: raw | qcow2 | vdi | vmdk | iso
+: "${IMAGE_SIZE:=20G}"
+: "${IMAGE_OUT:=}"
 
 ONLY_STAGE=""
+BUILD_LOOP_DEV=""
 
 export LFS LFS_TGT LFS_INIT KF6_PREFIX QT6DIR PREFIX DESTDIR JOBS MAKEFLAGS
 
@@ -153,7 +161,7 @@ OPTIONS:
     --lfs <path>            Target LFS mountpoint (default: /mnt/lfs)
     --init <systemd|sysv>   Init system for LFS/BLFS (default: systemd)
     --jobs <N>              Parallel build jobs (default: nproc)
-    --only-stage <stage>    Run one stage: host | fetch | lfs | deps | plasma | seal | rust | peloader
+    --only-stage <stage>    Run one stage: host | fetch | lfs | deps | plasma | seal | rust | peloader | image
     --skip-host-deps        Skip host OS package manager install in stage 00
     --no-seal               Skip building/installing the `seal` Rust package manager
     --no-rust-lfs           Skip uutils / sudo-rs / ntpd-rs stage
@@ -164,6 +172,11 @@ OPTIONS:
     --prefix <path>         Prefix for seal/rust/peloader installs (default: /usr)
     --destdir <path>        Staging root for --live seal/rust/peloader installs
     --live                  Run seal/rust/peloader stage directly on current OS instead of $LFS chroot
+    --loop-build <img.raw>  Build inside a sparse loopback ext4 image mounted at $LFS (no real partition needed!)
+    --loop-size <size>      Loopback build workspace image size (default: 70G)
+    --make-image <fmt>      Pack bootable Seal Linux image at end: raw | qcow2 | vdi | vmdk | iso
+    --image-size <size>     Output bootable disk image size (default: 20G)
+    --image-out <path>      Output bootable image filename
     --offline               Pass --offline to Cargo where supported
     --yes                   Confirm full non-interactive LFS build into $LFS (AUTO_BUILD=1)
     --dry-run               Print every command without modifying host or disk
@@ -174,10 +187,11 @@ STAGES (strict dependency-first order):
     01 fetch     Download official LFS wget-list/md5sums, jhalfs & BLFS XML book
     02 lfs       Build base LFS Chapters 4-8 via jhalfs + mount VKFS
     03 deps      Install ALL BLFS Plasma dependencies FIRST (Layers 1 -> 4) & verify pkg-config
-    04 plasma    Build KDE Frameworks 6 -> KDE Plasma 6 -> SDDM -> Konsole/Dolphin/Kate
-    05 seal      Extract & build embedded `seal` Rust package manager + Sealfile recipes
+    04 plasma    Build KDE Frameworks 6 -> KDE Plasma 6 -> SDDM -> Konsole/Dolphin/Kate + Seal branding
+    05 seal      Extract & build embedded 'seal' Rust package manager + Sealfile recipes
     06 rust      Build Rust userspace (uutils, sudo-rs, ntpd-rs) + install CONFIG_RUST kernel helper
-    07 peloader  Build & pack Rust PE32+ loader + X11 GUI plugin (registered via `seal` when available)
+    07 peloader  Build & pack Rust PE32+ loader + X11 GUI plugin (registered via 'seal' when available)
+    08 image     Pack $LFS into a bootable UEFI .img/.qcow2/.vdi/.vmdk/.iso (with --make-image or --only-stage image)
 EOF
 }
 
@@ -197,6 +211,11 @@ while [ $# -gt 0 ]; do
         --prefix)           PREFIX="${2:?--prefix requires a path}"; shift 2 ;;
         --destdir)          DESTDIR="${2:?--destdir requires a path}"; shift 2 ;;
         --live)             LIVE_HOST=1; shift ;;
+        --loop-build)       LOOP_BUILD_IMG="${2:?--loop-build requires a file path}"; shift 2 ;;
+        --loop-size)        LOOP_BUILD_SIZE="${2:?--loop-size requires a size}"; shift 2 ;;
+        --make-image)       MAKE_IMAGE="${2:?--make-image requires raw|qcow2|vdi|vmdk|iso}"; shift 2 ;;
+        --image-size)       IMAGE_SIZE="${2:?--image-size requires a size}"; shift 2 ;;
+        --image-out)        IMAGE_OUT="${2:?--image-out requires a path}"; shift 2 ;;
         --offline)          OFFLINE=1; shift ;;
         --yes)              AUTO_BUILD=1; shift ;;
         --dry-run)          DRY_RUN=1; shift ;;
@@ -256,6 +275,31 @@ unmount_vkfs() {
     for mp in "${LFS}/dev/pts" "${LFS}/dev" "${LFS}/run" "${LFS}/proc" "${LFS}/sys"; do
         mountpoint -q "${mp}" 2>/dev/null && umount -l "${mp}" || true
     done
+    if [ -n "${BUILD_LOOP_DEV}" ]; then
+        mountpoint -q "${LFS}" 2>/dev/null && umount -l "${LFS}" || true
+        losetup -d "${BUILD_LOOP_DEV}" 2>/dev/null || true
+        BUILD_LOOP_DEV=""
+    fi
+}
+
+setup_loop_build_disk() {
+    [ -n "${LOOP_BUILD_IMG}" ] || return 0
+    require_root
+    log "Setting up sparse loopback build disk (${LOOP_BUILD_SIZE}) -> ${LOOP_BUILD_IMG} mounted at ${LFS}"
+    run_cmd mkdir -pv "${LFS}"
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] truncate -s %s %s && mkfs.ext4 -F -L SEALBUILD %s\n' "${LOOP_BUILD_SIZE}" "${LOOP_BUILD_IMG}" "${LOOP_BUILD_IMG}"
+        printf '[dry-run] losetup --find --show %s && mount <loop> %s\n' "${LOOP_BUILD_IMG}" "${LFS}"
+        return 0
+    fi
+    if [ ! -f "${LOOP_BUILD_IMG}" ]; then
+        truncate -s "${LOOP_BUILD_SIZE}" "${LOOP_BUILD_IMG}"
+        mkfs.ext4 -F -L SEALBUILD "${LOOP_BUILD_IMG}"
+    fi
+    if ! mountpoint -q "${LFS}"; then
+        BUILD_LOOP_DEV="$(losetup --find --show "${LOOP_BUILD_IMG}")"
+        mount "${BUILD_LOOP_DEV}" "${LFS}"
+    fi
 }
 
 lfs_chroot() {
@@ -929,6 +973,36 @@ stage_peloader() {
 }
 
 # =============================================================================
+# STAGE 08: PACK BOOTABLE SEAL LINUX IMAGE (.img / .qcow2 / .vdi / .vmdk / .iso)
+# =============================================================================
+stage_image() {
+    require_root
+    _fmt="${MAKE_IMAGE:-raw}"
+    log "Stage 08: Packing bootable Seal Linux image (format=${_fmt}, size=${IMAGE_SIZE})..."
+    _img_tools="${LFS_WORK}/img-tools"
+    extract_embedded_sources "${_img_tools}"
+    if [ "${DRY_RUN}" = "1" ]; then
+        if [ -n "${IMAGE_OUT}" ]; then
+            printf '[dry-run] sh %s/lfs-plasma/05-make-image.sh --lfs %s --format %s --size %s --out %s\n' \
+                "${_img_tools}" "${LFS}" "${_fmt}" "${IMAGE_SIZE}" "${IMAGE_OUT}"
+        else
+            printf '[dry-run] sh %s/lfs-plasma/05-make-image.sh --lfs %s --format %s --size %s\n' \
+                "${_img_tools}" "${LFS}" "${_fmt}" "${IMAGE_SIZE}"
+        fi
+        log "Stage 08 complete."
+        return 0
+    fi
+    if [ -n "${IMAGE_OUT}" ]; then
+        LFS="${LFS}" DRY_RUN="${DRY_RUN}" sh "${_img_tools}/lfs-plasma/05-make-image.sh" \
+            --lfs "${LFS}" --format "${_fmt}" --size "${IMAGE_SIZE}" --out "${IMAGE_OUT}"
+    else
+        LFS="${LFS}" DRY_RUN="${DRY_RUN}" sh "${_img_tools}/lfs-plasma/05-make-image.sh" \
+            --lfs "${LFS}" --format "${_fmt}" --size "${IMAGE_SIZE}"
+    fi
+    log "Stage 08 complete."
+}
+
+# =============================================================================
 # EMBEDDED RUST PE LOADER + KERNEL CONFIG SOURCES (PLAINTEXT)
 # =============================================================================
 '''
@@ -939,7 +1013,9 @@ SCRIPT_FOOTER = r'''
 # =============================================================================
 trap unmount_vkfs EXIT INT TERM
 
-log "LFS=${LFS} INIT=${LFS_INIT} JOBS=${JOBS} SEAL=${WITH_SEAL} RUST_LFS=${WITH_RUST_LFS} PELOADER=${WITH_PELOADER} GUI=${WITH_PELOADER_GUI} LIVE=${LIVE_HOST} DRY_RUN=${DRY_RUN}"
+log "LFS=${LFS} INIT=${LFS_INIT} JOBS=${JOBS} SEAL=${WITH_SEAL} RUST_LFS=${WITH_RUST_LFS} PELOADER=${WITH_PELOADER} GUI=${WITH_PELOADER_GUI} MAKE_IMAGE=${MAKE_IMAGE:-none} LOOP_BUILD=${LOOP_BUILD_IMG:-none} LIVE=${LIVE_HOST} DRY_RUN=${DRY_RUN}"
+
+setup_loop_build_disk
 
 run_stage() {
     case "$1" in
@@ -951,7 +1027,8 @@ run_stage() {
         seal)     stage_seal ;;
         rust)     stage_rust ;;
         peloader) stage_peloader ;;
-        *)        die "unknown stage '$1' (expected host, fetch, lfs, deps, plasma, seal, rust, or peloader)" ;;
+        image)    stage_image ;;
+        *)        die "unknown stage '$1' (expected host, fetch, lfs, deps, plasma, seal, rust, peloader, or image)" ;;
     esac
 }
 
@@ -961,6 +1038,9 @@ else
     for _st in host fetch lfs deps plasma seal rust peloader; do
         run_stage "${_st}"
     done
+    if [ -n "${MAKE_IMAGE}" ]; then
+        run_stage image
+    fi
 fi
 
 log "All requested stages finished."

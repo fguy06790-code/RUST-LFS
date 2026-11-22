@@ -10,6 +10,9 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 . "${SCRIPT_DIR}/lib/env.sh"
 
 ONLY_STAGE=""
+MAKE_IMAGE=""
+IMAGE_SIZE="${IMAGE_SIZE:-20G}"
+IMAGE_OUT="${IMAGE_OUT:-}"
 
 usage() {
     cat << 'EOF'
@@ -22,10 +25,13 @@ OPTIONS:
     --lfs <path>            Target LFS root mountpoint (default: /mnt/lfs)
     --init <systemd|sysv>   Init system for LFS/BLFS (default: systemd)
     --jobs <N>              Parallel build jobs (default: nproc)
-    --only-stage <stage>    Run one stage: host | fetch | lfs | deps | plasma
+    --only-stage <stage>    Run one stage: host | fetch | lfs | deps | plasma | image
     --skip-host-deps        Skip host package manager installs in stage 00
     --no-rust-lfs           Do not install rust-lfs / peloader / peloader-gui
     --rust-profile <name>   rust-lfs profile: base, desktop (default), full
+    --make-image <fmt>      After building, pack a bootable image: raw | qcow2 | vdi | vmdk | iso
+    --image-size <size>     Output disk image size (default: 20G)
+    --image-out <path>      Output image filename
     --yes                   Set AUTO_BUILD=1 (confirm non-interactive LFS build)
     --dry-run               Print full execution plan without modifying host or disk
     -h, --help              Show this help message
@@ -36,6 +42,7 @@ STAGE ORDER (dependencies always run before KDE Plasma 6):
     3. lfs     Build base LFS system (Chapters 4-8 via jhalfs)
     4. deps    Install BLFS layers 1-4 (PAM/D-Bus -> Wayland/Mesa/Xorg -> PipeWire/NM -> Qt6/ECM)
     5. plasma  Build KDE Frameworks 6 -> KDE Plasma 6 -> SDDM -> KDE apps (+ rust-lfs)
+    6. image   (Optional / --make-image) Pack bootable UEFI .img/.qcow2/.vdi/.vmdk/.iso
 EOF
 }
 
@@ -48,6 +55,9 @@ while [ $# -gt 0 ]; do
         --skip-host-deps) SKIP_HOST_DEPS=1; shift ;;
         --no-rust-lfs)  WITH_RUST_LFS=0; shift ;;
         --rust-profile) RUST_LFS_PROFILE="${2:?--rust-profile requires a name}"; shift 2 ;;
+        --make-image)   MAKE_IMAGE="${2:?--make-image requires raw|qcow2|vdi|vmdk|iso}"; shift 2 ;;
+        --image-size)   IMAGE_SIZE="${2:?--image-size requires a size}"; shift 2 ;;
+        --image-out)    IMAGE_OUT="${2:?--image-out requires a path}"; shift 2 ;;
         --yes)          AUTO_BUILD=1; shift ;;
         --dry-run)      DRY_RUN=1; shift ;;
         -h|--help)      usage; exit 0 ;;
@@ -69,11 +79,19 @@ run_stage() {
         lfs)    sh "${SCRIPT_DIR}/02-build-lfs.sh" ;;
         deps)   sh "${SCRIPT_DIR}/03-install-plasma-deps.sh" ;;
         plasma) sh "${SCRIPT_DIR}/04-build-kde-plasma.sh" ;;
-        *)      die "unknown stage '$1' (expected host, fetch, lfs, deps, or plasma)" ;;
+        image)
+            _fmt="${MAKE_IMAGE:-raw}"
+            if [ -n "${IMAGE_OUT}" ]; then
+                sh "${SCRIPT_DIR}/05-make-image.sh" --lfs "${LFS}" --format "${_fmt}" --size "${IMAGE_SIZE}" --out "${IMAGE_OUT}"
+            else
+                sh "${SCRIPT_DIR}/05-make-image.sh" --lfs "${LFS}" --format "${_fmt}" --size "${IMAGE_SIZE}"
+            fi
+            ;;
+        *)      die "unknown stage '$1' (expected host, fetch, lfs, deps, plasma, or image)" ;;
     esac
 }
 
-log "LFS=${LFS} LFS_INIT=${LFS_INIT} JOBS=${JOBS} WITH_RUST_LFS=${WITH_RUST_LFS} DRY_RUN=${DRY_RUN}"
+log "LFS=${LFS} LFS_INIT=${LFS_INIT} JOBS=${JOBS} WITH_RUST_LFS=${WITH_RUST_LFS} MAKE_IMAGE=${MAKE_IMAGE:-none} DRY_RUN=${DRY_RUN}"
 
 if [ -n "${ONLY_STAGE}" ]; then
     run_stage "${ONLY_STAGE}"
@@ -81,6 +99,9 @@ else
     for st in host fetch lfs deps plasma; do
         run_stage "${st}"
     done
+    if [ -n "${MAKE_IMAGE}" ]; then
+        run_stage image
+    fi
 fi
 
 log "Pipeline finished."

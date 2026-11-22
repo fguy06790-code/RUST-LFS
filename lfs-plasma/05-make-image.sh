@@ -1,0 +1,281 @@
+#!/bin/sh
+# Stage 05: Turn a built $LFS + KDE Plasma 6 rootfs into a bootable UEFI disk image
+# (.img / .qcow2 / .vdi / .vmdk) or Live UEFI ISO (.iso) for QEMU, VirtualBox,
+# VMware, or flashing to a USB drive.
+#
+# Usage:
+#   sudo LFS=/mnt/lfs ./05-make-image.sh --format raw --out seal-linux.img --size 20G
+#   sudo LFS=/mnt/lfs ./05-make-image.sh --format qcow2 --out seal-linux.qcow2 --size 20G
+#   sudo LFS=/mnt/lfs ./05-make-image.sh --format vdi --out seal-linux.vdi --size 20G
+#   sudo LFS=/mnt/lfs ./05-make-image.sh --format iso --out seal-linux.iso
+
+set -eu
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=lib/env.sh
+. "${SCRIPT_DIR}/lib/env.sh"
+
+IMG_FORMAT="${IMG_FORMAT:-raw}"       # raw | qcow2 | vdi | vmdk | iso
+IMG_SIZE="${IMG_SIZE:-20G}"
+IMG_OUT="${IMG_OUT:-seal-linux-0.1.0-x86_64.img}"
+IMG_HOSTNAME="${IMG_HOSTNAME:-seal-linux}"
+
+usage() {
+    cat << 'EOF'
+05-make-image.sh — Package $LFS into a bootable Seal Linux image
+
+OPTIONS:
+    --lfs <path>         Built LFS rootfs directory (default: /mnt/lfs)
+    --format <fmt>       Output format: raw (default), qcow2, vdi, vmdk, or iso
+    --size <size>        Disk image size for raw/qcow2/vdi/vmdk (default: 20G)
+    --out <path>         Output image path (default: seal-linux-0.1.0-x86_64.<ext>)
+    --hostname <name>    System hostname written to /etc/hostname (default: seal-linux)
+    --dry-run            Print all steps without creating disk/loop devices
+    -h, --help           Show this help
+EOF
+}
+
+OUT_SET=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --lfs)      LFS="${2:?--lfs requires a path}"; shift 2 ;;
+        --format)   IMG_FORMAT="${2:?--format requires a format}"; shift 2 ;;
+        --size)     IMG_SIZE="${2:?--size requires a size}"; shift 2 ;;
+        --out)      IMG_OUT="${2:?--out requires a path}"; OUT_SET=1; shift 2 ;;
+        --hostname) IMG_HOSTNAME="${2:?--hostname requires a name}"; shift 2 ;;
+        --dry-run)  DRY_RUN=1; shift ;;
+        -h|--help)  usage; exit 0 ;;
+        *)          die "unknown option: $1 (try --help)" ;;
+    esac
+done
+
+case "${IMG_FORMAT}" in
+    raw|qcow2|vdi|vmdk|iso) ;;
+    *) die "invalid --format '${IMG_FORMAT}' (expected raw, qcow2, vdi, vmdk, or iso)" ;;
+esac
+
+if [ "${OUT_SET}" = "0" ]; then
+    case "${IMG_FORMAT}" in
+        raw)   IMG_OUT="seal-linux-0.1.0-x86_64.img" ;;
+        qcow2) IMG_OUT="seal-linux-0.1.0-x86_64.qcow2" ;;
+        vdi)   IMG_OUT="seal-linux-0.1.0-x86_64.vdi" ;;
+        vmdk)  IMG_OUT="seal-linux-0.1.0-x86_64.vmdk" ;;
+        iso)   IMG_OUT="seal-linux-0.1.0-x86_64.iso" ;;
+    esac
+fi
+
+require_root
+
+if [ "${DRY_RUN}" != "1" ] && [ ! -d "${LFS}/usr" ]; then
+    die "LFS rootfs not found at ${LFS}/usr; complete the LFS build before creating an image."
+fi
+
+LOOP_DEV=""
+IMG_MNT=""
+RAW_TMP=""
+
+cleanup_img() {
+    [ "${DRY_RUN}" = "1" ] && return 0
+    if [ -n "${IMG_MNT}" ] && [ -d "${IMG_MNT}" ]; then
+        for sub in dev/pts dev proc sys run boot/efi ""; do
+            _mp="${IMG_MNT}/${sub}"
+            _mp="${_mp%/}"
+            mountpoint -q "${_mp}" 2>/dev/null && umount -l "${_mp}" || true
+        done
+        rmdir "${IMG_MNT}" 2>/dev/null || true
+    fi
+    if [ -n "${LOOP_DEV}" ]; then
+        losetup -d "${LOOP_DEV}" 2>/dev/null || true
+    fi
+    if [ -n "${RAW_TMP}" ] && [ -f "${RAW_TMP}" ]; then
+        rm -f "${RAW_TMP}"
+    fi
+}
+
+trap cleanup_img EXIT INT TERM
+
+make_bootable_disk() {
+    _raw_target="$1"
+    log "Creating GPT UEFI disk image (${IMG_SIZE}) -> ${_raw_target}"
+    run_cmd truncate -s "${IMG_SIZE}" "${_raw_target}"
+    run_cmd parted -s "${_raw_target}" mklabel gpt
+    run_cmd parted -s "${_raw_target}" mkpart ESP fat32 1MiB 513MiB
+    run_cmd parted -s "${_raw_target}" set 1 esp on
+    run_cmd parted -s "${_raw_target}" mkpart SEALROOT ext4 513MiB 100%
+
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] losetup --find --show --partscan %s\n' "${_raw_target}"
+        printf '[dry-run] mkfs.vfat -F32 -n SEALEFI <loop>p1 && mkfs.ext4 -L SEALROOT <loop>p2\n'
+        printf '[dry-run] rsync -aHAX --numeric-ids (excluding /sources, /blfs_root, virtual fs) %s/ -> <img_mnt>/\n' "${LFS}"
+        printf '[dry-run] write /etc/fstab (UUIDs), /etc/hostname (%s), /boot/grub/grub.cfg\n' "${IMG_HOSTNAME}"
+        printf '[dry-run] chroot <img_mnt>: grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --no-nvram\n'
+        printf '[dry-run] unmount & detach loop device\n'
+        return 0
+    fi
+
+    for _cmd in parted losetup mkfs.vfat mkfs.ext4 rsync blkid; do
+        command -v "${_cmd}" >/dev/null 2>&1 || die "required image tool '${_cmd}' not found in PATH"
+    done
+
+    LOOP_DEV="$(losetup --find --show --partscan "${_raw_target}")"
+    [ -b "${LOOP_DEV}p1" ] && [ -b "${LOOP_DEV}p2" ] || die "loop partitions ${LOOP_DEV}p{1,2} did not appear"
+
+    mkfs.vfat -F32 -n SEALEFI "${LOOP_DEV}p1"
+    mkfs.ext4 -F -L SEALROOT "${LOOP_DEV}p2"
+
+    EFI_UUID="$(blkid -s UUID -o value "${LOOP_DEV}p1")"
+    ROOT_UUID="$(blkid -s UUID -o value "${LOOP_DEV}p2")"
+
+    IMG_MNT="$(mktemp -d /tmp/seal-img-mnt.XXXXXX)"
+    mount "${LOOP_DEV}p2" "${IMG_MNT}"
+    mkdir -p "${IMG_MNT}/boot/efi"
+    mount "${LOOP_DEV}p1" "${IMG_MNT}/boot/efi"
+
+    log "Copying Seal Linux rootfs from ${LFS} -> ${IMG_MNT} (excluding build caches & virtual filesystems)..."
+    rsync -aHAX --numeric-ids \
+        --exclude='/dev/*' --exclude='/proc/*' --exclude='/sys/*' \
+        --exclude='/run/*' --exclude='/tmp/*' --exclude='/sources/*' \
+        --exclude='/blfs_root/*' --exclude='/var/tmp/*' \
+        "${LFS}/" "${IMG_MNT}/"
+
+    mkdir -p "${IMG_MNT}/dev" "${IMG_MNT}/proc" "${IMG_MNT}/sys" "${IMG_MNT}/run" "${IMG_MNT}/tmp"
+    chmod 1777 "${IMG_MNT}/tmp"
+
+    printf '%s\n' "${IMG_HOSTNAME}" > "${IMG_MNT}/etc/hostname"
+    cat > "${IMG_MNT}/etc/fstab" << EOF
+# Seal Linux /etc/fstab (generated by 05-make-image.sh)
+UUID=${ROOT_UUID}  /          ext4  defaults,noatime  0 1
+UUID=${EFI_UUID}   /boot/efi  vfat  umask=0077        0 2
+EOF
+
+    # Locate installed kernel image inside /boot
+    _vmlinuz="$(ls -1 "${IMG_MNT}"/boot/vmlinuz* 2>/dev/null | head -n1 || true)"
+    if [ -z "${_vmlinuz}" ]; then
+        warn "No /boot/vmlinuz* kernel found inside ${IMG_MNT}/boot."
+        warn "Compile and install your Linux kernel in ${LFS}/usr/src/linux before booting this image."
+        _vmlinuz_rel="/boot/vmlinuz-seal-linux"
+    else
+        _vmlinuz_rel="/boot/$(basename "${_vmlinuz}")"
+    fi
+
+    mkdir -p "${IMG_MNT}/boot/grub"
+    cat > "${IMG_MNT}/boot/grub/grub.cfg" << EOF
+set default=0
+set timeout=5
+
+menuentry "Seal Linux 0.1.0 (KDE Plasma 6)" {
+    search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
+    linux ${_vmlinuz_rel} root=UUID=${ROOT_UUID} rw quiet splash
+}
+
+menuentry "Seal Linux 0.1.0 (Recovery / Verbose Console)" {
+    search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
+    linux ${_vmlinuz_rel} root=UUID=${ROOT_UUID} rw
+}
+EOF
+
+    # Install removable UEFI GRUB bootloader (/boot/efi/EFI/BOOT/BOOTX64.EFI)
+    mount --bind /dev "${IMG_MNT}/dev"
+    mount -t proc proc "${IMG_MNT}/proc"
+    mount -t sysfs sysfs "${IMG_MNT}/sys"
+    mount -t tmpfs tmpfs "${IMG_MNT}/run"
+
+    if chroot "${IMG_MNT}" /bin/sh -c 'command -v grub-install >/dev/null 2>&1'; then
+        log "Installing UEFI GRUB bootloader into /boot/efi/EFI/BOOT/BOOTX64.EFI..."
+        chroot "${IMG_MNT}" grub-install \
+            --target=x86_64-efi \
+            --efi-directory=/boot/efi \
+            --boot-directory=/boot \
+            --removable \
+            --no-nvram
+    else
+        warn "grub-install not found inside chroot; install GRUB (UEFI) into /boot/efi to make the image bootable."
+    fi
+
+    sync
+    cleanup_img
+    LOOP_DEV=""
+    IMG_MNT=""
+}
+
+make_live_iso() {
+    log "Building bootable UEFI Live ISO -> ${IMG_OUT}"
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] mksquashfs %s <iso_stage>/live/filesystem.squashfs -comp xz -e sources blfs_root dev proc sys run tmp\n' "${LFS}"
+        printf '[dry-run] copy /boot/vmlinuz* & initrd* -> <iso_stage>/boot/ and write grub.cfg\n'
+        printf '[dry-run] grub-mkrescue -o %s <iso_stage>\n' "${IMG_OUT}"
+        return 0
+    fi
+
+    for _cmd in mksquashfs grub-mkrescue xorriso; do
+        command -v "${_cmd}" >/dev/null 2>&1 || die "required ISO tool '${_cmd}' not found (install squashfs-tools, grub-pc-bin/grub-efi-amd64-bin, xorriso)"
+    done
+
+    _iso_dir="$(mktemp -d /tmp/seal-iso.XXXXXX)"
+    mkdir -p "${_iso_dir}/live" "${_iso_dir}/boot/grub"
+    mksquashfs "${LFS}" "${_iso_dir}/live/filesystem.squashfs" \
+        -comp xz -noappend \
+        -e sources blfs_root dev proc sys run tmp var/tmp
+
+    _vmlinuz="$(ls -1 "${LFS}"/boot/vmlinuz* 2>/dev/null | head -n1 || true)"
+    [ -n "${_vmlinuz}" ] || die "No kernel /boot/vmlinuz* found in ${LFS}/boot; build the kernel first."
+    cp -v "${_vmlinuz}" "${_iso_dir}/boot/vmlinuz"
+    _initrd="$(ls -1 "${LFS}"/boot/initr* 2>/dev/null | head -n1 || true)"
+    [ -n "${_initrd}" ] && cp -v "${_initrd}" "${_iso_dir}/boot/initrd.img"
+
+    cat > "${_iso_dir}/boot/grub/grub.cfg" << 'EOF'
+set default=0
+set timeout=5
+
+menuentry "Seal Linux 0.1.0 Live (KDE Plasma 6)" {
+    linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rd.live.image rw quiet
+    initrd /boot/initrd.img
+}
+EOF
+
+    grub-mkrescue -o "${IMG_OUT}" "${_iso_dir}" -- -volid SEAL_LINUX
+    rm -rf "${_iso_dir}"
+}
+
+case "${IMG_FORMAT}" in
+    raw)
+        make_bootable_disk "${IMG_OUT}"
+        ;;
+    qcow2|vdi|vmdk)
+        RAW_TMP="${IMG_OUT}.raw.tmp"
+        make_bootable_disk "${RAW_TMP}"
+        log "Converting raw disk image -> ${IMG_FORMAT} (${IMG_OUT}) via qemu-img..."
+        if [ "${DRY_RUN}" = "1" ]; then
+            printf '[dry-run] qemu-img convert -p -f raw -O %s %s %s && rm -f %s\n' \
+                "${IMG_FORMAT}" "${RAW_TMP}" "${IMG_OUT}" "${RAW_TMP}"
+        else
+            command -v qemu-img >/dev/null 2>&1 || die "qemu-img not found (install qemu-utils)"
+            qemu-img convert -p -f raw -O "${IMG_FORMAT}" "${RAW_TMP}" "${IMG_OUT}"
+            rm -f "${RAW_TMP}"
+            RAW_TMP=""
+        fi
+        ;;
+    iso)
+        make_live_iso
+        ;;
+esac
+
+log "Image created: ${IMG_OUT} (format=${IMG_FORMAT})"
+case "${IMG_FORMAT}" in
+    raw)
+        log "Boot in QEMU: qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/OVMF/OVMF_CODE.fd -drive file=${IMG_OUT},format=raw"
+        log "Or flash to USB: sudo dd if=${IMG_OUT} of=/dev/sdX bs=4M status=progress conv=fsync"
+        ;;
+    qcow2)
+        log "Boot in QEMU: qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/OVMF/OVMF_CODE.fd -drive file=${IMG_OUT},format=qcow2"
+        ;;
+    vdi)
+        log "Attach ${IMG_OUT} in VirtualBox (Enable EFI in System -> Motherboard) and boot."
+        ;;
+    vmdk)
+        log "Attach ${IMG_OUT} in VMware Workstation (UEFI firmware) and boot."
+        ;;
+    iso)
+        log "Boot in QEMU: qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/OVMF/OVMF_CODE.fd -cdrom ${IMG_OUT}"
+        ;;
+esac

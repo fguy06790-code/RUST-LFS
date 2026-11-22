@@ -48,8 +48,14 @@ set -eu
 : "${WITH_PELOADER:=1}"
 : "${WITH_PELOADER_GUI:=1}"
 : "${LIVE_HOST:=0}"               # Set 1 (--live) to run seal/rust/peloader directly on host instead of chroot
+: "${LOOP_BUILD_IMG:=}"           # Optional sparse loopback build disk image (no host repartitioning!)
+: "${LOOP_BUILD_SIZE:=70G}"
+: "${MAKE_IMAGE:=}"               # Optional final bootable image format: raw | qcow2 | vdi | vmdk | iso
+: "${IMAGE_SIZE:=20G}"
+: "${IMAGE_OUT:=}"
 
 ONLY_STAGE=""
+BUILD_LOOP_DEV=""
 
 export LFS LFS_TGT LFS_INIT KF6_PREFIX QT6DIR PREFIX DESTDIR JOBS MAKEFLAGS
 
@@ -64,7 +70,7 @@ OPTIONS:
     --lfs <path>            Target LFS mountpoint (default: /mnt/lfs)
     --init <systemd|sysv>   Init system for LFS/BLFS (default: systemd)
     --jobs <N>              Parallel build jobs (default: nproc)
-    --only-stage <stage>    Run one stage: host | fetch | lfs | deps | plasma | seal | rust | peloader
+    --only-stage <stage>    Run one stage: host | fetch | lfs | deps | plasma | seal | rust | peloader | image
     --skip-host-deps        Skip host OS package manager install in stage 00
     --no-seal               Skip building/installing the `seal` Rust package manager
     --no-rust-lfs           Skip uutils / sudo-rs / ntpd-rs stage
@@ -75,6 +81,11 @@ OPTIONS:
     --prefix <path>         Prefix for seal/rust/peloader installs (default: /usr)
     --destdir <path>        Staging root for --live seal/rust/peloader installs
     --live                  Run seal/rust/peloader stage directly on current OS instead of $LFS chroot
+    --loop-build <img.raw>  Build inside a sparse loopback ext4 image mounted at $LFS (no real partition needed!)
+    --loop-size <size>      Loopback build workspace image size (default: 70G)
+    --make-image <fmt>      Pack bootable Seal Linux image at end: raw | qcow2 | vdi | vmdk | iso
+    --image-size <size>     Output bootable disk image size (default: 20G)
+    --image-out <path>      Output bootable image filename
     --offline               Pass --offline to Cargo where supported
     --yes                   Confirm full non-interactive LFS build into $LFS (AUTO_BUILD=1)
     --dry-run               Print every command without modifying host or disk
@@ -85,10 +96,11 @@ STAGES (strict dependency-first order):
     01 fetch     Download official LFS wget-list/md5sums, jhalfs & BLFS XML book
     02 lfs       Build base LFS Chapters 4-8 via jhalfs + mount VKFS
     03 deps      Install ALL BLFS Plasma dependencies FIRST (Layers 1 -> 4) & verify pkg-config
-    04 plasma    Build KDE Frameworks 6 -> KDE Plasma 6 -> SDDM -> Konsole/Dolphin/Kate
-    05 seal      Extract & build embedded `seal` Rust package manager + Sealfile recipes
+    04 plasma    Build KDE Frameworks 6 -> KDE Plasma 6 -> SDDM -> Konsole/Dolphin/Kate + Seal branding
+    05 seal      Extract & build embedded 'seal' Rust package manager + Sealfile recipes
     06 rust      Build Rust userspace (uutils, sudo-rs, ntpd-rs) + install CONFIG_RUST kernel helper
-    07 peloader  Build & pack Rust PE32+ loader + X11 GUI plugin (registered via `seal` when available)
+    07 peloader  Build & pack Rust PE32+ loader + X11 GUI plugin (registered via 'seal' when available)
+    08 image     Pack $LFS into a bootable UEFI .img/.qcow2/.vdi/.vmdk/.iso (with --make-image or --only-stage image)
 EOF
 }
 
@@ -108,6 +120,11 @@ while [ $# -gt 0 ]; do
         --prefix)           PREFIX="${2:?--prefix requires a path}"; shift 2 ;;
         --destdir)          DESTDIR="${2:?--destdir requires a path}"; shift 2 ;;
         --live)             LIVE_HOST=1; shift ;;
+        --loop-build)       LOOP_BUILD_IMG="${2:?--loop-build requires a file path}"; shift 2 ;;
+        --loop-size)        LOOP_BUILD_SIZE="${2:?--loop-size requires a size}"; shift 2 ;;
+        --make-image)       MAKE_IMAGE="${2:?--make-image requires raw|qcow2|vdi|vmdk|iso}"; shift 2 ;;
+        --image-size)       IMAGE_SIZE="${2:?--image-size requires a size}"; shift 2 ;;
+        --image-out)        IMAGE_OUT="${2:?--image-out requires a path}"; shift 2 ;;
         --offline)          OFFLINE=1; shift ;;
         --yes)              AUTO_BUILD=1; shift ;;
         --dry-run)          DRY_RUN=1; shift ;;
@@ -167,6 +184,31 @@ unmount_vkfs() {
     for mp in "${LFS}/dev/pts" "${LFS}/dev" "${LFS}/run" "${LFS}/proc" "${LFS}/sys"; do
         mountpoint -q "${mp}" 2>/dev/null && umount -l "${mp}" || true
     done
+    if [ -n "${BUILD_LOOP_DEV}" ]; then
+        mountpoint -q "${LFS}" 2>/dev/null && umount -l "${LFS}" || true
+        losetup -d "${BUILD_LOOP_DEV}" 2>/dev/null || true
+        BUILD_LOOP_DEV=""
+    fi
+}
+
+setup_loop_build_disk() {
+    [ -n "${LOOP_BUILD_IMG}" ] || return 0
+    require_root
+    log "Setting up sparse loopback build disk (${LOOP_BUILD_SIZE}) -> ${LOOP_BUILD_IMG} mounted at ${LFS}"
+    run_cmd mkdir -pv "${LFS}"
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] truncate -s %s %s && mkfs.ext4 -F -L SEALBUILD %s\n' "${LOOP_BUILD_SIZE}" "${LOOP_BUILD_IMG}" "${LOOP_BUILD_IMG}"
+        printf '[dry-run] losetup --find --show %s && mount <loop> %s\n' "${LOOP_BUILD_IMG}" "${LFS}"
+        return 0
+    fi
+    if [ ! -f "${LOOP_BUILD_IMG}" ]; then
+        truncate -s "${LOOP_BUILD_SIZE}" "${LOOP_BUILD_IMG}"
+        mkfs.ext4 -F -L SEALBUILD "${LOOP_BUILD_IMG}"
+    fi
+    if ! mountpoint -q "${LFS}"; then
+        BUILD_LOOP_DEV="$(losetup --find --show "${LOOP_BUILD_IMG}")"
+        mount "${BUILD_LOOP_DEV}" "${LFS}"
+    fi
 }
 
 lfs_chroot() {
@@ -840,13 +882,43 @@ stage_peloader() {
 }
 
 # =============================================================================
+# STAGE 08: PACK BOOTABLE SEAL LINUX IMAGE (.img / .qcow2 / .vdi / .vmdk / .iso)
+# =============================================================================
+stage_image() {
+    require_root
+    _fmt="${MAKE_IMAGE:-raw}"
+    log "Stage 08: Packing bootable Seal Linux image (format=${_fmt}, size=${IMAGE_SIZE})..."
+    _img_tools="${LFS_WORK}/img-tools"
+    extract_embedded_sources "${_img_tools}"
+    if [ "${DRY_RUN}" = "1" ]; then
+        if [ -n "${IMAGE_OUT}" ]; then
+            printf '[dry-run] sh %s/lfs-plasma/05-make-image.sh --lfs %s --format %s --size %s --out %s\n' \
+                "${_img_tools}" "${LFS}" "${_fmt}" "${IMAGE_SIZE}" "${IMAGE_OUT}"
+        else
+            printf '[dry-run] sh %s/lfs-plasma/05-make-image.sh --lfs %s --format %s --size %s\n' \
+                "${_img_tools}" "${LFS}" "${_fmt}" "${IMAGE_SIZE}"
+        fi
+        log "Stage 08 complete."
+        return 0
+    fi
+    if [ -n "${IMAGE_OUT}" ]; then
+        LFS="${LFS}" DRY_RUN="${DRY_RUN}" sh "${_img_tools}/lfs-plasma/05-make-image.sh" \
+            --lfs "${LFS}" --format "${_fmt}" --size "${IMAGE_SIZE}" --out "${IMAGE_OUT}"
+    else
+        LFS="${LFS}" DRY_RUN="${DRY_RUN}" sh "${_img_tools}/lfs-plasma/05-make-image.sh" \
+            --lfs "${LFS}" --format "${_fmt}" --size "${IMAGE_SIZE}"
+    fi
+    log "Stage 08 complete."
+}
+
+# =============================================================================
 # EMBEDDED RUST PE LOADER + KERNEL CONFIG SOURCES (PLAINTEXT)
 # =============================================================================
 
 extract_embedded_sources() {
     _ees_dst="$1"
     if [ "${DRY_RUN}" = "1" ]; then
-        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 32 "${_ees_dst}"
+        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 34 "${_ees_dst}"
         return 0
     fi
     mkdir -p "${_ees_dst}"
@@ -6465,6 +6537,359 @@ fi
 echo "==> Seal Linux branding installed."
 __LFS_AIO_EOF__
     chmod 755 "${_ees_dst}/branding/install-branding.sh"
+    mkdir -p "${_ees_dst}/lfs-plasma/lib"
+    cat > "${_ees_dst}/lfs-plasma/lib/env.sh" << '__LFS_AIO_EOF__'
+#!/bin/sh
+# Shared configuration and helper routines for lfs-plasma.
+
+: "${LFS:=/mnt/lfs}"
+: "${LFS_TGT:=x86_64-lfs-linux-gnu}"
+: "${LFS_INIT:=systemd}"          # systemd or sysv
+: "${KF6_PREFIX:=/usr}"
+: "${QT6DIR:=/opt/qt6}"
+: "${JOBS:=$(nproc 2>/dev/null || echo 1)}"
+: "${MAKEFLAGS:=-j${JOBS}}"
+: "${DRY_RUN:=0}"
+: "${WITH_RUST_LFS:=1}"
+: "${RUST_LFS_PROFILE:=desktop}"
+: "${SKIP_HOST_DEPS:=0}"
+: "${AUTO_BUILD:=0}"              # Set 1 to run destructive/long builds non-interactively
+: "${LFS_WORK:=/var/tmp/lfs-plasma-work}"
+
+export LFS LFS_TGT LFS_INIT KF6_PREFIX QT6DIR JOBS MAKEFLAGS
+
+log() {
+    printf '==> [lfs-plasma] %s\n' "$*"
+}
+
+warn() {
+    printf 'warning: [lfs-plasma] %s\n' "$*" >&2
+}
+
+die() {
+    printf 'error: [lfs-plasma] %s\n' "$*" >&2
+    exit 1
+}
+
+run_cmd() {
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] %s\n' "$*"
+        return 0
+    fi
+    "$@"
+}
+
+require_root() {
+    [ "${DRY_RUN}" = "1" ] && return 0
+    [ "$(id -u)" = "0" ] || die "this stage must run as root (try sudo -E)"
+}
+
+# Run a command inside the $LFS chroot with clean LFS environment variables.
+lfs_chroot() {
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] chroot %s /usr/bin/env -i HOME=/root TERM=%s PATH=/usr/bin:/usr/sbin:/opt/qt6/bin KF6_PREFIX=%s QT6DIR=%s MAKEFLAGS=%s /bin/bash -lc %s\n' \
+            "${LFS}" "${TERM:-xterm-256color}" "${KF6_PREFIX}" "${QT6DIR}" "${MAKEFLAGS}" "$*"
+        return 0
+    fi
+    chroot "${LFS}" /usr/bin/env -i \
+        HOME=/root \
+        TERM="${TERM:-xterm-256color}" \
+        PS1='(lfs chroot) \u:\w\$ ' \
+        PATH="/usr/bin:/usr/sbin:${QT6DIR}/bin:/usr/local/bin" \
+        KF6_PREFIX="${KF6_PREFIX}" \
+        QT6DIR="${QT6DIR}" \
+        MAKEFLAGS="${MAKEFLAGS}" \
+        JOBS="${JOBS}" \
+        LFS_INIT="${LFS_INIT}" \
+        /bin/bash -lc "$*"
+}
+__LFS_AIO_EOF__
+    chmod 755 "${_ees_dst}/lfs-plasma/lib/env.sh"
+    mkdir -p "${_ees_dst}/lfs-plasma"
+    cat > "${_ees_dst}/lfs-plasma/05-make-image.sh" << '__LFS_AIO_EOF__'
+#!/bin/sh
+# Stage 05: Turn a built $LFS + KDE Plasma 6 rootfs into a bootable UEFI disk image
+# (.img / .qcow2 / .vdi / .vmdk) or Live UEFI ISO (.iso) for QEMU, VirtualBox,
+# VMware, or flashing to a USB drive.
+#
+# Usage:
+#   sudo LFS=/mnt/lfs ./05-make-image.sh --format raw --out seal-linux.img --size 20G
+#   sudo LFS=/mnt/lfs ./05-make-image.sh --format qcow2 --out seal-linux.qcow2 --size 20G
+#   sudo LFS=/mnt/lfs ./05-make-image.sh --format vdi --out seal-linux.vdi --size 20G
+#   sudo LFS=/mnt/lfs ./05-make-image.sh --format iso --out seal-linux.iso
+
+set -eu
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=lib/env.sh
+. "${SCRIPT_DIR}/lib/env.sh"
+
+IMG_FORMAT="${IMG_FORMAT:-raw}"       # raw | qcow2 | vdi | vmdk | iso
+IMG_SIZE="${IMG_SIZE:-20G}"
+IMG_OUT="${IMG_OUT:-seal-linux-0.1.0-x86_64.img}"
+IMG_HOSTNAME="${IMG_HOSTNAME:-seal-linux}"
+
+usage() {
+    cat << 'EOF'
+05-make-image.sh — Package $LFS into a bootable Seal Linux image
+
+OPTIONS:
+    --lfs <path>         Built LFS rootfs directory (default: /mnt/lfs)
+    --format <fmt>       Output format: raw (default), qcow2, vdi, vmdk, or iso
+    --size <size>        Disk image size for raw/qcow2/vdi/vmdk (default: 20G)
+    --out <path>         Output image path (default: seal-linux-0.1.0-x86_64.<ext>)
+    --hostname <name>    System hostname written to /etc/hostname (default: seal-linux)
+    --dry-run            Print all steps without creating disk/loop devices
+    -h, --help           Show this help
+EOF
+}
+
+OUT_SET=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --lfs)      LFS="${2:?--lfs requires a path}"; shift 2 ;;
+        --format)   IMG_FORMAT="${2:?--format requires a format}"; shift 2 ;;
+        --size)     IMG_SIZE="${2:?--size requires a size}"; shift 2 ;;
+        --out)      IMG_OUT="${2:?--out requires a path}"; OUT_SET=1; shift 2 ;;
+        --hostname) IMG_HOSTNAME="${2:?--hostname requires a name}"; shift 2 ;;
+        --dry-run)  DRY_RUN=1; shift ;;
+        -h|--help)  usage; exit 0 ;;
+        *)          die "unknown option: $1 (try --help)" ;;
+    esac
+done
+
+case "${IMG_FORMAT}" in
+    raw|qcow2|vdi|vmdk|iso) ;;
+    *) die "invalid --format '${IMG_FORMAT}' (expected raw, qcow2, vdi, vmdk, or iso)" ;;
+esac
+
+if [ "${OUT_SET}" = "0" ]; then
+    case "${IMG_FORMAT}" in
+        raw)   IMG_OUT="seal-linux-0.1.0-x86_64.img" ;;
+        qcow2) IMG_OUT="seal-linux-0.1.0-x86_64.qcow2" ;;
+        vdi)   IMG_OUT="seal-linux-0.1.0-x86_64.vdi" ;;
+        vmdk)  IMG_OUT="seal-linux-0.1.0-x86_64.vmdk" ;;
+        iso)   IMG_OUT="seal-linux-0.1.0-x86_64.iso" ;;
+    esac
+fi
+
+require_root
+
+if [ "${DRY_RUN}" != "1" ] && [ ! -d "${LFS}/usr" ]; then
+    die "LFS rootfs not found at ${LFS}/usr; complete the LFS build before creating an image."
+fi
+
+LOOP_DEV=""
+IMG_MNT=""
+RAW_TMP=""
+
+cleanup_img() {
+    [ "${DRY_RUN}" = "1" ] && return 0
+    if [ -n "${IMG_MNT}" ] && [ -d "${IMG_MNT}" ]; then
+        for sub in dev/pts dev proc sys run boot/efi ""; do
+            _mp="${IMG_MNT}/${sub}"
+            _mp="${_mp%/}"
+            mountpoint -q "${_mp}" 2>/dev/null && umount -l "${_mp}" || true
+        done
+        rmdir "${IMG_MNT}" 2>/dev/null || true
+    fi
+    if [ -n "${LOOP_DEV}" ]; then
+        losetup -d "${LOOP_DEV}" 2>/dev/null || true
+    fi
+    if [ -n "${RAW_TMP}" ] && [ -f "${RAW_TMP}" ]; then
+        rm -f "${RAW_TMP}"
+    fi
+}
+
+trap cleanup_img EXIT INT TERM
+
+make_bootable_disk() {
+    _raw_target="$1"
+    log "Creating GPT UEFI disk image (${IMG_SIZE}) -> ${_raw_target}"
+    run_cmd truncate -s "${IMG_SIZE}" "${_raw_target}"
+    run_cmd parted -s "${_raw_target}" mklabel gpt
+    run_cmd parted -s "${_raw_target}" mkpart ESP fat32 1MiB 513MiB
+    run_cmd parted -s "${_raw_target}" set 1 esp on
+    run_cmd parted -s "${_raw_target}" mkpart SEALROOT ext4 513MiB 100%
+
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] losetup --find --show --partscan %s\n' "${_raw_target}"
+        printf '[dry-run] mkfs.vfat -F32 -n SEALEFI <loop>p1 && mkfs.ext4 -L SEALROOT <loop>p2\n'
+        printf '[dry-run] rsync -aHAX --numeric-ids (excluding /sources, /blfs_root, virtual fs) %s/ -> <img_mnt>/\n' "${LFS}"
+        printf '[dry-run] write /etc/fstab (UUIDs), /etc/hostname (%s), /boot/grub/grub.cfg\n' "${IMG_HOSTNAME}"
+        printf '[dry-run] chroot <img_mnt>: grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --no-nvram\n'
+        printf '[dry-run] unmount & detach loop device\n'
+        return 0
+    fi
+
+    for _cmd in parted losetup mkfs.vfat mkfs.ext4 rsync blkid; do
+        command -v "${_cmd}" >/dev/null 2>&1 || die "required image tool '${_cmd}' not found in PATH"
+    done
+
+    LOOP_DEV="$(losetup --find --show --partscan "${_raw_target}")"
+    [ -b "${LOOP_DEV}p1" ] && [ -b "${LOOP_DEV}p2" ] || die "loop partitions ${LOOP_DEV}p{1,2} did not appear"
+
+    mkfs.vfat -F32 -n SEALEFI "${LOOP_DEV}p1"
+    mkfs.ext4 -F -L SEALROOT "${LOOP_DEV}p2"
+
+    EFI_UUID="$(blkid -s UUID -o value "${LOOP_DEV}p1")"
+    ROOT_UUID="$(blkid -s UUID -o value "${LOOP_DEV}p2")"
+
+    IMG_MNT="$(mktemp -d /tmp/seal-img-mnt.XXXXXX)"
+    mount "${LOOP_DEV}p2" "${IMG_MNT}"
+    mkdir -p "${IMG_MNT}/boot/efi"
+    mount "${LOOP_DEV}p1" "${IMG_MNT}/boot/efi"
+
+    log "Copying Seal Linux rootfs from ${LFS} -> ${IMG_MNT} (excluding build caches & virtual filesystems)..."
+    rsync -aHAX --numeric-ids \
+        --exclude='/dev/*' --exclude='/proc/*' --exclude='/sys/*' \
+        --exclude='/run/*' --exclude='/tmp/*' --exclude='/sources/*' \
+        --exclude='/blfs_root/*' --exclude='/var/tmp/*' \
+        "${LFS}/" "${IMG_MNT}/"
+
+    mkdir -p "${IMG_MNT}/dev" "${IMG_MNT}/proc" "${IMG_MNT}/sys" "${IMG_MNT}/run" "${IMG_MNT}/tmp"
+    chmod 1777 "${IMG_MNT}/tmp"
+
+    printf '%s\n' "${IMG_HOSTNAME}" > "${IMG_MNT}/etc/hostname"
+    cat > "${IMG_MNT}/etc/fstab" << EOF
+# Seal Linux /etc/fstab (generated by 05-make-image.sh)
+UUID=${ROOT_UUID}  /          ext4  defaults,noatime  0 1
+UUID=${EFI_UUID}   /boot/efi  vfat  umask=0077        0 2
+EOF
+
+    # Locate installed kernel image inside /boot
+    _vmlinuz="$(ls -1 "${IMG_MNT}"/boot/vmlinuz* 2>/dev/null | head -n1 || true)"
+    if [ -z "${_vmlinuz}" ]; then
+        warn "No /boot/vmlinuz* kernel found inside ${IMG_MNT}/boot."
+        warn "Compile and install your Linux kernel in ${LFS}/usr/src/linux before booting this image."
+        _vmlinuz_rel="/boot/vmlinuz-seal-linux"
+    else
+        _vmlinuz_rel="/boot/$(basename "${_vmlinuz}")"
+    fi
+
+    mkdir -p "${IMG_MNT}/boot/grub"
+    cat > "${IMG_MNT}/boot/grub/grub.cfg" << EOF
+set default=0
+set timeout=5
+
+menuentry "Seal Linux 0.1.0 (KDE Plasma 6)" {
+    search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
+    linux ${_vmlinuz_rel} root=UUID=${ROOT_UUID} rw quiet splash
+}
+
+menuentry "Seal Linux 0.1.0 (Recovery / Verbose Console)" {
+    search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
+    linux ${_vmlinuz_rel} root=UUID=${ROOT_UUID} rw
+}
+EOF
+
+    # Install removable UEFI GRUB bootloader (/boot/efi/EFI/BOOT/BOOTX64.EFI)
+    mount --bind /dev "${IMG_MNT}/dev"
+    mount -t proc proc "${IMG_MNT}/proc"
+    mount -t sysfs sysfs "${IMG_MNT}/sys"
+    mount -t tmpfs tmpfs "${IMG_MNT}/run"
+
+    if chroot "${IMG_MNT}" /bin/sh -c 'command -v grub-install >/dev/null 2>&1'; then
+        log "Installing UEFI GRUB bootloader into /boot/efi/EFI/BOOT/BOOTX64.EFI..."
+        chroot "${IMG_MNT}" grub-install \
+            --target=x86_64-efi \
+            --efi-directory=/boot/efi \
+            --boot-directory=/boot \
+            --removable \
+            --no-nvram
+    else
+        warn "grub-install not found inside chroot; install GRUB (UEFI) into /boot/efi to make the image bootable."
+    fi
+
+    sync
+    cleanup_img
+    LOOP_DEV=""
+    IMG_MNT=""
+}
+
+make_live_iso() {
+    log "Building bootable UEFI Live ISO -> ${IMG_OUT}"
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] mksquashfs %s <iso_stage>/live/filesystem.squashfs -comp xz -e sources blfs_root dev proc sys run tmp\n' "${LFS}"
+        printf '[dry-run] copy /boot/vmlinuz* & initrd* -> <iso_stage>/boot/ and write grub.cfg\n'
+        printf '[dry-run] grub-mkrescue -o %s <iso_stage>\n' "${IMG_OUT}"
+        return 0
+    fi
+
+    for _cmd in mksquashfs grub-mkrescue xorriso; do
+        command -v "${_cmd}" >/dev/null 2>&1 || die "required ISO tool '${_cmd}' not found (install squashfs-tools, grub-pc-bin/grub-efi-amd64-bin, xorriso)"
+    done
+
+    _iso_dir="$(mktemp -d /tmp/seal-iso.XXXXXX)"
+    mkdir -p "${_iso_dir}/live" "${_iso_dir}/boot/grub"
+    mksquashfs "${LFS}" "${_iso_dir}/live/filesystem.squashfs" \
+        -comp xz -noappend \
+        -e sources blfs_root dev proc sys run tmp var/tmp
+
+    _vmlinuz="$(ls -1 "${LFS}"/boot/vmlinuz* 2>/dev/null | head -n1 || true)"
+    [ -n "${_vmlinuz}" ] || die "No kernel /boot/vmlinuz* found in ${LFS}/boot; build the kernel first."
+    cp -v "${_vmlinuz}" "${_iso_dir}/boot/vmlinuz"
+    _initrd="$(ls -1 "${LFS}"/boot/initr* 2>/dev/null | head -n1 || true)"
+    [ -n "${_initrd}" ] && cp -v "${_initrd}" "${_iso_dir}/boot/initrd.img"
+
+    cat > "${_iso_dir}/boot/grub/grub.cfg" << 'EOF'
+set default=0
+set timeout=5
+
+menuentry "Seal Linux 0.1.0 Live (KDE Plasma 6)" {
+    linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rd.live.image rw quiet
+    initrd /boot/initrd.img
+}
+EOF
+
+    grub-mkrescue -o "${IMG_OUT}" "${_iso_dir}" -- -volid SEAL_LINUX
+    rm -rf "${_iso_dir}"
+}
+
+case "${IMG_FORMAT}" in
+    raw)
+        make_bootable_disk "${IMG_OUT}"
+        ;;
+    qcow2|vdi|vmdk)
+        RAW_TMP="${IMG_OUT}.raw.tmp"
+        make_bootable_disk "${RAW_TMP}"
+        log "Converting raw disk image -> ${IMG_FORMAT} (${IMG_OUT}) via qemu-img..."
+        if [ "${DRY_RUN}" = "1" ]; then
+            printf '[dry-run] qemu-img convert -p -f raw -O %s %s %s && rm -f %s\n' \
+                "${IMG_FORMAT}" "${RAW_TMP}" "${IMG_OUT}" "${RAW_TMP}"
+        else
+            command -v qemu-img >/dev/null 2>&1 || die "qemu-img not found (install qemu-utils)"
+            qemu-img convert -p -f raw -O "${IMG_FORMAT}" "${RAW_TMP}" "${IMG_OUT}"
+            rm -f "${RAW_TMP}"
+            RAW_TMP=""
+        fi
+        ;;
+    iso)
+        make_live_iso
+        ;;
+esac
+
+log "Image created: ${IMG_OUT} (format=${IMG_FORMAT})"
+case "${IMG_FORMAT}" in
+    raw)
+        log "Boot in QEMU: qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/OVMF/OVMF_CODE.fd -drive file=${IMG_OUT},format=raw"
+        log "Or flash to USB: sudo dd if=${IMG_OUT} of=/dev/sdX bs=4M status=progress conv=fsync"
+        ;;
+    qcow2)
+        log "Boot in QEMU: qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/OVMF/OVMF_CODE.fd -drive file=${IMG_OUT},format=qcow2"
+        ;;
+    vdi)
+        log "Attach ${IMG_OUT} in VirtualBox (Enable EFI in System -> Motherboard) and boot."
+        ;;
+    vmdk)
+        log "Attach ${IMG_OUT} in VMware Workstation (UEFI firmware) and boot."
+        ;;
+    iso)
+        log "Boot in QEMU: qemu-system-x86_64 -enable-kvm -m 4G -smp 4 -bios /usr/share/OVMF/OVMF_CODE.fd -cdrom ${IMG_OUT}"
+        ;;
+esac
+__LFS_AIO_EOF__
+    chmod 755 "${_ees_dst}/lfs-plasma/05-make-image.sh"
 }
 
 # =============================================================================
@@ -6472,7 +6897,9 @@ __LFS_AIO_EOF__
 # =============================================================================
 trap unmount_vkfs EXIT INT TERM
 
-log "LFS=${LFS} INIT=${LFS_INIT} JOBS=${JOBS} SEAL=${WITH_SEAL} RUST_LFS=${WITH_RUST_LFS} PELOADER=${WITH_PELOADER} GUI=${WITH_PELOADER_GUI} LIVE=${LIVE_HOST} DRY_RUN=${DRY_RUN}"
+log "LFS=${LFS} INIT=${LFS_INIT} JOBS=${JOBS} SEAL=${WITH_SEAL} RUST_LFS=${WITH_RUST_LFS} PELOADER=${WITH_PELOADER} GUI=${WITH_PELOADER_GUI} MAKE_IMAGE=${MAKE_IMAGE:-none} LOOP_BUILD=${LOOP_BUILD_IMG:-none} LIVE=${LIVE_HOST} DRY_RUN=${DRY_RUN}"
+
+setup_loop_build_disk
 
 run_stage() {
     case "$1" in
@@ -6484,7 +6911,8 @@ run_stage() {
         seal)     stage_seal ;;
         rust)     stage_rust ;;
         peloader) stage_peloader ;;
-        *)        die "unknown stage '$1' (expected host, fetch, lfs, deps, plasma, seal, rust, or peloader)" ;;
+        image)    stage_image ;;
+        *)        die "unknown stage '$1' (expected host, fetch, lfs, deps, plasma, seal, rust, peloader, or image)" ;;
     esac
 }
 
@@ -6494,6 +6922,9 @@ else
     for _st in host fetch lfs deps plasma seal rust peloader; do
         run_stage "${_st}"
     done
+    if [ -n "${MAKE_IMAGE}" ]; then
+        run_stage image
+    fi
 fi
 
 log "All requested stages finished."
