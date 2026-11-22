@@ -1,6 +1,10 @@
-# LFS PE Loader (`peloader` + `peloader-gui`)
+<p align="center">
+  <img src="branding/seal-logo.jpg" alt="Seal Linux Logo" width="220" />
+</p>
 
-An educational x86-64 Windows **PE32+ loader** written in pure Rust (zero external crates, offline-buildable) and split into two LFS/BLFS packages:
+# Seal Linux — LFS + KDE Plasma 6 + `seal` + Rust PE Loader
+
+An LFS/BLFS custom Linux stack featuring the **`seal`** Rust package manager, an educational **x86-64 Windows PE32+ loader** (`peloader` + `peloader-gui`), Rust userspace replacements (`rust-lfs`), and a single-file automated **LFS + KDE Plasma 6** build script (`build-lfs-plasma-all-in-one.sh`):
 
 1. **`peloader-0.1.0`** *(Base LFS package — no X11 dependency)*
    - Parses PE32+ (`.exe`) headers, sections, base relocations, and Import Address Tables (IAT).

@@ -546,6 +546,13 @@ EOF
             fi
         '
     fi
+    log "Stage 04: Installing Seal Linux branding (/etc/os-release, KDE About This System logo, /etc/motd)..."
+    extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] DESTDIR=%s PREFIX=/usr sh %s/opt/src/lfs-peloader/branding/install-branding.sh\n' "${LFS}" "${LFS}"
+    else
+        DESTDIR="${LFS}" PREFIX="/usr" sh "${LFS}/opt/src/lfs-peloader/branding/install-branding.sh"
+    fi
     log "Stage 04 complete."
 }
 
@@ -839,7 +846,7 @@ stage_peloader() {
 extract_embedded_sources() {
     _ees_dst="$1"
     if [ "${DRY_RUN}" = "1" ]; then
-        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 28 "${_ees_dst}"
+        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 32 "${_ees_dst}"
         return 0
     fi
     mkdir -p "${_ees_dst}"
@@ -6290,6 +6297,174 @@ else
 fi
 __LFS_AIO_EOF__
     chmod 755 "${_ees_dst}/kernel/rust-kernel-lfs.sh"
+    mkdir -p "${_ees_dst}/branding"
+    cat > "${_ees_dst}/branding/seal-logo.svg" << '__LFS_AIO_EOF__'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="55%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#F97316"/>
+    </linearGradient>
+    <linearGradient id="sealGrad" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="55%" stop-color="#BAE6FD"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="rustGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FB923C"/>
+      <stop offset="100%" stop-color="#EA580C"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer hexagonal shield -->
+  <polygon
+    points="256,28 456,142 456,370 256,484 56,370 56,142"
+    fill="url(#bgGrad)"
+    stroke="url(#ringGrad)"
+    stroke-width="14"
+    stroke-linejoin="round"
+  />
+
+  <!-- Subtle inner hex accent -->
+  <polygon
+    points="256,56 432,156 432,356 256,456 80,356 80,156"
+    fill="none"
+    stroke="#38BDF8"
+    stroke-opacity="0.18"
+    stroke-width="3"
+  />
+
+  <!-- Stylized wave/crescent beneath seal -->
+  <path
+    d="M118,332 C164,376 238,396 314,376 C356,365 384,344 398,324 C366,342 328,348 286,342 C226,334 176,306 118,332 Z"
+    fill="#0284C7"
+    opacity="0.75"
+  />
+
+  <!-- Graceful curved seal silhouette -->
+  <path
+    d="M214,132
+       C236,118 268,122 282,144
+       C292,160 288,180 278,196
+       C266,216 268,244 290,264
+       C316,286 356,282 388,262
+       C376,294 350,322 312,334
+       C264,348 206,338 168,304
+       C136,276 126,234 142,196
+       C154,166 184,148 214,132 Z"
+    fill="url(#sealGrad)"
+  />
+
+  <!-- Seal flipper accent -->
+  <path
+    d="M206,260 C228,266 252,286 256,312 C232,306 208,292 194,274 Z"
+    fill="#0284C7"
+    opacity="0.55"
+  />
+
+  <!-- Minimalist eye & nose dots -->
+  <circle cx="248" cy="154" r="6" fill="#0F172A"/>
+  <circle cx="282" cy="162" r="5" fill="#0F172A"/>
+
+  <!-- Rust-copper crystalline Plasma spark -->
+  <polygon
+    points="344,124 358,154 388,168 358,182 344,212 330,182 300,168 330,154"
+    fill="url(#rustGrad)"
+  />
+  <circle cx="344" cy="168" r="7" fill="#FFF7ED"/>
+</svg>
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/branding"
+    cat > "${_ees_dst}/branding/os-release" << '__LFS_AIO_EOF__'
+NAME="Seal Linux"
+VERSION="0.1.0 (LFS + KDE Plasma 6)"
+ID=seal
+ID_LIKE=lfs
+VERSION_ID="0.1.0"
+PRETTY_NAME="Seal Linux 0.1.0 (LFS + KDE Plasma 6 + Rust)"
+ANSI_COLOR="38;2;56;189;248"
+LOGO=seal-logo
+HOME_URL="https://www.linuxfromscratch.org/"
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/branding"
+    cat > "${_ees_dst}/branding/seal-ascii.txt" << '__LFS_AIO_EOF__'
+            .-======-.
+         .-'   .--.   '-.
+       .'    .'    '.  * '.
+      /     /  (o)   \  +  \
+     |     |      ___/      |    Seal Linux 0.1.0
+     |      \    (          |    LFS + KDE Plasma 6 + Rust
+      \      '.   '---.__  /     Package Manager: seal
+       '.      '-._____..-'      PE32+ Loader:    peloader
+         '-.    ~~~~~~ .-'
+            '-======-'
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/branding"
+    cat > "${_ees_dst}/branding/install-branding.sh" << '__LFS_AIO_EOF__'
+#!/bin/sh
+# Install Seal Linux OS branding, icons, /etc/os-release, and KDE Plasma About-This-System config.
+#
+# Usage:
+#   sh branding/install-branding.sh                 # Install to /
+#   DESTDIR=/mnt/lfs sh branding/install-branding.sh # Stage into LFS root
+
+set -eu
+
+DESTDIR="${DESTDIR:-}"
+PREFIX="${PREFIX:-/usr}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+echo "==> Installing Seal Linux branding -> ${DESTDIR}${PREFIX}"
+
+install -vdm755 \
+    "${DESTDIR}/etc" \
+    "${DESTDIR}/etc/xdg" \
+    "${DESTDIR}${PREFIX}/share/pixmaps" \
+    "${DESTDIR}${PREFIX}/share/icons/hicolor/scalable/apps" \
+    "${DESTDIR}${PREFIX}/share/icons/hicolor/512x512/apps" \
+    "${DESTDIR}${PREFIX}/share/seal"
+
+# Icons (SVG + PNG)
+if [ -f "${SCRIPT_DIR}/seal-logo.svg" ]; then
+    install -vm644 "${SCRIPT_DIR}/seal-logo.svg" "${DESTDIR}${PREFIX}/share/pixmaps/seal-logo.svg"
+    install -vm644 "${SCRIPT_DIR}/seal-logo.svg" "${DESTDIR}${PREFIX}/share/icons/hicolor/scalable/apps/seal-logo.svg"
+fi
+
+if [ -f "${SCRIPT_DIR}/seal-logo.png" ]; then
+    install -vm644 "${SCRIPT_DIR}/seal-logo.png" "${DESTDIR}${PREFIX}/share/pixmaps/seal-logo.png"
+    install -vm644 "${SCRIPT_DIR}/seal-logo.png" "${DESTDIR}${PREFIX}/share/icons/hicolor/512x512/apps/seal-logo.png"
+fi
+
+if [ -f "${SCRIPT_DIR}/seal-logo.jpg" ]; then
+    install -vm644 "${SCRIPT_DIR}/seal-logo.jpg" "${DESTDIR}${PREFIX}/share/pixmaps/seal-logo.jpg"
+fi
+
+# OS metadata & ASCII banner
+install -vm644 "${SCRIPT_DIR}/os-release" "${DESTDIR}/etc/os-release"
+install -vm644 "${SCRIPT_DIR}/seal-ascii.txt" "${DESTDIR}${PREFIX}/share/seal/seal-ascii.txt"
+install -vm644 "${SCRIPT_DIR}/seal-ascii.txt" "${DESTDIR}/etc/motd"
+
+# KDE Plasma System Settings -> "About This System" branding
+cat > "${DESTDIR}/etc/xdg/kcm-about-distrorc" << EOF
+[General]
+LogoPath=${PREFIX}/share/pixmaps/seal-logo.svg
+Website=https://www.linuxfromscratch.org/
+Variant=LFS + KDE Plasma 6 + Rust (seal)
+EOF
+chmod 644 "${DESTDIR}/etc/xdg/kcm-about-distrorc"
+
+if [ -z "${DESTDIR}" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "${PREFIX}/share/icons/hicolor" >/dev/null 2>&1 || true
+fi
+
+echo "==> Seal Linux branding installed."
+__LFS_AIO_EOF__
+    chmod 755 "${_ees_dst}/branding/install-branding.sh"
 }
 
 # =============================================================================

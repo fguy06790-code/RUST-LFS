@@ -50,6 +50,10 @@ EMBED_FILES = [
     ("tools/gen_test_pe.py", "tools/gen_test_pe.py", 0o755),
     ("rust-lfs/kernel/rust-lfs.config", "kernel/rust-lfs.config", 0o644),
     ("rust-lfs/kernel/rust-kernel-lfs.sh", "kernel/rust-kernel-lfs.sh", 0o755),
+    ("branding/seal-logo.svg", "branding/seal-logo.svg", 0o644),
+    ("branding/os-release", "branding/os-release", 0o644),
+    ("branding/seal-ascii.txt", "branding/seal-ascii.txt", 0o644),
+    ("branding/install-branding.sh", "branding/install-branding.sh", 0o755),
 ]
 
 
@@ -630,6 +634,13 @@ EOF
                 systemctl enable dbus NetworkManager sddm || true
             fi
         '
+    fi
+    log "Stage 04: Installing Seal Linux branding (/etc/os-release, KDE About This System logo, /etc/motd)..."
+    extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] DESTDIR=%s PREFIX=/usr sh %s/opt/src/lfs-peloader/branding/install-branding.sh\n' "${LFS}" "${LFS}"
+    else
+        DESTDIR="${LFS}" PREFIX="/usr" sh "${LFS}/opt/src/lfs-peloader/branding/install-branding.sh"
     fi
     log "Stage 04 complete."
 }

@@ -1,0 +1,9 @@
+NAME="Seal Linux"
+VERSION="0.1.0 (LFS + KDE Plasma 6)"
+ID=seal
+ID_LIKE=lfs
+VERSION_ID="0.1.0"
+PRETTY_NAME="Seal Linux 0.1.0 (LFS + KDE Plasma 6 + Rust)"
+ANSI_COLOR="38;2;56;189;248"
+LOGO=seal-logo
+HOME_URL="https://www.linuxfromscratch.org/"
