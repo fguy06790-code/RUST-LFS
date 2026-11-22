@@ -246,13 +246,14 @@ stage_host() {
     if [ "${SKIP_HOST_DEPS}" != "1" ]; then
         if command -v apt-get >/dev/null 2>&1; then
             log "Stage 00: Installing Debian/Ubuntu host build dependencies (apt-get)..."
-            run_cmd apt-get update
-            run_cmd apt-get install -y \
+            run_cmd env DEBIAN_FRONTEND=noninteractive apt-get update
+            run_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y \
                 bash binutils bison build-essential gawk gcc g++ grep gzip m4 make \
                 patch perl python3 sed tar texinfo xz-utils zstd bzip2 coreutils \
                 diffutils findutils wget curl git ca-certificates \
                 libxml2-utils xsltproc docbook-xsl cmake meson ninja-build pkg-config \
-                libncurses-dev libssl-dev bc rsync parted dosfstools e2fsprogs
+                libncurses-dev libssl-dev libx11-dev bc rsync parted dosfstools e2fsprogs \
+                xorriso grub-pc-bin grub-efi-amd64-bin mtools squashfs-tools </dev/null
         elif command -v dnf >/dev/null 2>&1; then
             log "Stage 00: Installing Fedora/RHEL host build dependencies (dnf)..."
             run_cmd dnf install -y \
@@ -342,11 +343,20 @@ stage_fetch() {
     log "Stage 01: Fetching official LFS (${LFS_INIT}) wget-list & md5sums from ${_lfs_dl}"
     run_cmd wget -c -O "${LFS}/sources/wget-list" "${_lfs_dl}/wget-list"
     run_cmd wget -c -O "${LFS}/sources/md5sums" "${_lfs_dl}/md5sums"
-    run_cmd wget --input-file="${LFS}/sources/wget-list" --continue --directory-prefix="${LFS}/sources"
 
     if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] wget --input-file=%s/sources/wget-list --continue --directory-prefix=%s/sources\n' "${LFS}" "${LFS}"
         printf '[dry-run] (cd %s/sources && md5sum -c md5sums)\n' "${LFS}"
     else
+        # Skip re-downloading if all required tarballs already pass md5sum
+        if ! (cd "${LFS}/sources" && md5sum -c --status md5sums 2>/dev/null); then
+            # LFS stable-systemd wget-list occasionally includes unused SysV URLs (e.g. lfs-bootscripts 404);
+            # let md5sum -c md5sums be the strict authoritative check for required tarballs.
+            wget --input-file="${LFS}/sources/wget-list" --continue --directory-prefix="${LFS}/sources" || \
+                warn "Some optional URLs in wget-list failed; verifying required md5sums..."
+        else
+            log "Stage 01: All required LFS tarballs already present & MD5-verified."
+        fi
         (cd "${LFS}/sources" && md5sum -c md5sums)
     fi
 
@@ -405,31 +415,155 @@ stage_lfs() {
         [ -d "${LFS}/${_d}" ] && chown -v lfs "${LFS}/${_d}" || true
     done
 
+    _jhalfs_user="${SUDO_USER:-lfs}"
+    if [ "${_jhalfs_user}" = "root" ] || ! id "${_jhalfs_user}" >/dev/null 2>&1; then
+        _jhalfs_user="lfs"
+    fi
+
+    _book_flag="BOOK_LFS_SYSD=y"
+    if [ "${LFS_INIT}" != "systemd" ]; then
+        _book_flag="BOOK_LFS=y"
+    fi
+
+    # Detect matching LFS release tag (e.g. r13.1 from wget-list URLs, fallback to trunk)
+    _lfs_tag="trunk"
+    if [ -f "${LFS}/sources/wget-list" ]; then
+        _det="$(grep -oE 'downloads/[0-9]+\.[0-9]+' "${LFS}/sources/wget-list" | head -n 1 | cut -d/ -f2 || true)"
+        [ -n "${_det}" ] && _lfs_tag="r${_det}"
+    fi
+
     cat > "${LFS_WORK}/jhalfs.configuration" << EOF
-BOOK_LFS=y
-PROGNAME="lfs"
+BOOK_LFS_ANY=y
+${_book_flag}
 INITSYS="${LFS_INIT}"
-BUILDDIR="${LFS}"
-SRC_ARCHIVE="${LFS}/sources"
-GETPKG=n
-RUNMAKE=y
-TEST=0
-STRIP=y
-REPORT=y
-TIMEZONE="UTC"
-PAGE_LETTER=y
-LANG="en_US.UTF-8"
+RUN_ME="./jhalfs run"
+BRANCH=y
+COMMIT="${_lfs_tag}"
+LFS_MULTILIB_NO=y
+ARCH="x86_64"
+BUILD_CHROOT=y
+METHOD="chroot"
 BLFS_TOOL=y
+DEP_LIBXML=y
+DEP_LIBXSLT=y
+DEP_DBXML=y
+DEP_SUDO=y
+DEP_WGET=y
+DEP_GIT=y
+BLFS_BRANCH=y
+BLFS_COMMIT="${_lfs_tag}"
 BLFS_ROOT="/blfs_root"
+BLFS_XML="blfs-xml"
+LFS_XML="lfs-xml"
+LFS_BRANCH=y
+BLFS_LFS_COMMIT="${_lfs_tag}"
+TRACKING_DIR="/var/lib/jhalfs/BLFS"
+LUSER="lfs"
+LGROUP="lfs"
+LHOME="/home"
+BUILDDIR="${LFS}"
+GETPKG=n
+SRC_ARCHIVE="${LFS}/sources"
+GNU_REPLACE="ftp.gnu.org"
+RETRYSRCDOWNLOAD=n
+RETRYDOWNLOADCNT=20
+DOWNLOADTIMEOUT=30
+RUNMAKE=n
+CLEAN=n
+ALL_CORES=n
+N_PARALLEL=${JOBS}
+REALSBU=n
+TEST="0"
+KEEPDIR=n
+TEST_MISMATCH=n
+PKGMNGT=n
+WRAP_INSTALL=n
+INSTALL_LOG=n
+STRIP=y
+NO_PROGRESS_BAR=y
+HAVE_FSTAB=n
+CONFIG_BUILD_KERNEL=n
+NCURSES5=n
+TIMEZONE="UTC"
+LANG="en_US.UTF-8"
+FULL_LOCALE=n
+PAGE_LETTER=y
+PAGE="letter"
+HOSTNAME="seal-linux"
+OPTIMIZE="0"
+REPORT=y
+SAVE_CH5=n
+COMPARE=n
+SCRIPT_ROOT="jhalfs"
+JHALFSDIR="\$BUILDDIR/\$SCRIPT_ROOT"
+LOGDIRBASE="logs"
+LOGDIR="\$JHALFSDIR/\$LOGDIRBASE"
+TESTLOGDIRBASE="test-logs"
+TESTLOGDIR="\$JHALFSDIR/\$TESTLOGDIRBASE"
+FILELOGDIRBASE="installed-files"
+FILELOGDIR="\$JHALFSDIR/\$FILELOGDIRBASE"
+ICALOGDIR="\$LOGDIR/ICA"
+MKFILE="\$JHALFSDIR/Makefile"
+XSL="lfs.xsl"
+PKG_LST="unpacked"
+DEL_LA_FILES=y
+REBUILD_MAKEFILE=n
 EOF
 
     [ "${AUTO_BUILD}" = "1" ] || die "Safety guard: re-run with --yes (AUTO_BUILD=1) to execute base LFS build into ${LFS}."
     [ -d "${LFS_WORK}/jhalfs" ] || die "jhalfs not found at ${LFS_WORK}/jhalfs; run stage 'fetch' first."
 
+    # jhalfs refuses root UID (ck_UID) and checks terminal size on make;
+    # grant temporary passwordless sudo to ${_jhalfs_user}, generate Makefile, then run make on real TTY.
+    _tmp_sudoers="/etc/sudoers.d/99-seal-jhalfs-build"
+    printf '%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "${_jhalfs_user}" > "${_tmp_sudoers}"
+    chmod 0440 "${_tmp_sudoers}"
+    chown -R "${_jhalfs_user}" "${LFS_WORK}/jhalfs"
+
     cp -f "${LFS_WORK}/jhalfs.configuration" "${LFS_WORK}/jhalfs/configuration"
-    cp -f "${LFS_WORK}/jhalfs.configuration" "${LFS_WORK}/jhalfs/.config"
-    make -C "${LFS_WORK}/jhalfs"
+    touch -d '-60 seconds' "${LFS_WORK}/jhalfs/configuration.old"
+    chown "${_jhalfs_user}" "${LFS_WORK}/jhalfs/configuration" "${LFS_WORK}/jhalfs/configuration.old"
+
+    log "Stage 02: Generating jhalfs LFS (${_lfs_tag}, ${LFS_INIT}, -j${JOBS}) Makefile as user '${_jhalfs_user}'..."
+    _jh_rc=0
+    su - "${_jhalfs_user}" -c "cd '${LFS_WORK}/jhalfs' && printf 'yes\n' | ./jhalfs run" || _jh_rc=$?
+    if [ "${_jh_rc}" -eq 0 ]; then
+        log "Stage 02: Compiling base LFS Chapters 5-8 via jhalfs (this takes ~1-1.5h on i7-12700K)..."
+        su - "${_jhalfs_user}" -c "make -C '${LFS}/jhalfs'" || _jh_rc=$?
+    fi
+    rm -f "${_tmp_sudoers}"
+    [ "${_jh_rc}" -eq 0 ] || die "jhalfs base LFS build failed (exit ${_jh_rc}). Check ${LFS}/jhalfs/logs."
+
     mount_vkfs
+
+    # Build a bootable x86_64 Seal Linux kernel (EFI stub + NVMe/AHCI/USB/ext4/squashfs/zram/simpledrm) if absent
+    if ! ls "${LFS}"/boot/vmlinuz-* >/dev/null 2>&1; then
+        log "Stage 02: Compiling bootable Linux kernel inside LFS chroot (-j${JOBS})..."
+        lfs_chroot '
+            set -eu
+            KTAR="$(ls /sources/linux-*.tar.* 2>/dev/null | head -n 1)"
+            [ -n "${KTAR}" ] || { echo "error: linux tarball missing in /sources" >&2; exit 1; }
+            rm -rf /tmp/kbuild && mkdir -p /tmp/kbuild
+            tar -xf "${KTAR}" -C /tmp/kbuild --strip-components=1
+            cd /tmp/kbuild
+            make defconfig
+            for opt in EFI EFI_STUB FB_EFI DRM DRM_SIMPLEDRM FRAMEBUFFER_CONSOLE \
+                       BLK_DEV_NVME SATA_AHCI USB_XHCI_HCD USB_STORAGE \
+                       EXT4_FS VFAT_FS SQUASHFS SQUASHFS_ZSTD OVERLAY_FS ZRAM ZRAM_BACKEND_ZSTD \
+                       DEVTMPFS DEVTMPFS_MOUNT TMPFS BINFMT_MISC; do
+                ./scripts/config --enable "CONFIG_${opt}" || true
+            done
+            make olddefconfig
+            make -j"${JOBS}" bzImage modules
+            make modules_install
+            KVER="$(make -s kernelrelease)"
+            mkdir -p /boot
+            cp -v arch/x86/boot/bzImage "/boot/vmlinuz-${KVER}-seal"
+            cp -v System.map "/boot/System.map-${KVER}"
+            cp -v .config "/boot/config-${KVER}"
+            rm -rf /tmp/kbuild
+        '
+    fi
     log "Stage 02 complete."
 }
 
