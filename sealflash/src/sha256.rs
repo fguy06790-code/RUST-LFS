@@ -72,6 +72,7 @@ impl Sha256 {
         }
     }
 
+    #[inline(always)]
     fn compress(&mut self, block: &[u8; 64]) {
         let mut w = [0u32; 64];
         for i in 0..16 {

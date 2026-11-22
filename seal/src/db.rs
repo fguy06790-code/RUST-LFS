@@ -97,23 +97,45 @@ impl SealDb {
         Ok(())
     }
 
-    pub fn list_installed(&self) -> Result<Vec<(PackageMeta, usize)>, String> {
+    pub fn list_installed_names(&self) -> Result<Vec<String>, String> {
         let dir = self.db_dir();
         if !dir.exists() {
             return Ok(Vec::new());
         }
-        let mut by_name: BTreeMap<String, (PackageMeta, usize)> = BTreeMap::new();
+        let mut names = Vec::new();
         let entries = fs::read_dir(&dir)
             .map_err(|e| format!("failed reading db dir {}: {}", dir.display(), e))?;
         for entry in entries {
             let entry = entry.map_err(|e| format!("db dir entry error: {}", e))?;
-            if !entry.path().is_dir() {
-                continue;
-            }
-            if let Some(name) = entry.file_name().to_str() {
-                if let Ok((meta, files)) = self.read_pkg(name) {
-                    by_name.insert(meta.name.clone(), (meta, files.len()));
+            if entry.path().is_dir() {
+                if let Some(name) = entry.file_name().to_str() {
+                    if entry.path().join("meta").is_file() {
+                        names.push(name.to_string());
+                    }
                 }
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    pub fn read_meta_only(&self, name: &str) -> Result<PackageMeta, String> {
+        let meta_text = fs::read_to_string(self.pkg_dir(name).join("meta"))
+            .map_err(|_| format!("package '{}' is not installed", name))?;
+        PackageMeta::from_sealinfo(&meta_text)
+    }
+
+    pub fn read_files_only(&self, name: &str) -> Result<Vec<FileEntry>, String> {
+        let files_text = fs::read_to_string(self.pkg_dir(name).join("files"))
+            .map_err(|e| format!("failed reading manifest for '{}': {}", name, e))?;
+        parse_manifest(&files_text)
+    }
+
+    pub fn list_installed(&self) -> Result<Vec<(PackageMeta, usize)>, String> {
+        let mut by_name: BTreeMap<String, (PackageMeta, usize)> = BTreeMap::new();
+        for name in self.list_installed_names()? {
+            if let Ok((meta, files)) = self.read_pkg(&name) {
+                by_name.insert(meta.name.clone(), (meta, files.len()));
             }
         }
         Ok(by_name.into_values().collect())
@@ -134,9 +156,13 @@ impl SealDb {
                 hits.push(c.clone());
             }
         }
-        for (installed, _) in self.list_installed()? {
-            if installed.name != meta.name && installed.conflicts.iter().any(|c| c == &meta.name) {
-                hits.push(installed.name);
+        for name in self.list_installed_names()? {
+            if name != meta.name {
+                if let Ok(installed) = self.read_meta_only(&name) {
+                    if installed.conflicts.iter().any(|c| c == &meta.name) {
+                        hits.push(installed.name);
+                    }
+                }
             }
         }
         Ok(hits)
@@ -144,9 +170,13 @@ impl SealDb {
 
     pub fn reverse_depends(&self, pkg_name: &str) -> Result<Vec<String>, String> {
         let mut rdeps = Vec::new();
-        for (meta, _) in self.list_installed()? {
-            if meta.name != pkg_name && meta.depends.iter().any(|d| d == pkg_name) {
-                rdeps.push(meta.name);
+        for name in self.list_installed_names()? {
+            if name != pkg_name {
+                if let Ok(meta) = self.read_meta_only(&name) {
+                    if meta.depends.iter().any(|d| d == pkg_name) {
+                        rdeps.push(meta.name);
+                    }
+                }
             }
         }
         Ok(rdeps)
@@ -166,14 +196,14 @@ impl SealDb {
             .collect();
 
         let mut conflicts = Vec::new();
-        for (installed, _) in self.list_installed()? {
-            if installed.name == pkg_name {
+        for name in self.list_installed_names()? {
+            if name == pkg_name {
                 continue;
             }
-            if let Ok((_, files)) = self.read_pkg(&installed.name) {
+            if let Ok(files) = self.read_files_only(&name) {
                 for f in files {
                     if f.kind != FileKind::Dir && wanted.contains(f.path.as_str()) {
-                        conflicts.push((f.path, installed.name.clone()));
+                        conflicts.push((f.path, name.clone()));
                     }
                 }
             }
@@ -184,10 +214,10 @@ impl SealDb {
     pub fn find_owner(&self, query: &str) -> Result<Vec<String>, String> {
         let norm = query.trim_start_matches('/').trim_end_matches('/');
         let mut owners = Vec::new();
-        for (meta, _) in self.list_installed()? {
-            if let Ok((_, files)) = self.read_pkg(&meta.name) {
+        for name in self.list_installed_names()? {
+            if let Ok(files) = self.read_files_only(&name) {
                 if files.iter().any(|f| f.path == norm) {
-                    owners.push(meta.name);
+                    owners.push(name);
                 }
             }
         }

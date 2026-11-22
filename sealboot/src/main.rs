@@ -97,6 +97,28 @@ fn load_config(
     cfg
 }
 
+fn draw_countdown(
+    con_out: *mut EfiSimpleTextOutputProtocol,
+    row: usize,
+    countdown: Option<u32>,
+) {
+    unsafe {
+        ((*con_out).set_cursor_position)(con_out, 2, row);
+        if let Some(secs) = countdown {
+            ((*con_out).set_attribute)(con_out, ATTR_YELLOW_ON_BLACK);
+            print_ascii(con_out, "Auto-booting default entry in ");
+            let digit = [b'0' + (secs.min(9) as u8)];
+            if let Ok(s) = core::str::from_utf8(&digit) {
+                print_ascii(con_out, s);
+            }
+            print_ascii(con_out, "s...        ");
+        } else {
+            ((*con_out).set_attribute)(con_out, ATTR_GRAY_ON_BLACK);
+            print_ascii(con_out, "Auto-boot timer paused.                       ");
+        }
+    }
+}
+
 fn draw_menu(
     bs: *mut EfiBootServices,
     con_out: *mut EfiSimpleTextOutputProtocol,
@@ -139,20 +161,12 @@ fn draw_menu(
         ((*con_out).set_attribute)(con_out, ATTR_GRAY_ON_BLACK);
         ((*con_out).set_cursor_position)(con_out, 2, 8 + cfg.count * 2);
     }
-    print_ascii(con_out, "Controls: [Up/Down] Select   [Enter] Boot   [Esc] Cancel timer\n");
+    print_ascii(
+        con_out,
+        "Controls: [Up/Down] Select  [Enter] Boot  [R] Reboot  [S] Power Off\n",
+    );
 
-    if let Some(secs) = countdown {
-        unsafe {
-            ((*con_out).set_attribute)(con_out, ATTR_YELLOW_ON_BLACK);
-            ((*con_out).set_cursor_position)(con_out, 2, 10 + cfg.count * 2);
-        }
-        print_ascii(con_out, "Auto-booting default entry in ");
-        let digit = [b'0' + (secs.min(9) as u8)];
-        if let Ok(s) = core::str::from_utf8(&digit) {
-            print_ascii(con_out, s);
-        }
-        print_ascii(con_out, "s...  ");
-    }
+    draw_countdown(con_out, 10 + cfg.count * 2, countdown);
 
     // Render Seal Linux hexagonal crystal emblem in top-right UEFI framebuffer
     gop::draw_seal_crest(bs);
@@ -291,30 +305,45 @@ pub extern "efiapi" fn efi_main(
         None
     };
 
-    loop {
-        draw_menu(bs, con_out, &cfg, selected, timer);
+    let countdown_row = 10 + cfg.count * 2;
+    let mut full_redraw = true;
 
-        // Poll keyboard in 50ms slices so countdown updates smoothly every 1s
+    loop {
+        if full_redraw {
+            draw_menu(bs, con_out, &cfg, selected, timer);
+            full_redraw = false;
+        }
+
+        // Poll keyboard in 50ms slices; flicker-free in-place countdown updates
         let mut boot_now = false;
         let mut ticks = 0u32;
         loop {
             if let Some(key) = poll_key(con_in) {
-                timer = None; // Any keypress cancels auto-boot timer
+                let had_timer = timer.is_some();
+                timer = None;
                 if key.scan_code == SCAN_UP {
                     selected = if selected == 0 {
                         cfg.count.saturating_sub(1)
                     } else {
                         selected - 1
                     };
+                    full_redraw = true;
                     break;
                 } else if key.scan_code == SCAN_DOWN {
                     selected = (selected + 1) % cfg.count.max(1);
+                    full_redraw = true;
                     break;
+                } else if key.unicode_char == b'r' as u16 || key.unicode_char == b'R' as u16 {
+                    unsafe { ((*rt).reset_system)(EFI_RESET_COLD, EFI_SUCCESS, 0, ptr::null()) };
+                } else if key.unicode_char == b's' as u16 || key.unicode_char == b'S' as u16 {
+                    unsafe {
+                        ((*rt).reset_system)(EFI_RESET_SHUTDOWN, EFI_SUCCESS, 0, ptr::null())
+                    };
                 } else if key.unicode_char == b'\r' as u16 || key.unicode_char == b'\n' as u16 {
                     boot_now = true;
                     break;
-                } else {
-                    break;
+                } else if had_timer {
+                    draw_countdown(con_out, countdown_row, None);
                 }
             }
 
@@ -330,13 +359,14 @@ pub extern "efiapi" fn efi_main(
                         break;
                     } else {
                         timer = Some(rem - 1);
-                        break;
+                        draw_countdown(con_out, countdown_row, timer);
                     }
                 }
             }
         }
 
         if boot_now && selected < cfg.count {
+            full_redraw = true;
             let entry = cfg.entries[selected];
             match entry.kind {
                 EntryKind::Reboot => unsafe {

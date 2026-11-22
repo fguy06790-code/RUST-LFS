@@ -11,6 +11,8 @@ crate-type = ["cdylib"]
 path = "src/lib.rs"
 
 [profile.release]
-opt-level = 2
-lto = false
-strip = false
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "debuginfo"
+panic = "abort"

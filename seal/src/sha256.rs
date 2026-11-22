@@ -74,6 +74,7 @@ impl Sha256 {
         }
     }
 
+    #[inline(always)]
     fn compress(&mut self, block: &[u8; 64]) {
         let mut w = [0u32; 64];
         for i in 0..16 {
@@ -153,7 +154,7 @@ impl Sha256 {
 pub fn hash_file(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 16384];
+    let mut buf = [0u8; 65536];
     loop {
         let n = file.read(&mut buf)?;
         if n == 0 {

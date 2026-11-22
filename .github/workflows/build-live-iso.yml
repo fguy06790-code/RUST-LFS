@@ -41,10 +41,11 @@ jobs:
         with:
           targets: x86_64-unknown-uefi
 
-      - name: Compile Seal Linux Rust stack (seal, sealinstall, sealflash, sealboot, peloader, peloader-gui)
+      - name: Compile Seal Linux Rust stack (seal, sealinstall, sealstore, sealflash, sealboot, peloader, peloader-gui)
         run: |
           (cd seal && cargo build --release --offline)
           (cd sealinstall && cargo build --release --offline)
+          (cd sealstore && cargo build --release --offline)
           (cd sealflash && cargo build --release --offline)
           (cd sealboot && cargo build --release --target x86_64-unknown-uefi --offline)
           (cd peloader && cargo build --release --offline)

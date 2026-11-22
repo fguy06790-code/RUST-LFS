@@ -1,0 +1,17 @@
+[package]
+name = "sealstore"
+version = "0.1.0"
+edition = "2021"
+description = "seal-store — Unified Software Manager for Seal Linux (KDE Discover/Flathub + seal recipes + Microsoft winget-pkgs + LiberNT DLLs)"
+license = "MIT"
+
+[[bin]]
+name = "seal-store"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

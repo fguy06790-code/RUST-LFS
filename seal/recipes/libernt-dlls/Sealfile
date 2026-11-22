@@ -1,0 +1,11 @@
+name=libernt-dlls
+version=0.1.0
+release=1
+arch=x86_64
+description="LiberNT x86-64 Windows-compatible userspace DLLs (GPL-3.0) installed to /usr/lib/peloader/sys32"
+depends="peloader"
+
+build() {
+    REPO_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}"
+    sh "${REPO_ROOT}/lfs-pkg/libernt-dlls.sh" --prefix "${PREFIX}" --destdir "${DESTDIR}"
+}

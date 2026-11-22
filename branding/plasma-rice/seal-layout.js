@@ -121,6 +121,8 @@ tasks.currentConfigGroup = ["General"];
 tasks.writeConfig("launchers", [
     "applications:org.kde.dolphin.desktop",
     "applications:org.kde.konsole.desktop",
+    "applications:org.kde.discover.desktop",
+    "applications:seal-store.desktop",
     "applications:systemsettings.desktop",
     "applications:sealinstall.desktop"
 ]);

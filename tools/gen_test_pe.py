@@ -213,6 +213,8 @@ def assemble_pe(
     sections: list,
     import_dir: tuple,
     reloc_dir: tuple,
+    export_dir: tuple = (0, 0),
+    is_dll: bool = False,
 ) -> bytes:
     """
     sections: list of (name, virtual_address, raw_bytes, characteristics)
@@ -240,6 +242,7 @@ def assemble_pe(
     size_of_image = max_va_end
 
     # COFF File Header (20 bytes)
+    coff_chars = 0x2022 if is_dll else 0x0022
     coff = struct.pack(
         "<HHIIIHH",
         0x8664,           # Machine: AMD64
@@ -248,7 +251,7 @@ def assemble_pe(
         0,                # PointerToSymbolTable
         0,                # NumberOfSymbols
         opt_hdr_size,     # SizeOfOptionalHeader
-        0x0022,           # Characteristics: EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
+        coff_chars,       # Characteristics: EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE [| DLL]
     )
 
     # Optional Header PE32+ (240 bytes)
@@ -271,6 +274,8 @@ def assemble_pe(
     struct.pack_into("<Q", opt, 96, 0x1000)           # SizeOfHeapCommit
     struct.pack_into("<I", opt, 108, 16)              # NumberOfRvaAndSizes
 
+    # Data Directory[0] = Export Table
+    struct.pack_into("<II", opt, 112 + 0 * 8, export_dir[0], export_dir[1])
     # Data Directory[1] = Import Table
     struct.pack_into("<II", opt, 112 + 1 * 8, import_dir[0], import_dir[1])
     # Data Directory[5] = Base Relocation Table
@@ -653,6 +658,143 @@ def validate_pe(path: str):
     )
 
 
+def build_exports(edata_rva: int, dll_name: str, exports: list) -> bytes:
+    """
+    Build .edata (IMAGE_EXPORT_DIRECTORY) for a list of (func_name, func_rva).
+    """
+    exports = sorted(exports, key=lambda x: x[0])
+    n = len(exports)
+    buf = bytearray(40)  # IMAGE_EXPORT_DIRECTORY
+    eat_off = len(buf)
+    buf.extend(b"\x00" * (n * 4))
+    enpt_off = len(buf)
+    buf.extend(b"\x00" * (n * 4))
+    eot_off = len(buf)
+    buf.extend(b"\x00" * (n * 2))
+
+    dll_name_off = len(buf)
+    buf.extend(dll_name.encode("ascii") + b"\x00")
+
+    for i, (fn_name, fn_rva) in enumerate(exports):
+        name_off = len(buf)
+        buf.extend(fn_name.encode("ascii") + b"\x00")
+        struct.pack_into("<I", buf, eat_off + i * 4, fn_rva)
+        struct.pack_into("<I", buf, enpt_off + i * 4, edata_rva + name_off)
+        struct.pack_into("<H", buf, eot_off + i * 2, i)
+
+    struct.pack_into(
+        "<IIHHIIIIIII",
+        buf,
+        0,
+        0,                   # Characteristics
+        0,                   # TimeDateStamp
+        0, 0,                # MajorVersion, MinorVersion
+        edata_rva + dll_name_off,
+        1,                   # Base ordinal
+        n,                   # NumberOfFunctions
+        n,                   # NumberOfNames
+        edata_rva + eat_off,
+        edata_rva + enpt_off,
+        edata_rva + eot_off,
+    )
+    return bytes(buf)
+
+
+def generate_seal_helper_dll(path: str):
+    """Real PE32+ DLL with DllMain + exported SealGreet function."""
+    text_rva = 0x1000
+    rdata_rva = 0x2000
+    edata_rva = 0x3000
+
+    msg = b"Hello from an external PE32+ DLL loaded natively by peloader!\r\n"
+    imports = [("KERNEL32.dll", ["GetStdHandle", "WriteFile"])]
+    rdata, iat, strs, imp_size = build_rdata(rdata_rva, imports, {"msg": msg})
+
+    c = CodeBuf(text_rva)
+    # DllMain(hinst, reason, reserved) -> return 1 (TRUE)
+    dllmain_rva = c.rva
+    c.emit(b"\xB8\x01\x00\x00\x00\xC3")  # mov eax, 1; ret
+
+    # Exported SealGreet() -> prints msg via KERNEL32!WriteFile
+    greet_rva = c.rva
+    c.sub_rsp(0x38)
+    c.emit(b"\xB9" + struct.pack("<i", -11))
+    c.call_iat(iat[("KERNEL32.dll", "GetStdHandle")])
+    c.emit(b"\x48\x89\xC1")
+    c.lea_rip("rdx", strs["msg"])
+    c.emit(b"\x41\xB8" + struct.pack("<I", len(msg)))
+    c.emit(b"\x4C\x8D\x4C\x24\x28")
+    c.mov_rsp_qword_imm32(0x20, 0)
+    c.call_iat(iat[("KERNEL32.dll", "WriteFile")])
+    c.add_rsp(0x38)
+    c.emit(b"\xB8\x2A\x00\x00\x00\xC3")  # mov eax, 42; ret
+    text = c.finalize()
+
+    edata = build_exports(edata_rva, "seal_helper.dll", [("SealGreet", greet_rva)])
+
+    pe = assemble_pe(
+        subsystem=3,
+        entry_rva=dllmain_rva,
+        sections=[
+            (".text",  text_rva,  text,  0x60000020),
+            (".rdata", rdata_rva, rdata, 0x40000040),
+            (".edata", edata_rva, edata, 0x40000040),
+        ],
+        import_dir=(rdata_rva, imp_size),
+        reloc_dir=(0, 0),
+        export_dir=(edata_rva, len(edata)),
+        is_dll=True,
+    )
+    with open(path, "wb") as f:
+        f.write(pe)
+
+
+def generate_hello_dll(path: str):
+    """PE32+ EXE that statically imports SealGreet from seal_helper.dll AND calls LoadLibraryA/GetProcAddress."""
+    text_rva = 0x1000
+    rdata_rva = 0x2000
+
+    imports = [
+        ("seal_helper.dll", ["SealGreet"]),
+        ("KERNEL32.dll", ["LoadLibraryA", "GetProcAddress", "ExitProcess"]),
+    ]
+    rdata, iat, strs, imp_size = build_rdata(
+        rdata_rva,
+        imports,
+        {"dll": b"seal_helper.dll\x00", "fn": b"SealGreet\x00"},
+    )
+
+    c = CodeBuf(text_rva)
+    c.sub_rsp(0x28)
+    # 1. Static import call into seal_helper.dll!SealGreet
+    c.call_iat(iat[("seal_helper.dll", "SealGreet")])
+    # 2. Dynamic LoadLibraryA("seal_helper.dll") + GetProcAddress(hmod, "SealGreet")
+    c.lea_rip("rcx", strs["dll"])
+    c.call_iat(iat[("KERNEL32.dll", "LoadLibraryA")])
+    c.emit(b"\x48\x89\xC1")  # mov rcx, rax
+    c.lea_rip("rdx", strs["fn"])
+    c.call_iat(iat[("KERNEL32.dll", "GetProcAddress")])
+    c.emit(b"\xFF\xD0")      # call rax
+    c.emit(b"\x31\xC9")      # xor ecx, ecx
+    c.call_iat(iat[("KERNEL32.dll", "ExitProcess")])
+    c.add_rsp(0x28)
+    c.emit(b"\x31\xC0\xC3")
+    text = c.finalize()
+
+    pe = assemble_pe(
+        subsystem=3,
+        entry_rva=text_rva,
+        sections=[
+            (".text",  text_rva,  text,  0x60000020),
+            (".rdata", rdata_rva, rdata, 0x40000040),
+        ],
+        import_dir=(rdata_rva, imp_size),
+        reloc_dir=(0, 0),
+    )
+    with open(path, "wb") as f:
+        f.write(pe)
+
+
 def main():
     out_dir = sys.argv[1] if len(sys.argv) > 1 else "tests"
     os.makedirs(out_dir, exist_ok=True)
@@ -660,6 +802,8 @@ def main():
         (os.path.join(out_dir, "hello_console.exe"), generate_hello_console),
         (os.path.join(out_dir, "hello_msgbox.exe"), generate_hello_msgbox),
         (os.path.join(out_dir, "hello_gui.exe"), generate_hello_gui),
+        (os.path.join(out_dir, "seal_helper.dll"), generate_seal_helper_dll),
+        (os.path.join(out_dir, "hello_dll.exe"), generate_hello_dll),
     ]
     for path, fn in targets:
         fn(path)

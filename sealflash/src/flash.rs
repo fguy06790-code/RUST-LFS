@@ -58,6 +58,23 @@ pub fn write_image(
         ));
     }
 
+    // Fail fast if a detected USB drive is smaller than the image
+    if !dry_run {
+        if let Some(usb) = devices::list_usb_devices()
+            .into_iter()
+            .find(|d| d.path.eq_ignore_ascii_case(device_path))
+        {
+            if usb.size_bytes > 0 && usb.size_bytes < total_bytes {
+                return Err(format!(
+                    "target USB '{}' ({}) is smaller than image ({:.1} MiB)",
+                    device_path,
+                    usb.size_human(),
+                    total_bytes as f64 / (1024.0 * 1024.0)
+                ));
+            }
+        }
+    }
+
     println!("==> [sealflash] Image:  {} ({:.1} MiB)", image_path.display(), total_bytes as f64 / (1024.0 * 1024.0));
     println!("==> [sealflash] Target: {}", device_path);
 

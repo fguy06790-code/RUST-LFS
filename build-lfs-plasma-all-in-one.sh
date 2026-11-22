@@ -930,7 +930,7 @@ stage_image() {
 extract_embedded_sources() {
     _ees_dst="$1"
     if [ "${DRY_RUN}" = "1" ]; then
-        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 63 "${_ees_dst}"
+        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 68 "${_ees_dst}"
         return 0
     fi
     mkdir -p "${_ees_dst}"
@@ -948,9 +948,11 @@ name = "seal"
 path = "src/main.rs"
 
 [profile.release]
-opt-level = 2
-lto = false
-strip = false
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/seal/src"
     cat > "${_ees_dst}/seal/src/main.rs" << '__LFS_AIO_EOF__'
@@ -1671,23 +1673,45 @@ impl SealDb {
         Ok(())
     }
 
-    pub fn list_installed(&self) -> Result<Vec<(PackageMeta, usize)>, String> {
+    pub fn list_installed_names(&self) -> Result<Vec<String>, String> {
         let dir = self.db_dir();
         if !dir.exists() {
             return Ok(Vec::new());
         }
-        let mut by_name: BTreeMap<String, (PackageMeta, usize)> = BTreeMap::new();
+        let mut names = Vec::new();
         let entries = fs::read_dir(&dir)
             .map_err(|e| format!("failed reading db dir {}: {}", dir.display(), e))?;
         for entry in entries {
             let entry = entry.map_err(|e| format!("db dir entry error: {}", e))?;
-            if !entry.path().is_dir() {
-                continue;
-            }
-            if let Some(name) = entry.file_name().to_str() {
-                if let Ok((meta, files)) = self.read_pkg(name) {
-                    by_name.insert(meta.name.clone(), (meta, files.len()));
+            if entry.path().is_dir() {
+                if let Some(name) = entry.file_name().to_str() {
+                    if entry.path().join("meta").is_file() {
+                        names.push(name.to_string());
+                    }
                 }
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    pub fn read_meta_only(&self, name: &str) -> Result<PackageMeta, String> {
+        let meta_text = fs::read_to_string(self.pkg_dir(name).join("meta"))
+            .map_err(|_| format!("package '{}' is not installed", name))?;
+        PackageMeta::from_sealinfo(&meta_text)
+    }
+
+    pub fn read_files_only(&self, name: &str) -> Result<Vec<FileEntry>, String> {
+        let files_text = fs::read_to_string(self.pkg_dir(name).join("files"))
+            .map_err(|e| format!("failed reading manifest for '{}': {}", name, e))?;
+        parse_manifest(&files_text)
+    }
+
+    pub fn list_installed(&self) -> Result<Vec<(PackageMeta, usize)>, String> {
+        let mut by_name: BTreeMap<String, (PackageMeta, usize)> = BTreeMap::new();
+        for name in self.list_installed_names()? {
+            if let Ok((meta, files)) = self.read_pkg(&name) {
+                by_name.insert(meta.name.clone(), (meta, files.len()));
             }
         }
         Ok(by_name.into_values().collect())
@@ -1708,9 +1732,13 @@ impl SealDb {
                 hits.push(c.clone());
             }
         }
-        for (installed, _) in self.list_installed()? {
-            if installed.name != meta.name && installed.conflicts.iter().any(|c| c == &meta.name) {
-                hits.push(installed.name);
+        for name in self.list_installed_names()? {
+            if name != meta.name {
+                if let Ok(installed) = self.read_meta_only(&name) {
+                    if installed.conflicts.iter().any(|c| c == &meta.name) {
+                        hits.push(installed.name);
+                    }
+                }
             }
         }
         Ok(hits)
@@ -1718,9 +1746,13 @@ impl SealDb {
 
     pub fn reverse_depends(&self, pkg_name: &str) -> Result<Vec<String>, String> {
         let mut rdeps = Vec::new();
-        for (meta, _) in self.list_installed()? {
-            if meta.name != pkg_name && meta.depends.iter().any(|d| d == pkg_name) {
-                rdeps.push(meta.name);
+        for name in self.list_installed_names()? {
+            if name != pkg_name {
+                if let Ok(meta) = self.read_meta_only(&name) {
+                    if meta.depends.iter().any(|d| d == pkg_name) {
+                        rdeps.push(meta.name);
+                    }
+                }
             }
         }
         Ok(rdeps)
@@ -1740,14 +1772,14 @@ impl SealDb {
             .collect();
 
         let mut conflicts = Vec::new();
-        for (installed, _) in self.list_installed()? {
-            if installed.name == pkg_name {
+        for name in self.list_installed_names()? {
+            if name == pkg_name {
                 continue;
             }
-            if let Ok((_, files)) = self.read_pkg(&installed.name) {
+            if let Ok(files) = self.read_files_only(&name) {
                 for f in files {
                     if f.kind != FileKind::Dir && wanted.contains(f.path.as_str()) {
-                        conflicts.push((f.path, installed.name.clone()));
+                        conflicts.push((f.path, name.clone()));
                     }
                 }
             }
@@ -1758,10 +1790,10 @@ impl SealDb {
     pub fn find_owner(&self, query: &str) -> Result<Vec<String>, String> {
         let norm = query.trim_start_matches('/').trim_end_matches('/');
         let mut owners = Vec::new();
-        for (meta, _) in self.list_installed()? {
-            if let Ok((_, files)) = self.read_pkg(&meta.name) {
+        for name in self.list_installed_names()? {
+            if let Ok(files) = self.read_files_only(&name) {
                 if files.iter().any(|f| f.path == norm) {
-                    owners.push(meta.name);
+                    owners.push(name);
                 }
             }
         }
@@ -2180,13 +2212,13 @@ pub fn remove_package(db: &SealDb, pkg_name: &str, force: bool) -> Result<(), St
         }
     }
 
-    // Build set of non-directory paths still owned by other packages.
+    // Build set of non-directory paths still owned by other packages (zero redundant meta reads).
     let mut other_owned: HashSet<String> = HashSet::new();
-    for (other, _) in db.list_installed()? {
-        if other.name == pkg_name {
+    for other_name in db.list_installed_names()? {
+        if other_name == pkg_name {
             continue;
         }
-        if let Ok((_, ofiles)) = db.read_pkg(&other.name) {
+        if let Ok(ofiles) = db.read_files_only(&other_name) {
             for f in ofiles {
                 if f.kind != FileKind::Dir {
                     other_owned.insert(f.path);
@@ -2564,6 +2596,7 @@ impl Sha256 {
         }
     }
 
+    #[inline(always)]
     fn compress(&mut self, block: &[u8; 64]) {
         let mut w = [0u32; 64];
         for i in 0..16 {
@@ -2643,7 +2676,7 @@ impl Sha256 {
 pub fn hash_file(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 16384];
+    let mut buf = [0u8; 65536];
     loop {
         let n = file.read(&mut buf)?;
         if n == 0 {
@@ -2761,6 +2794,641 @@ build() {
         "${DESTDIR}${PREFIX}/share/seal/sealboot.conf.example"
 }
 __LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/seal/recipes/sealstore"
+    cat > "${_ees_dst}/seal/recipes/sealstore/Sealfile" << '__LFS_AIO_EOF__'
+name=sealstore
+version=0.1.0
+release=1
+arch=x86_64
+description="Unified Software Center for Seal Linux (Discover/Flathub + seal + winget-pkgs + LiberNT)"
+depends="seal"
+
+build() {
+    SRC_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}/sealstore"
+    if command -v cargo >/dev/null 2>&1; then
+        (cd "${SRC_ROOT}" && cargo build --release --offline --target-dir "${BUILDDIR}/target")
+        BIN="${BUILDDIR}/target/release/seal-store"
+    else
+        rustc --edition 2021 -O "${SRC_ROOT}/src/main.rs" -o "${BUILDDIR}/seal-store"
+        BIN="${BUILDDIR}/seal-store"
+    fi
+    install -vdm755 "${DESTDIR}${PREFIX}/bin"
+    install -vm755 "${BIN}" "${DESTDIR}${PREFIX}/bin/seal-store"
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/seal/recipes/libernt-dlls"
+    cat > "${_ees_dst}/seal/recipes/libernt-dlls/Sealfile" << '__LFS_AIO_EOF__'
+name=libernt-dlls
+version=0.1.0
+release=1
+arch=x86_64
+description="LiberNT x86-64 Windows-compatible userspace DLLs (GPL-3.0) installed to /usr/lib/peloader/sys32"
+depends="peloader"
+
+build() {
+    REPO_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}"
+    sh "${REPO_ROOT}/lfs-pkg/libernt-dlls.sh" --prefix "${PREFIX}" --destdir "${DESTDIR}"
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/sealstore"
+    cat > "${_ees_dst}/sealstore/Cargo.toml" << '__LFS_AIO_EOF__'
+[package]
+name = "sealstore"
+version = "0.1.0"
+edition = "2021"
+description = "seal-store — Unified Software Manager for Seal Linux (KDE Discover/Flathub + seal recipes + Microsoft winget-pkgs + LiberNT DLLs)"
+license = "MIT"
+
+[[bin]]
+name = "seal-store"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/sealstore/src"
+    cat > "${_ees_dst}/sealstore/src/main.rs" << '__LFS_AIO_EOF__'
+//! `seal-store` — Unified Linux & Windows Software Center for Seal Linux.
+//!
+//! Bridges:
+//!   - Linux GUI Software Manager (KDE Discover + Flatpak / Flathub)
+//!   - Native `seal` LFS/BLFS package recipes (/usr/share/seal/recipes)
+//!   - Windows Win32 app catalog via Microsoft's public `microsoft/winget-pkgs` repository
+//!   - LiberNT x86-64 DLLs (/usr/lib/peloader/sys32) for `peloader`
+
+use std::env;
+use std::io::{self, Write};
+use std::path::Path;
+use std::process::{self, Command};
+
+const VERSION: &str = "0.1.0";
+const CYAN: &str = "\x1b[38;2;56;189;248m";
+const ORANGE: &str = "\x1b[38;2;249;115;22m";
+const DIM: &str = "\x1b[2m";
+const BOLD: &str = "\x1b[1m";
+const RESET: &str = "\x1b[0m";
+
+fn print_usage() {
+    println!(
+        "seal-store {} — Unified Software Center (Linux Discover/Flathub + seal + Windows winget-pkgs)",
+        VERSION
+    );
+    println!();
+    println!("USAGE:");
+    println!("    seal-store                        Launch interactive Software Center menu");
+    println!("    seal-store gui                    Launch Linux Software Manager (KDE Discover)");
+    println!("    seal-store search <query>         Search Flathub + seal recipes + winget-pkgs");
+    println!("    seal-store install-linux <id>     Install a Linux app from Flathub (Flatpak)");
+    println!("    seal-store install-seal <pkg>     Build & install a native Seal recipe");
+    println!("    seal-store search-win <query>     Search Microsoft's public winget-pkgs catalog");
+    println!("    seal-store install-libernt        Fetch & install LiberNT x86-64 DLLs for peloader");
+    println!("    seal-store list                   List installed seal & Flatpak apps");
+    println!("    seal-store -V | --version         Show version");
+}
+
+fn prompt(msg: &str) -> String {
+    print!("{}", msg);
+    let _ = io::stdout().flush();
+    let mut s = String::new();
+    let _ = io::stdin().read_line(&mut s);
+    s.trim().to_string()
+}
+
+fn cmd_exists(name: &str) -> bool {
+    if name.contains('/') {
+        return Path::new(name).is_file();
+    }
+    if let Some(paths) = env::var_os("PATH") {
+        for dir in env::split_paths(&paths) {
+            if dir.join(name).is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn ensure_flathub() {
+    if cmd_exists("flatpak") {
+        let _ = Command::new("flatpak")
+            .args([
+                "remote-add",
+                "--if-not-exists",
+                "flathub",
+                "https://dl.flathub.org/repo/flathub.flatpakrepo",
+            ])
+            .status();
+    }
+}
+
+fn launch_gui_store() -> Result<(), String> {
+    if cmd_exists("plasma-discover") {
+        println!("==> Launching KDE Discover (Linux Software Manager)...");
+        Command::new("plasma-discover")
+            .spawn()
+            .map_err(|e| format!("failed launching plasma-discover: {}", e))?;
+        Ok(())
+    } else if cmd_exists("gnome-software") {
+        Command::new("gnome-software")
+            .spawn()
+            .map_err(|e| format!("failed launching gnome-software: {}", e))?;
+        Ok(())
+    } else {
+        Err("KDE Discover (plasma-discover) is not installed on this system.".into())
+    }
+}
+
+fn search_linux(query: &str) {
+    println!("\n{}{}=== Linux Apps (Flathub / Flatpak) ==={}", BOLD, CYAN, RESET);
+    if cmd_exists("flatpak") {
+        ensure_flathub();
+        let _ = Command::new("flatpak").args(["search", query]).status();
+    } else {
+        println!("  (flatpak not installed — install flatpak + plasma-discover for Flathub)");
+    }
+
+    println!("\n{}{}=== Native Seal Recipes (/usr/share/seal/recipes) ==={}", BOLD, CYAN, RESET);
+    let mut found = 0;
+    for dir in ["/usr/share/seal/recipes", "seal/recipes"] {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if query.is_empty()
+                    || name.to_ascii_lowercase().contains(&query.to_ascii_lowercase())
+                {
+                    println!("  seal recipe: {}", name);
+                    found += 1;
+                }
+            }
+            if found > 0 {
+                break;
+            }
+        }
+    }
+    if found == 0 {
+        println!("  (no matching local seal recipes)");
+    }
+}
+
+fn search_windows_winget(query: &str) {
+    println!(
+        "\n{}{}=== Windows Win32 Catalog (microsoft/winget-pkgs) ==={}",
+        BOLD, ORANGE, RESET
+    );
+    println!(
+        "{}Note: Official Microsoft Store UWP/MSIX DRM apps require Windows; searching open Win32 winget-pkgs manifests.{}",
+        DIM, RESET
+    );
+    if !cmd_exists("python3") {
+        println!("  (python3 required to query winget-pkgs GitHub catalog)");
+        return;
+    }
+
+    let py = r#"
+import json, sys, urllib.parse, urllib.request
+q = urllib.parse.quote(sys.argv[1])
+url = f"https://api.github.com/search/code?q={q}+repo:microsoft/winget-pkgs+path:manifests+extension:yaml&per_page=10"
+req = urllib.request.Request(url, headers={"User-Agent": "seal-store/0.1"})
+try:
+    with urllib.request.urlopen(req, timeout=12) as r:
+        data = json.loads(r.read())
+    seen = set()
+    for item in data.get("items", []):
+        parts = item.get("path", "").split("/")
+        if len(parts) >= 4:
+            pkg_id = f"{parts[2]}.{parts[3]}"
+            if pkg_id not in seen:
+                seen.add(pkg_id)
+                print(f"  {pkg_id:38s}  https://github.com/microsoft/winget-pkgs/tree/master/{'/'.join(parts[:4])}")
+    if not seen:
+        print("  (no winget-pkgs matches — GitHub search API may require auth or try a broader term)")
+except Exception as e:
+    print(f"  Browse Windows catalog online: https://winget.run/search?query={q}")
+    print(f"  (GitHub API note: {e})")
+"#;
+    let _ = Command::new("python3").args(["-c", py, query]).status();
+}
+
+fn install_linux_flatpak(app_id: &str) -> Result<(), String> {
+    if !cmd_exists("flatpak") {
+        return Err("flatpak is not installed".into());
+    }
+    ensure_flathub();
+    let status = Command::new("flatpak")
+        .args(["install", "-y", "flathub", app_id])
+        .status()
+        .map_err(|e| format!("flatpak failed: {}", e))?;
+    if !status.success() {
+        return Err(format!("flatpak install failed for '{}'", app_id));
+    }
+    Ok(())
+}
+
+fn install_seal_pkg(pkg: &str) -> Result<(), String> {
+    if !cmd_exists("seal") {
+        return Err("seal package manager is not installed".into());
+    }
+    let recipes_dir = if Path::new("/usr/share/seal/recipes").is_dir() {
+        "/usr/share/seal/recipes"
+    } else {
+        "seal/recipes"
+    };
+    let status = Command::new("seal")
+        .args([
+            "build-tree",
+            recipes_dir,
+            pkg,
+            "--out-dir",
+            "/var/cache/seal",
+            "--install",
+        ])
+        .status()
+        .map_err(|e| format!("seal failed: {}", e))?;
+    if !status.success() {
+        return Err(format!("seal build-tree failed for '{}'", pkg));
+    }
+    Ok(())
+}
+
+fn install_libernt_dlls() -> Result<(), String> {
+    let script = if Path::new("/usr/share/seal/libernt-dlls.sh").is_file() {
+        "/usr/share/seal/libernt-dlls.sh"
+    } else if Path::new("lfs-pkg/libernt-dlls.sh").is_file() {
+        "lfs-pkg/libernt-dlls.sh"
+    } else {
+        return Err("libernt-dlls.sh helper not found".into());
+    };
+    let status = Command::new("sh")
+        .arg(script)
+        .status()
+        .map_err(|e| format!("failed launching libernt-dlls.sh: {}", e))?;
+    if !status.success() {
+        return Err("libernt-dlls.sh failed".into());
+    }
+    Ok(())
+}
+
+fn list_installed() {
+    println!("{}{}=== Installed Seal Packages ==={}", BOLD, CYAN, RESET);
+    if cmd_exists("seal") {
+        let _ = Command::new("seal").arg("list").status();
+    } else {
+        println!("  (seal not in PATH)");
+    }
+
+    println!("\n{}{}=== Installed Flatpak / Flathub Apps ==={}", BOLD, CYAN, RESET);
+    if cmd_exists("flatpak") {
+        let _ = Command::new("flatpak").args(["list", "--app"]).status();
+    } else {
+        println!("  (flatpak not installed)");
+    }
+
+    let sys32 = Path::new("/usr/lib/peloader/sys32");
+    let dll_count = std::fs::read_dir(sys32)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .to_ascii_lowercase()
+                        .ends_with(".dll")
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    println!(
+        "\n{}{}=== LiberNT / Windows DLLs (/usr/lib/peloader/sys32) ==={}\n  {} PE32+ DLL(s) installed",
+        BOLD, ORANGE, RESET, dll_count
+    );
+}
+
+fn run_interactive() {
+    loop {
+        println!();
+        println!(
+            "{}{}================================================================{}",
+            BOLD, CYAN, RESET
+        );
+        println!(
+            "{}{}  SEAL STORE {} — Linux Software Manager & Windows App Catalog{}",
+            BOLD, CYAN, VERSION, RESET
+        );
+        println!(
+            "{}{}================================================================{}",
+            BOLD, CYAN, RESET
+        );
+        println!("  [1] Open Linux Software Manager GUI (KDE Discover + Flathub)");
+        println!("  [2] Search Linux apps (Flathub + Seal recipes)");
+        println!("  [3] Install a Linux app from Flathub (Flatpak ID)");
+        println!("  [4] Install a native Seal package (seal recipes)");
+        println!("  [5] Search Windows apps (Microsoft winget-pkgs catalog)");
+        println!("  [6] Install / Update LiberNT x86-64 DLLs (/usr/lib/peloader/sys32)");
+        println!("  [7] List installed apps & DLL count");
+        println!("  [q] Quit");
+        println!();
+
+        match prompt("seal-store> ").as_str() {
+            "1" => {
+                if let Err(e) = launch_gui_store() {
+                    eprintln!("Error: {}", e);
+                }
+            }
+            "2" => {
+                let q = prompt("Search Linux apps: ");
+                if !q.is_empty() {
+                    search_linux(&q);
+                }
+            }
+            "3" => {
+                let id = prompt("Flathub Application ID (e.g. org.mozilla.firefox): ");
+                if !id.is_empty() {
+                    if let Err(e) = install_linux_flatpak(&id) {
+                        eprintln!("Error: {}", e);
+                    }
+                }
+            }
+            "4" => {
+                let pkg = prompt("Seal recipe name (e.g. peloader-gui, libernt-dlls): ");
+                if !pkg.is_empty() {
+                    if let Err(e) = install_seal_pkg(&pkg) {
+                        eprintln!("Error: {}", e);
+                    }
+                }
+            }
+            "5" => {
+                let q = prompt("Search Windows winget-pkgs (e.g. 7zip, notepad++): ");
+                if !q.is_empty() {
+                    search_windows_winget(&q);
+                }
+            }
+            "6" => {
+                if let Err(e) = install_libernt_dlls() {
+                    eprintln!("Error: {}", e);
+                }
+            }
+            "7" => list_installed(),
+            "q" | "Q" => break,
+            _ => println!("Choose 1-7 or q."),
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    if args.len() == 1 {
+        run_interactive();
+        return;
+    }
+
+    let res = match args[1].as_str() {
+        "-h" | "--help" | "help" => {
+            print_usage();
+            Ok(())
+        }
+        "-V" | "--version" | "version" => {
+            println!("seal-store {}", VERSION);
+            Ok(())
+        }
+        "gui" => launch_gui_store(),
+        "list" | "ls" => {
+            list_installed();
+            Ok(())
+        }
+        "search" => {
+            if args.len() < 3 {
+                Err("usage: seal-store search <query>".into())
+            } else {
+                let q = args[2..].join(" ");
+                search_linux(&q);
+                search_windows_winget(&q);
+                Ok(())
+            }
+        }
+        "search-win" => {
+            if args.len() < 3 {
+                Err("usage: seal-store search-win <query>".into())
+            } else {
+                search_windows_winget(&args[2..].join(" "));
+                Ok(())
+            }
+        }
+        "install-linux" => {
+            if args.len() != 3 {
+                Err("usage: seal-store install-linux <flathub_app_id>".into())
+            } else {
+                install_linux_flatpak(&args[2])
+            }
+        }
+        "install-seal" => {
+            if args.len() != 3 {
+                Err("usage: seal-store install-seal <recipe_name>".into())
+            } else {
+                install_seal_pkg(&args[2])
+            }
+        }
+        "install-libernt" => install_libernt_dlls(),
+        other => Err(format!("unknown command '{}' (try 'seal-store --help')", other)),
+    };
+
+    if let Err(e) = res {
+        eprintln!("seal-store: {}", e);
+        process::exit(1);
+    }
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/lfs-pkg"
+    cat > "${_ees_dst}/lfs-pkg/libernt-dlls.sh" << '__LFS_AIO_EOF__'
+#!/bin/sh
+# Fetches and installs x86-64 Windows-compatible userspace DLLs from LiberNT
+# (https://github.com/LiberNT/LiberNT — GPL-3.0 / LGPL) into /usr/lib/peloader/sys32/
+# for use with `peloader`'s PE32+ DLL loader.
+#
+# Modes:
+#   Default (prebuilt release): Fetches the latest official LiberNT amd64 release archive
+#     from GitHub Releases, extracts all PE32+ (x86-64) .dll files (including reactos.cab),
+#     and installs them into ${DESTDIR}${PREFIX}/lib/peloader/sys32/.
+#   --from-source: Clones https://github.com/LiberNT/LiberNT.git (requires Clang/LLVM + Ninja + CMake).
+#
+# Note on kernel boundary:
+#   By default, `peloader` keeps its built-in Rust Linux/X11 shims for kernel-bound
+#   DLLs (ntdll, kernel32, kernelbase, user32, gdi32) and loads higher-level LiberNT
+#   userspace DLLs from /usr/lib/peloader/sys32/. Use `peloader --prefer-native <dll>`
+#   to test overriding a specific DLL with LiberNT's copy.
+
+set -eu
+
+PREFIX="${PREFIX:-/usr}"
+DESTDIR="${DESTDIR:-}"
+MODE="release"
+DRY_RUN="${DRY_RUN:-0}"
+LIBERNT_REPO="https://github.com/LiberNT/LiberNT"
+LIBERNT_API="https://api.github.com/repos/LiberNT/LiberNT/releases?per_page=15"
+SYS32_DIR="${DESTDIR}${PREFIX}/lib/peloader/sys32"
+LICENSE_DIR="${DESTDIR}${PREFIX}/share/licenses/libernt-dlls"
+
+usage() {
+    cat << 'EOF'
+libernt-dlls.sh — Fetch & install LiberNT x86-64 DLLs for peloader
+
+OPTIONS:
+    --from-source     Clone & build LiberNT DLLs from source instead of extracting release DLLs
+    --prefix <path>   Install prefix (default: /usr)
+    --destdir <path>  Staging directory (for `seal pack` / DESTDIR packaging)
+    --dry-run         Print actions without downloading or extracting
+    -h, --help        Show help
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --from-source) MODE="source"; shift ;;
+        --prefix)      PREFIX="${2:?--prefix requires a path}"; SYS32_DIR="${DESTDIR}${PREFIX}/lib/peloader/sys32"; LICENSE_DIR="${DESTDIR}${PREFIX}/share/licenses/libernt-dlls"; shift 2 ;;
+        --destdir)     DESTDIR="${2:?--destdir requires a path}"; SYS32_DIR="${DESTDIR}${PREFIX}/lib/peloader/sys32"; LICENSE_DIR="${DESTDIR}${PREFIX}/share/licenses/libernt-dlls"; shift 2 ;;
+        --dry-run)     DRY_RUN=1; shift ;;
+        -h|--help)     usage; exit 0 ;;
+        *)             echo "error: unknown option '$1'" >&2; exit 2 ;;
+    esac
+done
+
+log() { printf '==> [libernt-dlls] %s\n' "$*"; }
+
+if [ "${DRY_RUN}" = "1" ]; then
+    log "DRY-RUN (mode=${MODE}) -> ${SYS32_DIR}"
+    if [ "${MODE}" = "source" ]; then
+        printf '[dry-run] git clone --depth 1 %s.git && ./configure.sh -DARCH:STRING=amd64 && ninja\n' "${LIBERNT_REPO}"
+    else
+        printf '[dry-run] query %s for latest bootcd-iso-clang-amd64-*.zip\n' "${LIBERNT_API}"
+        printf '[dry-run] extract ISO/reactos.cab PE32+ (AMD64) *.dll -> %s/\n' "${SYS32_DIR}"
+        printf '[dry-run] install GPL-3.0 COPYING -> %s/COPYING\n' "${LICENSE_DIR}"
+    fi
+    exit 0
+fi
+
+WORK="$(mktemp -d /tmp/libernt-dlls.XXXXXX)"
+trap 'rm -rf "${WORK}"' EXIT INT TERM
+
+install -vdm755 "${SYS32_DIR}" "${LICENSE_DIR}"
+
+# Fetch upstream GPL-3.0 license for attribution
+curl -fsSL "https://raw.githubusercontent.com/LiberNT/LiberNT/master/COPYING" \
+    -o "${LICENSE_DIR}/COPYING" || true
+
+if [ "${MODE}" = "source" ]; then
+    log "Cloning ${LIBERNT_REPO}.git..."
+    git clone --depth 1 "${LIBERNT_REPO}.git" "${WORK}/src"
+    mkdir -p "${WORK}/build"
+    (
+        cd "${WORK}/build"
+        sh "${WORK}/src/configure.sh" -DARCH:STRING=amd64 -DCMAKE_BUILD_TYPE=Release
+        ninja -j"$(nproc 2>/dev/null || echo 1)"
+    )
+    SEARCH_ROOT="${WORK}/build"
+else
+    log "Querying latest official LiberNT amd64 release from GitHub..."
+    ASSET_URL="$(python3 -c '
+import json, urllib.request
+req = urllib.request.Request("'"${LIBERNT_API}"'", headers={"User-Agent": "seal-libernt-fetch"})
+with urllib.request.urlopen(req, timeout=20) as r:
+    rels = json.loads(r.read())
+for rel in rels:
+    for a in rel.get("assets", []):
+        name = a.get("name", "")
+        if "bootcd-iso-clang-amd64" in name and name.endswith(".zip"):
+            print(a["browser_download_url"])
+            raise SystemExit(0)
+for rel in rels:
+    for a in rel.get("assets", []):
+        name = a.get("name", "")
+        if "LiberNT-img-clang-amd64" in name and name.endswith(".zip"):
+            print(a["browser_download_url"])
+            raise SystemExit(0)
+raise SystemExit("no LiberNT amd64 release archive found")
+')"
+    log "Downloading ${ASSET_URL}..."
+    curl -fL --progress-bar "${ASSET_URL}" -o "${WORK}/libernt.zip"
+
+    log "Unpacking release archive..."
+    mkdir -p "${WORK}/unpacked" "${WORK}/iso" "${WORK}/cab"
+    python3 -c "import zipfile; zipfile.ZipFile('${WORK}/libernt.zip').extractall('${WORK}/unpacked')"
+
+    # Extract ISO contents if a .iso was inside the zip
+    ISO_FILE="$(find "${WORK}/unpacked" -iname '*.iso' | head -n1 || true)"
+    if [ -n "${ISO_FILE}" ]; then
+        log "Extracting ISO: $(basename "${ISO_FILE}")"
+        if command -v 7z >/dev/null 2>&1; then
+            7z x -y "-o${WORK}/iso" "${ISO_FILE}" >/dev/null
+        elif command -v bsdtar >/dev/null 2>&1; then
+            bsdtar -xf "${ISO_FILE}" -C "${WORK}/iso"
+        elif command -v xorriso >/dev/null 2>&1; then
+            xorriso -osirrox on -indev "${ISO_FILE}" -extract / "${WORK}/iso" >/dev/null 2>&1
+        else
+            echo "error: install 7z (p7zip-full), bsdtar (libarchive-tools), or xorriso to extract LiberNT ISO" >&2
+            exit 1
+        fi
+    fi
+
+    # Extract any reactos.cab archives containing system32 DLLs
+    for cab in $(find "${WORK}/unpacked" "${WORK}/iso" -iname '*.cab' 2>/dev/null); do
+        log "Extracting CAB: $(basename "${cab}")"
+        if command -v cabextract >/dev/null 2>&1; then
+            cabextract -q -d "${WORK}/cab" "${cab}" || true
+        elif command -v 7z >/dev/null 2>&1; then
+            7z x -y "-o${WORK}/cab" "${cab}" >/dev/null || true
+        fi
+    done
+
+    SEARCH_ROOT="${WORK}"
+fi
+
+# Copy only valid x86-64 (PE32+, Machine=0x8664) .dll files into sys32/
+log "Filtering and installing valid PE32+ (AMD64) DLLs -> ${SYS32_DIR}"
+python3 - "${SEARCH_ROOT}" "${SYS32_DIR}" << 'PYEOF'
+import os, shutil, struct, sys
+
+search_root, out_dir = sys.argv[1], sys.argv[2]
+installed = 0
+skipped = 0
+
+def is_pe64_dll(path):
+    try:
+        with open(path, "rb") as f:
+            hdr = f.read(4096)
+        if len(hdr) < 0x40 or hdr[:2] != b"MZ":
+            return False
+        pe_off = struct.unpack_from("<I", hdr, 0x3C)[0]
+        if pe_off + 26 > len(hdr) or hdr[pe_off:pe_off+4] != b"PE\x00\x00":
+            return False
+        machine = struct.unpack_from("<H", hdr, pe_off + 4)[0]
+        opt_magic = struct.unpack_from("<H", hdr, pe_off + 24)[0]
+        return machine == 0x8664 and opt_magic == 0x020B
+    except Exception:
+        return False
+
+for dirpath, _dirs, files in os.walk(search_root):
+    for fn in files:
+        if not fn.lower().endswith(".dll"):
+            continue
+        full = os.path.join(dirpath, fn)
+        if not os.path.isfile(full):
+            continue
+        if is_pe64_dll(full):
+            dst = os.path.join(out_dir, fn.lower())
+            shutil.copy2(full, dst)
+            os.chmod(dst, 0o644)
+            installed += 1
+        else:
+            skipped += 1
+
+print(f"Installed {installed} PE32+ (x86-64) LiberNT DLLs into {out_dir} (skipped {skipped} non-PE64 files).")
+PYEOF
+
+log "Done! 'peloader' will automatically search ${PREFIX}/lib/peloader/sys32/ for external DLL imports."
+__LFS_AIO_EOF__
+    chmod 755 "${_ees_dst}/lfs-pkg/libernt-dlls.sh"
     mkdir -p "${_ees_dst}/sealinstall"
     cat > "${_ees_dst}/sealinstall/Cargo.toml" << '__LFS_AIO_EOF__'
 [package]
@@ -2775,9 +3443,11 @@ name = "sealinstall"
 path = "src/main.rs"
 
 [profile.release]
-opt-level = 2
-lto = false
-strip = false
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/sealinstall/src"
     cat > "${_ees_dst}/sealinstall/src/main.rs" << '__LFS_AIO_EOF__'
@@ -4195,9 +4865,11 @@ name = "sealflash"
 path = "src/main.rs"
 
 [profile.release]
-opt-level = 2
-lto = false
-strip = false
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/sealflash/src"
     cat > "${_ees_dst}/sealflash/src/main.rs" << '__LFS_AIO_EOF__'
@@ -4621,6 +5293,23 @@ pub fn write_image(
         ));
     }
 
+    // Fail fast if a detected USB drive is smaller than the image
+    if !dry_run {
+        if let Some(usb) = devices::list_usb_devices()
+            .into_iter()
+            .find(|d| d.path.eq_ignore_ascii_case(device_path))
+        {
+            if usb.size_bytes > 0 && usb.size_bytes < total_bytes {
+                return Err(format!(
+                    "target USB '{}' ({}) is smaller than image ({:.1} MiB)",
+                    device_path,
+                    usb.size_human(),
+                    total_bytes as f64 / (1024.0 * 1024.0)
+                ));
+            }
+        }
+    }
+
     println!("==> [sealflash] Image:  {} ({:.1} MiB)", image_path.display(), total_bytes as f64 / (1024.0 * 1024.0));
     println!("==> [sealflash] Target: {}", device_path);
 
@@ -4809,6 +5498,7 @@ impl Sha256 {
         }
     }
 
+    #[inline(always)]
     fn compress(&mut self, block: &[u8; 64]) {
         let mut w = [0u32; 64];
         for i in 0..16 {
@@ -4916,8 +5606,9 @@ name = "sealboot"
 path = "src/main.rs"
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = true
+codegen-units = 1
 panic = "abort"
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/sealboot/src"
@@ -5021,6 +5712,28 @@ fn load_config(
     cfg
 }
 
+fn draw_countdown(
+    con_out: *mut EfiSimpleTextOutputProtocol,
+    row: usize,
+    countdown: Option<u32>,
+) {
+    unsafe {
+        ((*con_out).set_cursor_position)(con_out, 2, row);
+        if let Some(secs) = countdown {
+            ((*con_out).set_attribute)(con_out, ATTR_YELLOW_ON_BLACK);
+            print_ascii(con_out, "Auto-booting default entry in ");
+            let digit = [b'0' + (secs.min(9) as u8)];
+            if let Ok(s) = core::str::from_utf8(&digit) {
+                print_ascii(con_out, s);
+            }
+            print_ascii(con_out, "s...        ");
+        } else {
+            ((*con_out).set_attribute)(con_out, ATTR_GRAY_ON_BLACK);
+            print_ascii(con_out, "Auto-boot timer paused.                       ");
+        }
+    }
+}
+
 fn draw_menu(
     bs: *mut EfiBootServices,
     con_out: *mut EfiSimpleTextOutputProtocol,
@@ -5063,20 +5776,12 @@ fn draw_menu(
         ((*con_out).set_attribute)(con_out, ATTR_GRAY_ON_BLACK);
         ((*con_out).set_cursor_position)(con_out, 2, 8 + cfg.count * 2);
     }
-    print_ascii(con_out, "Controls: [Up/Down] Select   [Enter] Boot   [Esc] Cancel timer\n");
+    print_ascii(
+        con_out,
+        "Controls: [Up/Down] Select  [Enter] Boot  [R] Reboot  [S] Power Off\n",
+    );
 
-    if let Some(secs) = countdown {
-        unsafe {
-            ((*con_out).set_attribute)(con_out, ATTR_YELLOW_ON_BLACK);
-            ((*con_out).set_cursor_position)(con_out, 2, 10 + cfg.count * 2);
-        }
-        print_ascii(con_out, "Auto-booting default entry in ");
-        let digit = [b'0' + (secs.min(9) as u8)];
-        if let Ok(s) = core::str::from_utf8(&digit) {
-            print_ascii(con_out, s);
-        }
-        print_ascii(con_out, "s...  ");
-    }
+    draw_countdown(con_out, 10 + cfg.count * 2, countdown);
 
     // Render Seal Linux hexagonal crystal emblem in top-right UEFI framebuffer
     gop::draw_seal_crest(bs);
@@ -5215,30 +5920,45 @@ pub extern "efiapi" fn efi_main(
         None
     };
 
-    loop {
-        draw_menu(bs, con_out, &cfg, selected, timer);
+    let countdown_row = 10 + cfg.count * 2;
+    let mut full_redraw = true;
 
-        // Poll keyboard in 50ms slices so countdown updates smoothly every 1s
+    loop {
+        if full_redraw {
+            draw_menu(bs, con_out, &cfg, selected, timer);
+            full_redraw = false;
+        }
+
+        // Poll keyboard in 50ms slices; flicker-free in-place countdown updates
         let mut boot_now = false;
         let mut ticks = 0u32;
         loop {
             if let Some(key) = poll_key(con_in) {
-                timer = None; // Any keypress cancels auto-boot timer
+                let had_timer = timer.is_some();
+                timer = None;
                 if key.scan_code == SCAN_UP {
                     selected = if selected == 0 {
                         cfg.count.saturating_sub(1)
                     } else {
                         selected - 1
                     };
+                    full_redraw = true;
                     break;
                 } else if key.scan_code == SCAN_DOWN {
                     selected = (selected + 1) % cfg.count.max(1);
+                    full_redraw = true;
                     break;
+                } else if key.unicode_char == b'r' as u16 || key.unicode_char == b'R' as u16 {
+                    unsafe { ((*rt).reset_system)(EFI_RESET_COLD, EFI_SUCCESS, 0, ptr::null()) };
+                } else if key.unicode_char == b's' as u16 || key.unicode_char == b'S' as u16 {
+                    unsafe {
+                        ((*rt).reset_system)(EFI_RESET_SHUTDOWN, EFI_SUCCESS, 0, ptr::null())
+                    };
                 } else if key.unicode_char == b'\r' as u16 || key.unicode_char == b'\n' as u16 {
                     boot_now = true;
                     break;
-                } else {
-                    break;
+                } else if had_timer {
+                    draw_countdown(con_out, countdown_row, None);
                 }
             }
 
@@ -5254,13 +5974,14 @@ pub extern "efiapi" fn efi_main(
                         break;
                     } else {
                         timer = Some(rem - 1);
-                        break;
+                        draw_countdown(con_out, countdown_row, timer);
                     }
                 }
             }
         }
 
         if boot_now && selected < cfg.count {
+            full_redraw = true;
             let entry = cfg.entries[selected];
             match entry.kind {
                 EntryKind::Reboot => unsafe {
@@ -6173,7 +6894,7 @@ __LFS_AIO_EOF__
 name = "peloader"
 version = "0.1.0"
 edition = "2021"
-description = "Educational x86-64 Windows PE32+ loader for Linux From Scratch (LFS)"
+description = "Educational x86-64 Windows PE32+ loader with DLL support for Linux From Scratch (LFS)"
 license = "MIT"
 
 [[bin]]
@@ -6181,9 +6902,11 @@ name = "peloader"
 path = "src/main.rs"
 
 [profile.release]
-opt-level = 2
-lto = false
-strip = false
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/peloader/src"
     cat > "${_ees_dst}/peloader/src/main.rs" << '__LFS_AIO_EOF__'
@@ -6205,11 +6928,13 @@ fn print_usage() {
     println!("    peloader [OPTIONS] <file.exe> [args...]");
     println!();
     println!("OPTIONS:");
-    println!("    --info       Print PE32+ header & section summary without executing");
-    println!("    --trace      Log memory mapping, relocations, IAT, and Win32 calls");
-    println!("    --headless   Disable X11 GUI plugin (text fallback for MessageBoxA)");
-    println!("    -V, --version  Show version and GUI plugin status");
-    println!("    -h, --help     Show this help message");
+    println!("    --info                   Print PE32+ header & section summary without executing");
+    println!("    --trace                  Log memory mapping, relocations, DLLs, IAT, and Win32 calls");
+    println!("    --headless               Disable X11 GUI plugin (text fallback for MessageBoxA)");
+    println!("    --dll-dir <dir>          Prepend directory to external DLL search path (e.g. LiberNT sys32)");
+    println!("    --prefer-native <dll>    Prefer loading <dll> from disk over built-in Rust stub");
+    println!("    -V, --version            Show version and GUI plugin status");
+    println!("    -h, --help               Show this help message");
 }
 
 fn main() {
@@ -6226,6 +6951,22 @@ fn main() {
             "--info" => info_only = true,
             "--trace" => trace = true,
             "--headless" => headless = true,
+            "--dll-dir" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("peloader: --dll-dir requires a directory path");
+                    process::exit(2);
+                }
+                loader::add_dll_search_dir(std::path::PathBuf::from(&args[i]));
+            }
+            "--prefer-native" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("peloader: --prefer-native requires a DLL name");
+                    process::exit(2);
+                }
+                loader::add_prefer_native(&args[i]);
+            }
             "-h" | "--help" => {
                 print_usage();
                 return;
@@ -6271,6 +7012,12 @@ fn main() {
 
     let exe_path = &args[exe_idx];
     let pe_args = &args[exe_idx..];
+
+    if let Some(parent) = std::path::Path::new(exe_path).parent() {
+        if !parent.as_os_str().is_empty() {
+            loader::add_dll_search_dir(parent.to_path_buf());
+        }
+    }
 
     win32::set_trace(trace);
     win32::set_headless(headless);
@@ -6343,8 +7090,11 @@ pub const IMAGE_NT_OPTIONAL_HDR64_MAGIC: u16 = 0x020B;
 pub const IMAGE_SUBSYSTEM_WINDOWS_GUI: u16 = 2;
 pub const IMAGE_SUBSYSTEM_WINDOWS_CUI: u16 = 3;
 
+pub const IMAGE_DIRECTORY_ENTRY_EXPORT: usize = 0;
 pub const IMAGE_DIRECTORY_ENTRY_IMPORT: usize = 1;
 pub const IMAGE_DIRECTORY_ENTRY_BASERELOC: usize = 5;
+
+pub const IMAGE_FILE_DLL: u16 = 0x2000;
 
 pub const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
 pub const IMAGE_SCN_MEM_READ: u32 = 0x4000_0000;
@@ -6373,6 +7123,7 @@ pub struct SectionHeader {
 #[derive(Debug, Clone)]
 pub struct PeFile {
     pub machine: u16,
+    pub characteristics: u16,
     pub address_of_entry_point: u32,
     pub image_base: u64,
     pub section_alignment: u32,
@@ -6449,6 +7200,7 @@ impl PeFile {
         }
         let number_of_sections = read_u16(data, coff_off + 2)? as usize;
         let size_of_optional_header = read_u16(data, coff_off + 16)? as usize;
+        let characteristics = read_u16(data, coff_off + 18)?;
 
         // Optional Header (PE32+)
         let opt_off = coff_off + 20;
@@ -6513,6 +7265,7 @@ impl PeFile {
 
         Ok(Self {
             machine,
+            characteristics,
             address_of_entry_point,
             image_base,
             section_alignment,
@@ -6535,6 +7288,10 @@ impl PeFile {
 
     pub fn is_gui(&self) -> bool {
         self.subsystem == IMAGE_SUBSYSTEM_WINDOWS_GUI
+    }
+
+    pub fn is_dll(&self) -> bool {
+        self.characteristics & IMAGE_FILE_DLL != 0
     }
 
     pub fn subsystem_name(&self) -> &'static str {
@@ -6571,23 +7328,287 @@ impl PeFile {
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/peloader/src"
     cat > "${_ees_dst}/peloader/src/loader.rs" << '__LFS_AIO_EOF__'
-//! Maps a parsed PE32+ image into Linux virtual memory, applies base relocations,
-//! resolves the Import Address Table (IAT), sets page permissions, and runs the entry point.
+//! Maps PE32+ executables and external DLLs (e.g. LiberNT/Win32 DLLs) into Linux
+//! virtual memory, applies base relocations, parses Export Directories + forwarders,
+//! resolves recursive IAT imports, sets page permissions, runs DllMain, and jumps to entry.
 
+use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::os::raw::{c_int, c_void};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use crate::pe::{
-    PeFile, IMAGE_DIRECTORY_ENTRY_BASERELOC, IMAGE_DIRECTORY_ENTRY_IMPORT,
-    IMAGE_REL_BASED_ABSOLUTE, IMAGE_REL_BASED_DIR64, IMAGE_REL_BASED_HIGHLOW,
-    IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE,
+    PeFile, IMAGE_DIRECTORY_ENTRY_BASERELOC, IMAGE_DIRECTORY_ENTRY_EXPORT,
+    IMAGE_DIRECTORY_ENTRY_IMPORT, IMAGE_REL_BASED_ABSOLUTE, IMAGE_REL_BASED_DIR64,
+    IMAGE_REL_BASED_HIGHLOW, IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE,
 };
 use crate::sys;
 use crate::win32;
 
 const PAGE_SIZE: usize = 4096;
+const DLL_PROCESS_ATTACH: u32 = 1;
+
+static DLL_DIRS: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
+static PREFER_NATIVE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static MODULES: OnceLock<Mutex<ModuleRegistry>> = OnceLock::new();
+
+#[derive(Default)]
+struct ModuleRegistry {
+    by_name: HashMap<String, LoadedModuleRecord>,
+    by_base: HashMap<usize, String>,
+}
+
+#[derive(Clone)]
+struct LoadedModuleRecord {
+    base: usize,
+    exports_by_name: HashMap<String, ExportTarget>,
+    exports_by_ordinal: HashMap<u16, ExportTarget>,
+}
+
+#[derive(Clone)]
+enum ExportTarget {
+    Address(usize),
+    Forwarder(String, String), // (dll_name, func_name)
+}
 
 fn align_up(val: usize, align: usize) -> usize {
     (val + align - 1) & !(align - 1)
+}
+
+fn normalize_dll_key(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    let base = lower
+        .rsplit(|c| c == '/' || c == '\\')
+        .next()
+        .unwrap_or(&lower);
+    if base.ends_with(".dll") {
+        base.to_string()
+    } else {
+        format!("{}.dll", base)
+    }
+}
+
+fn dll_dirs() -> &'static Mutex<Vec<PathBuf>> {
+    DLL_DIRS.get_or_init(|| {
+        let mut dirs = Vec::new();
+        if let Ok(env_paths) = std::env::var("PELOADER_DLL_PATH") {
+            for p in env_paths.split(':') {
+                if !p.is_empty() {
+                    dirs.push(PathBuf::from(p));
+                }
+            }
+        }
+        dirs.push(PathBuf::from("/usr/lib/peloader/sys32"));
+        dirs.push(PathBuf::from("/usr/local/lib/peloader/sys32"));
+        dirs.push(PathBuf::from("."));
+        Mutex::new(dirs)
+    })
+}
+
+fn prefer_native_set() -> &'static Mutex<HashSet<String>> {
+    PREFER_NATIVE.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn modules() -> &'static Mutex<ModuleRegistry> {
+    MODULES.get_or_init(|| Mutex::new(ModuleRegistry::default()))
+}
+
+pub fn add_dll_search_dir(dir: PathBuf) {
+    if let Ok(mut list) = dll_dirs().lock() {
+        list.insert(0, dir);
+    }
+}
+
+pub fn add_prefer_native(dll_name: &str) {
+    if let Ok(mut set) = prefer_native_set().lock() {
+        set.insert(normalize_dll_key(dll_name));
+    }
+}
+
+fn is_prefer_native(dll_name: &str) -> bool {
+    let key = normalize_dll_key(dll_name);
+    prefer_native_set()
+        .lock()
+        .map(|s| s.contains(&key))
+        .unwrap_or(false)
+}
+
+fn find_dll_on_disk(dll_name: &str) -> Option<PathBuf> {
+    let direct = Path::new(dll_name);
+    if direct.is_file() {
+        return Some(direct.to_path_buf());
+    }
+    let key = normalize_dll_key(dll_name);
+    let dirs = dll_dirs().lock().ok()?.clone();
+    for dir in dirs {
+        let exact = dir.join(&key);
+        if exact.is_file() {
+            return Some(exact);
+        }
+        // Case-insensitive directory scan for Windows DLL names on Linux ext4
+        if let Ok(rd) = fs::read_dir(&dir) {
+            for entry in rd.flatten() {
+                let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if fname == key && entry.path().is_file() {
+                    return Some(entry.path());
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn find_loaded_module_base(dll_name: &str) -> Option<usize> {
+    let key = normalize_dll_key(dll_name);
+    modules()
+        .lock()
+        .ok()
+        .and_then(|reg| reg.by_name.get(&key).map(|m| m.base))
+}
+
+fn resolve_export_target(target: ExportTarget, trace: bool) -> Result<usize, String> {
+    match target {
+        ExportTarget::Address(addr) => Ok(addr),
+        ExportTarget::Forwarder(dll, func) => resolve_symbol(&dll, &func, trace),
+    }
+}
+
+pub fn get_export_by_name(module_base: usize, func_name: &str) -> Option<usize> {
+    let target = {
+        let reg = modules().lock().ok()?;
+        let key = reg.by_base.get(&module_base)?;
+        let rec = reg.by_name.get(key)?;
+        rec.exports_by_name.get(func_name).cloned()?
+    };
+    resolve_export_target(target, false).ok()
+}
+
+pub fn get_export_by_ordinal(module_base: usize, ordinal: u16) -> Option<usize> {
+    let target = {
+        let reg = modules().lock().ok()?;
+        let key = reg.by_base.get(&module_base)?;
+        let rec = reg.by_name.get(key)?;
+        rec.exports_by_ordinal.get(&ordinal).cloned()?
+    };
+    resolve_export_target(target, false).ok()
+}
+
+pub fn load_dll_by_name(dll_name: &str, trace: bool) -> Result<usize, String> {
+    let key = normalize_dll_key(dll_name);
+    if let Some(base) = find_loaded_module_base(&key) {
+        return Ok(base);
+    }
+
+    let path = find_dll_on_disk(dll_name).ok_or_else(|| {
+        format!(
+            "DLL '{}' not found (checked --dll-dir, $PELOADER_DLL_PATH, and /usr/lib/peloader/sys32)",
+            dll_name
+        )
+    })?;
+
+    if trace {
+        eprintln!("[peloader] loading external DLL '{}' from {}", key, path.display());
+    }
+
+    let raw = fs::read(&path)
+        .map_err(|e| format!("failed reading DLL '{}': {}", path.display(), e))?;
+    let pe = PeFile::parse(&raw)
+        .map_err(|e| format!("invalid PE32+ DLL '{}': {}", path.display(), e))?;
+
+    // Map headers + sections + relocations first, then register exports BEFORE resolving
+    // this DLL's own imports so circular DLL dependencies (e.g. LiberNT/ReactOS DLLs) never deadlock!
+    let image = LoadedImage::map_and_relocate(&pe, &raw, trace)?;
+    let (exports_by_name, exports_by_ordinal) = image.parse_exports(&pe, trace)?;
+    let base = image.base as usize;
+    let entry_rva = image.entry_rva;
+    let is_dll = pe.is_dll();
+
+    if let Ok(mut reg) = modules().lock() {
+        reg.by_name.insert(
+            key.clone(),
+            LoadedModuleRecord {
+                base,
+                exports_by_name,
+                exports_by_ordinal,
+            },
+        );
+        reg.by_base.insert(base, key.clone());
+    }
+
+    if let Err(e) = image.resolve_imports(&pe, trace).and_then(|_| image.apply_protections(&pe)) {
+        if let Ok(mut reg) = modules().lock() {
+            reg.by_name.remove(&key);
+            reg.by_base.remove(&base);
+        }
+        return Err(e);
+    }
+
+    // Intentionally keep mmap alive for process lifetime (IAT / GetProcAddress pointers)
+    core::mem::forget(image);
+
+    if is_dll && entry_rva != 0 {
+        let entry_addr = base + entry_rva as usize;
+        if trace {
+            eprintln!(
+                "[peloader] calling DllMain for '{}' at 0x{:016x} (DLL_PROCESS_ATTACH)",
+                key, entry_addr
+            );
+        }
+        let dll_main: extern "win64" fn(usize, u32, usize) -> i32 =
+            unsafe { core::mem::transmute(entry_addr) };
+        let ok = dll_main(base, DLL_PROCESS_ATTACH, 0);
+        if ok == 0 {
+            return Err(format!("DllMain for '{}' returned FALSE", key));
+        }
+    }
+
+    Ok(base)
+}
+
+fn resolve_symbol(dll_name: &str, func_name: &str, trace: bool) -> Result<usize, String> {
+    let prefer_native = is_prefer_native(dll_name);
+
+    if !prefer_native {
+        if let Some(res) = win32::resolve_builtin(dll_name, func_name) {
+            return res;
+        }
+    }
+
+    // Try loading real PE32+ DLL from search path (e.g. LiberNT DLLs in /usr/lib/peloader/sys32)
+    match load_dll_by_name(dll_name, trace) {
+        Ok(base) => {
+            if let Some(addr) = get_export_by_name(base, func_name) {
+                return Ok(addr);
+            }
+            if prefer_native {
+                if let Some(Ok(addr)) = win32::resolve_builtin(dll_name, func_name) {
+                    return Ok(addr);
+                }
+            }
+            Err(format!(
+                "function '{}' not exported by loaded DLL '{}'",
+                func_name, dll_name
+            ))
+        }
+        Err(disk_err) => {
+            if prefer_native {
+                if let Some(res) = win32::resolve_builtin(dll_name, func_name) {
+                    return res;
+                }
+            }
+            Err(format!(
+                "cannot resolve {}!{}: {}",
+                dll_name, func_name, disk_err
+            ))
+        }
+    }
+}
+
+fn resolve_ordinal(dll_name: &str, ordinal: u16, trace: bool) -> Result<usize, String> {
+    let base = load_dll_by_name(dll_name, trace)?;
+    get_export_by_ordinal(base, ordinal)
+        .ok_or_else(|| format!("ordinal #{} not exported by '{}'", ordinal, dll_name))
 }
 
 pub struct LoadedImage {
@@ -6608,6 +7629,13 @@ impl Drop for LoadedImage {
 
 impl LoadedImage {
     pub fn load(pe: &PeFile, raw: &[u8], trace: bool) -> Result<Self, String> {
+        let image = Self::map_and_relocate(pe, raw, trace)?;
+        image.resolve_imports(pe, trace)?;
+        image.apply_protections(pe)?;
+        Ok(image)
+    }
+
+    fn map_and_relocate(pe: &PeFile, raw: &[u8], trace: bool) -> Result<Self, String> {
         if pe.size_of_image == 0 {
             return Err("PE image has SizeOfImage == 0".into());
         }
@@ -6640,13 +7668,11 @@ impl LoadedImage {
             );
         }
 
-        // 1. Copy PE headers
         let hdr_len = (pe.size_of_headers as usize).min(raw.len()).min(image.size);
         unsafe {
             core::ptr::copy_nonoverlapping(raw.as_ptr(), image.base, hdr_len);
         }
 
-        // 2. Copy sections into their virtual addresses
         for sec in &pe.sections {
             let va = sec.virtual_address as usize;
             let raw_off = sec.pointer_to_raw_data as usize;
@@ -6689,15 +7715,7 @@ impl LoadedImage {
             }
         }
 
-        // 3. Apply base relocations if loaded at a different address than preferred ImageBase
         image.apply_relocations(pe, trace)?;
-
-        // 4. Resolve Import Address Table (IAT)
-        image.resolve_imports(pe, trace)?;
-
-        // 5. Apply per-page memory protections (R/W/X)
-        image.apply_protections(pe)?;
-
         Ok(image)
     }
 
@@ -6757,6 +7775,71 @@ impl LoadedImage {
             cur += 1;
         }
         Err(format!("unterminated string at RVA 0x{:x}", rva))
+    }
+
+    fn parse_exports(
+        &self,
+        pe: &PeFile,
+        trace: bool,
+    ) -> Result<(HashMap<String, ExportTarget>, HashMap<u16, ExportTarget>), String> {
+        let mut by_name = HashMap::new();
+        let mut by_ord = HashMap::new();
+
+        let dir = match pe.data_dir(IMAGE_DIRECTORY_ENTRY_EXPORT) {
+            Some(d) => d,
+            None => return Ok((by_name, by_ord)),
+        };
+
+        let exp_start = dir.virtual_address as usize;
+        let exp_end = exp_start.saturating_add(dir.size as usize);
+
+        let ord_base = self.read_u32(exp_start + 16)?;
+        let num_funcs = self.read_u32(exp_start + 20)? as usize;
+        let num_names = self.read_u32(exp_start + 24)? as usize;
+        let addr_funcs = self.read_u32(exp_start + 28)? as usize;
+        let addr_names = self.read_u32(exp_start + 32)? as usize;
+        let addr_ords = self.read_u32(exp_start + 36)? as usize;
+
+        let make_target = |fn_rva: usize| -> Result<ExportTarget, String> {
+            if fn_rva >= exp_start && fn_rva < exp_end {
+                let fwd = self.read_cstr(fn_rva)?;
+                if let Some((dll, sym)) = fwd.split_once('.') {
+                    return Ok(ExportTarget::Forwarder(dll.to_string(), sym.to_string()));
+                }
+            }
+            Ok(ExportTarget::Address(self.base as usize + fn_rva))
+        };
+
+        for idx in 0..num_funcs {
+            let fn_rva = self.read_u32(addr_funcs + idx * 4)? as usize;
+            if fn_rva != 0 {
+                let ord = (ord_base as usize + idx) as u16;
+                by_ord.insert(ord, make_target(fn_rva)?);
+            }
+        }
+
+        for i in 0..num_names {
+            let name_rva = self.read_u32(addr_names + i * 4)? as usize;
+            let ord_idx = self.read_u16(addr_ords + i * 2)? as usize;
+            if ord_idx < num_funcs {
+                let fn_rva = self.read_u32(addr_funcs + ord_idx * 4)? as usize;
+                if fn_rva != 0 {
+                    let name = self.read_cstr(name_rva)?;
+                    by_name.insert(name, make_target(fn_rva)?);
+                }
+            }
+        }
+
+        if trace {
+            eprintln!(
+                "[peloader] parsed {} named exports ({} ordinals) from module at 0x{:016x}",
+                by_name.len(),
+                by_ord.len(),
+                self.base as usize
+            );
+        }
+
+        Ok((by_name, by_ord))
     }
 
     fn apply_relocations(&self, pe: &PeFile, trace: bool) -> Result<(), String> {
@@ -6861,22 +7944,22 @@ impl LoadedImage {
                 if entry == 0 {
                     break;
                 }
-                if entry & (1u64 << 63) != 0 {
-                    let ordinal = entry & 0xFFFF;
-                    return Err(format!(
-                        "import by ordinal is not supported ({}!#{})",
-                        dll_name, ordinal
-                    ));
-                }
-                let hint_name_rva = (entry & 0x7FFF_FFFF) as usize;
-                let func_name = self.read_cstr(hint_name_rva + 2)?;
-                let addr = win32::resolve_import(&dll_name, &func_name)?;
+                let (label, addr) = if entry & (1u64 << 63) != 0 {
+                    let ordinal = (entry & 0xFFFF) as u16;
+                    let a = resolve_ordinal(&dll_name, ordinal, trace)?;
+                    (format!("#{}", ordinal), a)
+                } else {
+                    let hint_name_rva = (entry & 0x7FFF_FFFF) as usize;
+                    let func_name = self.read_cstr(hint_name_rva + 2)?;
+                    let a = resolve_symbol(&dll_name, &func_name, trace)?;
+                    (func_name, a)
+                };
                 self.write_u64(iat_rva, addr as u64)?;
 
                 if trace {
                     eprintln!(
                         "[peloader] IAT[0x{:06x}] {}!{} -> 0x{:016x}",
-                        iat_rva, dll_name, func_name, addr
+                        iat_rva, dll_name, label, addr
                     );
                 }
 
@@ -6893,13 +7976,11 @@ impl LoadedImage {
         let num_pages = self.size / PAGE_SIZE;
         let mut page_prots: Vec<c_int> = vec![sys::PROT_NONE; num_pages];
 
-        // Headers are read-only
         let hdr_pages = align_up(pe.size_of_headers as usize, PAGE_SIZE) / PAGE_SIZE;
         for p in 0..hdr_pages.min(num_pages) {
             page_prots[p] |= sys::PROT_READ;
         }
 
-        // Union permissions for all sections covering each page
         for sec in &pe.sections {
             let mut prot: c_int = sys::PROT_NONE;
             if sec.characteristics & IMAGE_SCN_MEM_READ != 0 {
@@ -6924,18 +8005,22 @@ impl LoadedImage {
             }
         }
 
-        for (p, &prot) in page_prots.iter().enumerate() {
+        // Coalesce contiguous runs of identical page protections into single mprotect syscalls
+        let mut p = 0;
+        while p < num_pages {
+            let prot = page_prots[p];
+            let start = p;
+            while p < num_pages && page_prots[p] == prot {
+                p += 1;
+            }
+            let len = (p - start) * PAGE_SIZE;
             let rc = unsafe {
-                sys::mprotect(
-                    self.base.add(p * PAGE_SIZE) as *mut c_void,
-                    PAGE_SIZE,
-                    prot,
-                )
+                sys::mprotect(self.base.add(start * PAGE_SIZE) as *mut c_void, len, prot)
             };
             if rc != 0 {
                 return Err(format!(
-                    "mprotect failed for page {} (prot=0x{:x})",
-                    p, prot
+                    "mprotect failed for pages {}..{} (prot=0x{:x})",
+                    start, p, prot
                 ));
             }
         }
@@ -7090,19 +8175,40 @@ pub fn has_gui_plugin() -> bool {
     load_gui_plugin().is_some()
 }
 
-pub fn resolve_import(dll_name: &str, func_name: &str) -> Result<usize, String> {
+pub fn resolve_builtin(dll_name: &str, func_name: &str) -> Option<Result<usize, String>> {
     let dll = dll_name.to_ascii_lowercase();
     let dll_stem = dll.strip_suffix(".dll").unwrap_or(&dll);
 
     match dll_stem {
-        "kernel32" => resolve_kernel32(func_name),
-        "msvcrt" | "ucrtbase" => resolve_msvcrt(func_name),
-        "user32" | "gdi32" => resolve_gui_dll(dll_stem, func_name),
-        _ => Err(format!(
-            "unsupported DLL import: {}!{}",
-            dll_name, func_name
-        )),
+        "kernel32" | "kernelbase" => Some(resolve_kernel32(func_name)),
+        "ntdll" => Some(resolve_ntdll(func_name)),
+        "msvcrt" | "ucrtbase" | "api-ms-win-crt-stdio-l1-1-0" | "api-ms-win-crt-heap-l1-1-0"
+        | "api-ms-win-crt-string-l1-1-0" | "api-ms-win-crt-runtime-l1-1-0" => {
+            Some(resolve_msvcrt(func_name))
+        }
+        "user32" | "gdi32" => Some(resolve_gui_dll(dll_stem, func_name)),
+        _ => None,
     }
+}
+
+fn resolve_ntdll(func: &str) -> Result<usize, String> {
+    let addr = match func {
+        "RtlZeroMemory" => nt_rtl_zero_memory as usize,
+        "RtlCopyMemory" => crt_memcpy as usize,
+        "RtlMoveMemory" => nt_rtl_move_memory as usize,
+        "RtlFillMemory" => nt_rtl_fill_memory as usize,
+        "RtlAllocateHeap" => k32_heap_alloc as usize,
+        "RtlFreeHeap" => k32_heap_free as usize,
+        "RtlGetLastWin32Error" => k32_get_last_error as usize,
+        "RtlSetLastWin32Error" => k32_set_last_error as usize,
+        "NtTerminateProcess" => nt_terminate_process as usize,
+        "NtDelayExecution" => nt_delay_execution as usize,
+        "NtQueryPerformanceCounter" => nt_query_performance_counter as usize,
+        "NtClose" => nt_close as usize,
+        "DbgPrint" => nt_dbg_print as usize,
+        _ => return Err(format!("unimplemented ntdll.dll function: {}", func)),
+    };
+    Ok(addr)
 }
 
 fn resolve_kernel32(func: &str) -> Result<usize, String> {
@@ -7126,6 +8232,9 @@ fn resolve_kernel32(func: &str) -> Result<usize, String> {
         "QueryPerformanceFrequency" => k32_query_performance_frequency as usize,
         "GetCommandLineA" => k32_get_command_line_a as usize,
         "GetModuleHandleA" => k32_get_module_handle_a as usize,
+        "LoadLibraryA" => k32_load_library_a as usize,
+        "GetProcAddress" => k32_get_proc_address as usize,
+        "FreeLibrary" => k32_free_library as usize,
         "lstrlenA" => k32_lstrlen_a as usize,
         _ => return Err(format!("unimplemented kernel32.dll function: {}", func)),
     };
@@ -7406,6 +8515,112 @@ extern "win64" fn k32_get_module_handle_a(module_name: *const c_char) -> usize {
     if module_name.is_null() {
         return IMAGE_BASE.load(Ordering::Relaxed);
     }
+    let name = unsafe { read_cstr(module_name) };
+    crate::loader::find_loaded_module_base(&name).unwrap_or(0)
+}
+
+extern "win64" fn k32_load_library_a(lib_name: *const c_char) -> usize {
+    if lib_name.is_null() {
+        LAST_ERROR.store(87, Ordering::Relaxed);
+        return 0;
+    }
+    let name = unsafe { read_cstr(lib_name) };
+    if trace_enabled() {
+        eprintln!("[win32] LoadLibraryA({:?})", name);
+    }
+    match crate::loader::load_dll_by_name(&name, trace_enabled()) {
+        Ok(base) => base,
+        Err(e) => {
+            if trace_enabled() {
+                eprintln!("[win32] LoadLibraryA({:?}) failed: {}", name, e);
+            }
+            LAST_ERROR.store(126, Ordering::Relaxed); // ERROR_MOD_NOT_FOUND
+            0
+        }
+    }
+}
+
+extern "win64" fn k32_get_proc_address(module: usize, proc_name: *const c_char) -> usize {
+    if module == 0 || proc_name.is_null() {
+        return 0;
+    }
+    let raw = proc_name as usize;
+    if raw <= 0xFFFF {
+        let ord = raw as u16;
+        if trace_enabled() {
+            eprintln!("[win32] GetProcAddress(0x{:x}, #{})", module, ord);
+        }
+        crate::loader::get_export_by_ordinal(module, ord).unwrap_or(0)
+    } else {
+        let name = unsafe { read_cstr(proc_name) };
+        if trace_enabled() {
+            eprintln!("[win32] GetProcAddress(0x{:x}, {:?})", module, name);
+        }
+        crate::loader::get_export_by_name(module, &name).unwrap_or(0)
+    }
+}
+
+extern "win64" fn k32_free_library(_module: usize) -> i32 {
+    1
+}
+
+// ---------------------------------------------------------------------------
+// ntdll.dll shims (bridge for LiberNT / ReactOS / MinGW userspace DLLs)
+// ---------------------------------------------------------------------------
+
+extern "win64" fn nt_rtl_zero_memory(dst: *mut u8, len: usize) {
+    if !dst.is_null() && len > 0 {
+        unsafe { core::ptr::write_bytes(dst, 0, len) };
+    }
+}
+
+extern "win64" fn nt_rtl_move_memory(dst: *mut u8, src: *const u8, len: usize) {
+    if !dst.is_null() && !src.is_null() && len > 0 {
+        unsafe { core::ptr::copy(src, dst, len) };
+    }
+}
+
+extern "win64" fn nt_rtl_fill_memory(dst: *mut u8, len: usize, fill: u8) {
+    if !dst.is_null() && len > 0 {
+        unsafe { core::ptr::write_bytes(dst, fill, len) };
+    }
+}
+
+extern "win64" fn nt_terminate_process(_handle: isize, exit_status: i32) -> i32 {
+    std::process::exit(exit_status);
+}
+
+extern "win64" fn nt_delay_execution(_alertable: u8, interval: *const i64) -> i32 {
+    if !interval.is_null() {
+        let ticks = unsafe { *interval };
+        // Negative values are relative intervals in 100-nanosecond units
+        if ticks < 0 {
+            let nanos = (-ticks) as u64 * 100;
+            std::thread::sleep(Duration::from_nanos(nanos));
+        }
+    }
+    0 // STATUS_SUCCESS
+}
+
+extern "win64" fn nt_query_performance_counter(counter: *mut i64, freq: *mut i64) -> i32 {
+    if !counter.is_null() {
+        unsafe { *counter = elapsed().as_nanos() as i64 };
+    }
+    if !freq.is_null() {
+        unsafe { *freq = 1_000_000_000 };
+    }
+    0
+}
+
+extern "win64" fn nt_close(_handle: isize) -> i32 {
+    0
+}
+
+extern "win64" fn nt_dbg_print(msg: *const c_char) -> u32 {
+    if !msg.is_null() {
+        let text = unsafe { read_cstr(msg) };
+        eprint!("[ntdll::DbgPrint] {}", text);
+    }
     0
 }
 
@@ -7562,9 +8777,11 @@ crate-type = ["cdylib"]
 path = "src/lib.rs"
 
 [profile.release]
-opt-level = 2
-lto = false
-strip = false
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "debuginfo"
+panic = "abort"
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/peloader-gui/src"
     cat > "${_ees_dst}/peloader-gui/src/lib.rs" << '__LFS_AIO_EOF__'
@@ -9213,6 +10430,8 @@ def assemble_pe(
     sections: list,
     import_dir: tuple,
     reloc_dir: tuple,
+    export_dir: tuple = (0, 0),
+    is_dll: bool = False,
 ) -> bytes:
     """
     sections: list of (name, virtual_address, raw_bytes, characteristics)
@@ -9240,6 +10459,7 @@ def assemble_pe(
     size_of_image = max_va_end
 
     # COFF File Header (20 bytes)
+    coff_chars = 0x2022 if is_dll else 0x0022
     coff = struct.pack(
         "<HHIIIHH",
         0x8664,           # Machine: AMD64
@@ -9248,7 +10468,7 @@ def assemble_pe(
         0,                # PointerToSymbolTable
         0,                # NumberOfSymbols
         opt_hdr_size,     # SizeOfOptionalHeader
-        0x0022,           # Characteristics: EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
+        coff_chars,       # Characteristics: EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE [| DLL]
     )
 
     # Optional Header PE32+ (240 bytes)
@@ -9271,6 +10491,8 @@ def assemble_pe(
     struct.pack_into("<Q", opt, 96, 0x1000)           # SizeOfHeapCommit
     struct.pack_into("<I", opt, 108, 16)              # NumberOfRvaAndSizes
 
+    # Data Directory[0] = Export Table
+    struct.pack_into("<II", opt, 112 + 0 * 8, export_dir[0], export_dir[1])
     # Data Directory[1] = Import Table
     struct.pack_into("<II", opt, 112 + 1 * 8, import_dir[0], import_dir[1])
     # Data Directory[5] = Base Relocation Table
@@ -9653,6 +10875,143 @@ def validate_pe(path: str):
     )
 
 
+def build_exports(edata_rva: int, dll_name: str, exports: list) -> bytes:
+    """
+    Build .edata (IMAGE_EXPORT_DIRECTORY) for a list of (func_name, func_rva).
+    """
+    exports = sorted(exports, key=lambda x: x[0])
+    n = len(exports)
+    buf = bytearray(40)  # IMAGE_EXPORT_DIRECTORY
+    eat_off = len(buf)
+    buf.extend(b"\x00" * (n * 4))
+    enpt_off = len(buf)
+    buf.extend(b"\x00" * (n * 4))
+    eot_off = len(buf)
+    buf.extend(b"\x00" * (n * 2))
+
+    dll_name_off = len(buf)
+    buf.extend(dll_name.encode("ascii") + b"\x00")
+
+    for i, (fn_name, fn_rva) in enumerate(exports):
+        name_off = len(buf)
+        buf.extend(fn_name.encode("ascii") + b"\x00")
+        struct.pack_into("<I", buf, eat_off + i * 4, fn_rva)
+        struct.pack_into("<I", buf, enpt_off + i * 4, edata_rva + name_off)
+        struct.pack_into("<H", buf, eot_off + i * 2, i)
+
+    struct.pack_into(
+        "<IIHHIIIIIII",
+        buf,
+        0,
+        0,                   # Characteristics
+        0,                   # TimeDateStamp
+        0, 0,                # MajorVersion, MinorVersion
+        edata_rva + dll_name_off,
+        1,                   # Base ordinal
+        n,                   # NumberOfFunctions
+        n,                   # NumberOfNames
+        edata_rva + eat_off,
+        edata_rva + enpt_off,
+        edata_rva + eot_off,
+    )
+    return bytes(buf)
+
+
+def generate_seal_helper_dll(path: str):
+    """Real PE32+ DLL with DllMain + exported SealGreet function."""
+    text_rva = 0x1000
+    rdata_rva = 0x2000
+    edata_rva = 0x3000
+
+    msg = b"Hello from an external PE32+ DLL loaded natively by peloader!\r\n"
+    imports = [("KERNEL32.dll", ["GetStdHandle", "WriteFile"])]
+    rdata, iat, strs, imp_size = build_rdata(rdata_rva, imports, {"msg": msg})
+
+    c = CodeBuf(text_rva)
+    # DllMain(hinst, reason, reserved) -> return 1 (TRUE)
+    dllmain_rva = c.rva
+    c.emit(b"\xB8\x01\x00\x00\x00\xC3")  # mov eax, 1; ret
+
+    # Exported SealGreet() -> prints msg via KERNEL32!WriteFile
+    greet_rva = c.rva
+    c.sub_rsp(0x38)
+    c.emit(b"\xB9" + struct.pack("<i", -11))
+    c.call_iat(iat[("KERNEL32.dll", "GetStdHandle")])
+    c.emit(b"\x48\x89\xC1")
+    c.lea_rip("rdx", strs["msg"])
+    c.emit(b"\x41\xB8" + struct.pack("<I", len(msg)))
+    c.emit(b"\x4C\x8D\x4C\x24\x28")
+    c.mov_rsp_qword_imm32(0x20, 0)
+    c.call_iat(iat[("KERNEL32.dll", "WriteFile")])
+    c.add_rsp(0x38)
+    c.emit(b"\xB8\x2A\x00\x00\x00\xC3")  # mov eax, 42; ret
+    text = c.finalize()
+
+    edata = build_exports(edata_rva, "seal_helper.dll", [("SealGreet", greet_rva)])
+
+    pe = assemble_pe(
+        subsystem=3,
+        entry_rva=dllmain_rva,
+        sections=[
+            (".text",  text_rva,  text,  0x60000020),
+            (".rdata", rdata_rva, rdata, 0x40000040),
+            (".edata", edata_rva, edata, 0x40000040),
+        ],
+        import_dir=(rdata_rva, imp_size),
+        reloc_dir=(0, 0),
+        export_dir=(edata_rva, len(edata)),
+        is_dll=True,
+    )
+    with open(path, "wb") as f:
+        f.write(pe)
+
+
+def generate_hello_dll(path: str):
+    """PE32+ EXE that statically imports SealGreet from seal_helper.dll AND calls LoadLibraryA/GetProcAddress."""
+    text_rva = 0x1000
+    rdata_rva = 0x2000
+
+    imports = [
+        ("seal_helper.dll", ["SealGreet"]),
+        ("KERNEL32.dll", ["LoadLibraryA", "GetProcAddress", "ExitProcess"]),
+    ]
+    rdata, iat, strs, imp_size = build_rdata(
+        rdata_rva,
+        imports,
+        {"dll": b"seal_helper.dll\x00", "fn": b"SealGreet\x00"},
+    )
+
+    c = CodeBuf(text_rva)
+    c.sub_rsp(0x28)
+    # 1. Static import call into seal_helper.dll!SealGreet
+    c.call_iat(iat[("seal_helper.dll", "SealGreet")])
+    # 2. Dynamic LoadLibraryA("seal_helper.dll") + GetProcAddress(hmod, "SealGreet")
+    c.lea_rip("rcx", strs["dll"])
+    c.call_iat(iat[("KERNEL32.dll", "LoadLibraryA")])
+    c.emit(b"\x48\x89\xC1")  # mov rcx, rax
+    c.lea_rip("rdx", strs["fn"])
+    c.call_iat(iat[("KERNEL32.dll", "GetProcAddress")])
+    c.emit(b"\xFF\xD0")      # call rax
+    c.emit(b"\x31\xC9")      # xor ecx, ecx
+    c.call_iat(iat[("KERNEL32.dll", "ExitProcess")])
+    c.add_rsp(0x28)
+    c.emit(b"\x31\xC0\xC3")
+    text = c.finalize()
+
+    pe = assemble_pe(
+        subsystem=3,
+        entry_rva=text_rva,
+        sections=[
+            (".text",  text_rva,  text,  0x60000020),
+            (".rdata", rdata_rva, rdata, 0x40000040),
+        ],
+        import_dir=(rdata_rva, imp_size),
+        reloc_dir=(0, 0),
+    )
+    with open(path, "wb") as f:
+        f.write(pe)
+
+
 def main():
     out_dir = sys.argv[1] if len(sys.argv) > 1 else "tests"
     os.makedirs(out_dir, exist_ok=True)
@@ -9660,6 +11019,8 @@ def main():
         (os.path.join(out_dir, "hello_console.exe"), generate_hello_console),
         (os.path.join(out_dir, "hello_msgbox.exe"), generate_hello_msgbox),
         (os.path.join(out_dir, "hello_gui.exe"), generate_hello_gui),
+        (os.path.join(out_dir, "seal_helper.dll"), generate_seal_helper_dll),
+        (os.path.join(out_dir, "hello_dll.exe"), generate_hello_dll),
     ]
     for path, fn in targets:
         fn(path)
@@ -10280,6 +11641,8 @@ tasks.currentConfigGroup = ["General"];
 tasks.writeConfig("launchers", [
     "applications:org.kde.dolphin.desktop",
     "applications:org.kde.konsole.desktop",
+    "applications:org.kde.discover.desktop",
+    "applications:seal-store.desktop",
     "applications:systemsettings.desktop",
     "applications:sealinstall.desktop"
 ]);
@@ -10324,6 +11687,8 @@ fi
 if [ -n "${KWRITE}" ]; then
     "${KWRITE}" --file kdeglobals --group General --key ColorScheme SealArctic
     "${KWRITE}" --file kdeglobals --group General --key AccentColor "56,189,248"
+    "${KWRITE}" --file kdeglobals --group KDE --key AnimationDurationFactor 0.5
+    "${KWRITE}" --file baloofilerc --group "Basic Settings" --key Indexing-Enabled false
     "${KWRITE}" --file plasmarc --group Theme --key name breeze-dark
     "${KWRITE}" --file kwinrc --group Plugins --key blurEnabled true
     "${KWRITE}" --file kwinrc --group Plugins --key contrastEnabled true

@@ -8,8 +8,11 @@ pub const IMAGE_NT_OPTIONAL_HDR64_MAGIC: u16 = 0x020B;
 pub const IMAGE_SUBSYSTEM_WINDOWS_GUI: u16 = 2;
 pub const IMAGE_SUBSYSTEM_WINDOWS_CUI: u16 = 3;
 
+pub const IMAGE_DIRECTORY_ENTRY_EXPORT: usize = 0;
 pub const IMAGE_DIRECTORY_ENTRY_IMPORT: usize = 1;
 pub const IMAGE_DIRECTORY_ENTRY_BASERELOC: usize = 5;
+
+pub const IMAGE_FILE_DLL: u16 = 0x2000;
 
 pub const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
 pub const IMAGE_SCN_MEM_READ: u32 = 0x4000_0000;
@@ -38,6 +41,7 @@ pub struct SectionHeader {
 #[derive(Debug, Clone)]
 pub struct PeFile {
     pub machine: u16,
+    pub characteristics: u16,
     pub address_of_entry_point: u32,
     pub image_base: u64,
     pub section_alignment: u32,
@@ -114,6 +118,7 @@ impl PeFile {
         }
         let number_of_sections = read_u16(data, coff_off + 2)? as usize;
         let size_of_optional_header = read_u16(data, coff_off + 16)? as usize;
+        let characteristics = read_u16(data, coff_off + 18)?;
 
         // Optional Header (PE32+)
         let opt_off = coff_off + 20;
@@ -178,6 +183,7 @@ impl PeFile {
 
         Ok(Self {
             machine,
+            characteristics,
             address_of_entry_point,
             image_base,
             section_alignment,
@@ -200,6 +206,10 @@ impl PeFile {
 
     pub fn is_gui(&self) -> bool {
         self.subsystem == IMAGE_SUBSYSTEM_WINDOWS_GUI
+    }
+
+    pub fn is_dll(&self) -> bool {
+        self.characteristics & IMAGE_FILE_DLL != 0
     }
 
     pub fn subsystem_name(&self) -> &'static str {

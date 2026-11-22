@@ -366,13 +366,13 @@ pub fn remove_package(db: &SealDb, pkg_name: &str, force: bool) -> Result<(), St
         }
     }
 
-    // Build set of non-directory paths still owned by other packages.
+    // Build set of non-directory paths still owned by other packages (zero redundant meta reads).
     let mut other_owned: HashSet<String> = HashSet::new();
-    for (other, _) in db.list_installed()? {
-        if other.name == pkg_name {
+    for other_name in db.list_installed_names()? {
+        if other_name == pkg_name {
             continue;
         }
-        if let Ok((_, ofiles)) = db.read_pkg(&other.name) {
+        if let Ok(ofiles) = db.read_files_only(&other_name) {
             for f in ofiles {
                 if f.kind != FileKind::Dir {
                     other_owned.insert(f.path);

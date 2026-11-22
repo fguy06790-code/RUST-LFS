@@ -127,19 +127,40 @@ pub fn has_gui_plugin() -> bool {
     load_gui_plugin().is_some()
 }
 
-pub fn resolve_import(dll_name: &str, func_name: &str) -> Result<usize, String> {
+pub fn resolve_builtin(dll_name: &str, func_name: &str) -> Option<Result<usize, String>> {
     let dll = dll_name.to_ascii_lowercase();
     let dll_stem = dll.strip_suffix(".dll").unwrap_or(&dll);
 
     match dll_stem {
-        "kernel32" => resolve_kernel32(func_name),
-        "msvcrt" | "ucrtbase" => resolve_msvcrt(func_name),
-        "user32" | "gdi32" => resolve_gui_dll(dll_stem, func_name),
-        _ => Err(format!(
-            "unsupported DLL import: {}!{}",
-            dll_name, func_name
-        )),
+        "kernel32" | "kernelbase" => Some(resolve_kernel32(func_name)),
+        "ntdll" => Some(resolve_ntdll(func_name)),
+        "msvcrt" | "ucrtbase" | "api-ms-win-crt-stdio-l1-1-0" | "api-ms-win-crt-heap-l1-1-0"
+        | "api-ms-win-crt-string-l1-1-0" | "api-ms-win-crt-runtime-l1-1-0" => {
+            Some(resolve_msvcrt(func_name))
+        }
+        "user32" | "gdi32" => Some(resolve_gui_dll(dll_stem, func_name)),
+        _ => None,
     }
+}
+
+fn resolve_ntdll(func: &str) -> Result<usize, String> {
+    let addr = match func {
+        "RtlZeroMemory" => nt_rtl_zero_memory as usize,
+        "RtlCopyMemory" => crt_memcpy as usize,
+        "RtlMoveMemory" => nt_rtl_move_memory as usize,
+        "RtlFillMemory" => nt_rtl_fill_memory as usize,
+        "RtlAllocateHeap" => k32_heap_alloc as usize,
+        "RtlFreeHeap" => k32_heap_free as usize,
+        "RtlGetLastWin32Error" => k32_get_last_error as usize,
+        "RtlSetLastWin32Error" => k32_set_last_error as usize,
+        "NtTerminateProcess" => nt_terminate_process as usize,
+        "NtDelayExecution" => nt_delay_execution as usize,
+        "NtQueryPerformanceCounter" => nt_query_performance_counter as usize,
+        "NtClose" => nt_close as usize,
+        "DbgPrint" => nt_dbg_print as usize,
+        _ => return Err(format!("unimplemented ntdll.dll function: {}", func)),
+    };
+    Ok(addr)
 }
 
 fn resolve_kernel32(func: &str) -> Result<usize, String> {
@@ -163,6 +184,9 @@ fn resolve_kernel32(func: &str) -> Result<usize, String> {
         "QueryPerformanceFrequency" => k32_query_performance_frequency as usize,
         "GetCommandLineA" => k32_get_command_line_a as usize,
         "GetModuleHandleA" => k32_get_module_handle_a as usize,
+        "LoadLibraryA" => k32_load_library_a as usize,
+        "GetProcAddress" => k32_get_proc_address as usize,
+        "FreeLibrary" => k32_free_library as usize,
         "lstrlenA" => k32_lstrlen_a as usize,
         _ => return Err(format!("unimplemented kernel32.dll function: {}", func)),
     };
@@ -442,6 +466,112 @@ extern "win64" fn k32_get_command_line_a() -> *const c_char {
 extern "win64" fn k32_get_module_handle_a(module_name: *const c_char) -> usize {
     if module_name.is_null() {
         return IMAGE_BASE.load(Ordering::Relaxed);
+    }
+    let name = unsafe { read_cstr(module_name) };
+    crate::loader::find_loaded_module_base(&name).unwrap_or(0)
+}
+
+extern "win64" fn k32_load_library_a(lib_name: *const c_char) -> usize {
+    if lib_name.is_null() {
+        LAST_ERROR.store(87, Ordering::Relaxed);
+        return 0;
+    }
+    let name = unsafe { read_cstr(lib_name) };
+    if trace_enabled() {
+        eprintln!("[win32] LoadLibraryA({:?})", name);
+    }
+    match crate::loader::load_dll_by_name(&name, trace_enabled()) {
+        Ok(base) => base,
+        Err(e) => {
+            if trace_enabled() {
+                eprintln!("[win32] LoadLibraryA({:?}) failed: {}", name, e);
+            }
+            LAST_ERROR.store(126, Ordering::Relaxed); // ERROR_MOD_NOT_FOUND
+            0
+        }
+    }
+}
+
+extern "win64" fn k32_get_proc_address(module: usize, proc_name: *const c_char) -> usize {
+    if module == 0 || proc_name.is_null() {
+        return 0;
+    }
+    let raw = proc_name as usize;
+    if raw <= 0xFFFF {
+        let ord = raw as u16;
+        if trace_enabled() {
+            eprintln!("[win32] GetProcAddress(0x{:x}, #{})", module, ord);
+        }
+        crate::loader::get_export_by_ordinal(module, ord).unwrap_or(0)
+    } else {
+        let name = unsafe { read_cstr(proc_name) };
+        if trace_enabled() {
+            eprintln!("[win32] GetProcAddress(0x{:x}, {:?})", module, name);
+        }
+        crate::loader::get_export_by_name(module, &name).unwrap_or(0)
+    }
+}
+
+extern "win64" fn k32_free_library(_module: usize) -> i32 {
+    1
+}
+
+// ---------------------------------------------------------------------------
+// ntdll.dll shims (bridge for LiberNT / ReactOS / MinGW userspace DLLs)
+// ---------------------------------------------------------------------------
+
+extern "win64" fn nt_rtl_zero_memory(dst: *mut u8, len: usize) {
+    if !dst.is_null() && len > 0 {
+        unsafe { core::ptr::write_bytes(dst, 0, len) };
+    }
+}
+
+extern "win64" fn nt_rtl_move_memory(dst: *mut u8, src: *const u8, len: usize) {
+    if !dst.is_null() && !src.is_null() && len > 0 {
+        unsafe { core::ptr::copy(src, dst, len) };
+    }
+}
+
+extern "win64" fn nt_rtl_fill_memory(dst: *mut u8, len: usize, fill: u8) {
+    if !dst.is_null() && len > 0 {
+        unsafe { core::ptr::write_bytes(dst, fill, len) };
+    }
+}
+
+extern "win64" fn nt_terminate_process(_handle: isize, exit_status: i32) -> i32 {
+    std::process::exit(exit_status);
+}
+
+extern "win64" fn nt_delay_execution(_alertable: u8, interval: *const i64) -> i32 {
+    if !interval.is_null() {
+        let ticks = unsafe { *interval };
+        // Negative values are relative intervals in 100-nanosecond units
+        if ticks < 0 {
+            let nanos = (-ticks) as u64 * 100;
+            std::thread::sleep(Duration::from_nanos(nanos));
+        }
+    }
+    0 // STATUS_SUCCESS
+}
+
+extern "win64" fn nt_query_performance_counter(counter: *mut i64, freq: *mut i64) -> i32 {
+    if !counter.is_null() {
+        unsafe { *counter = elapsed().as_nanos() as i64 };
+    }
+    if !freq.is_null() {
+        unsafe { *freq = 1_000_000_000 };
+    }
+    0
+}
+
+extern "win64" fn nt_close(_handle: isize) -> i32 {
+    0
+}
+
+extern "win64" fn nt_dbg_print(msg: *const c_char) -> u32 {
+    if !msg.is_null() {
+        let text = unsafe { read_cstr(msg) };
+        eprint!("[ntdll::DbgPrint] {}", text);
     }
     0
 }

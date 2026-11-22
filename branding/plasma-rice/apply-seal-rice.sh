@@ -33,6 +33,8 @@ fi
 if [ -n "${KWRITE}" ]; then
     "${KWRITE}" --file kdeglobals --group General --key ColorScheme SealArctic
     "${KWRITE}" --file kdeglobals --group General --key AccentColor "56,189,248"
+    "${KWRITE}" --file kdeglobals --group KDE --key AnimationDurationFactor 0.5
+    "${KWRITE}" --file baloofilerc --group "Basic Settings" --key Indexing-Enabled false
     "${KWRITE}" --file plasmarc --group Theme --key name breeze-dark
     "${KWRITE}" --file kwinrc --group Plugins --key blurEnabled true
     "${KWRITE}" --file kwinrc --group Plugins --key contrastEnabled true

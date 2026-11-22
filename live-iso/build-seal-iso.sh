@@ -21,15 +21,17 @@ DEBIAN_MIRROR="${DEBIAN_MIRROR:-http://deb.debian.org/debian}"
 ISO_OUT=""
 WORK_DIR="${WORK_DIR:-/var/tmp/seal-live-iso}"
 DRY_RUN="${DRY_RUN:-0}"
+INSTALL_DEPS="${INSTALL_DEPS:-0}"
 
 usage() {
     cat << 'EOF'
 build-seal-iso.sh — Build a lightweight bootable Seal Linux Live ISO
 
 OPTIONS:
-    --profile <name>    plasma-lite (default, lightweight KDE Plasma) or minimal-console (~350MB)
+    --profile <name>    plasma-lite (default, lightweight KDE Plasma) or minimal-console (~280-350MB)
     --out <path>        Output ISO path (default: seal-linux-0.1.0-<profile>-x86_64.iso)
     --work-dir <path>   Temporary build workspace (default: /var/tmp/seal-live-iso)
+    --install-deps      Auto-install required host packages (apt-get) + Rust toolchain first
     --dry-run           Print build steps without modifying system or running debootstrap
     -h, --help          Show this help
 EOF
@@ -37,12 +39,13 @@ EOF
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --profile)  PROFILE="${2:?--profile requires a value}"; shift 2 ;;
-        --out)      ISO_OUT="${2:?--out requires a path}"; shift 2 ;;
-        --work-dir) WORK_DIR="${2:?--work-dir requires a path}"; shift 2 ;;
-        --dry-run)  DRY_RUN=1; shift ;;
-        -h|--help)  usage; exit 0 ;;
-        *)          echo "error: unknown option '$1'" >&2; exit 2 ;;
+        --profile)      PROFILE="${2:?--profile requires a value}"; shift 2 ;;
+        --out)          ISO_OUT="${2:?--out requires a path}"; shift 2 ;;
+        --work-dir)     WORK_DIR="${2:?--work-dir requires a path}"; shift 2 ;;
+        --install-deps) INSTALL_DEPS=1; shift ;;
+        --dry-run)      DRY_RUN=1; shift ;;
+        -h|--help)      usage; exit 0 ;;
+        *)              echo "error: unknown option '$1'" >&2; exit 2 ;;
     esac
 done
 
@@ -79,15 +82,34 @@ fi
 
 [ "$(id -u)" = "0" ] || { echo "error: build-seal-iso.sh must run as root (use sudo)" >&2; exit 1; }
 
+if [ "${INSTALL_DEPS}" = "1" ]; then
+    log "Installing host ISO + Rust build dependencies..."
+    if command -v apt-get >/dev/null 2>&1; then
+        apt-get update
+        apt-get install -y --no-install-recommends \
+            debootstrap squashfs-tools xorriso grub-pc-bin grub-efi-amd64-bin \
+            mtools dosfstools libx11-dev build-essential curl ca-certificates \
+            xz-utils zstd python3
+    fi
+    if ! command -v cargo >/dev/null 2>&1; then
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+        # shellcheck disable=SC1091
+        [ -f "${HOME}/.cargo/env" ] && . "${HOME}/.cargo/env"
+    fi
+    if command -v rustup >/dev/null 2>&1; then
+        rustup target add x86_64-unknown-uefi || true
+    fi
+fi
+
 for tool in debootstrap mksquashfs grub-mkrescue xorriso; do
     command -v "${tool}" >/dev/null 2>&1 || {
-        echo "error: missing required tool '${tool}' (install debootstrap squashfs-tools grub-pc-bin grub-efi-amd64-bin xorriso mtools)" >&2
+        echo "error: missing required tool '${tool}' (re-run with --install-deps)" >&2
         exit 1
     }
 done
 
 # 1. Ensure Rust binaries are built (works offline!)
-log "Ensuring Seal Linux Rust binaries (seal, sealinstall, peloader, peloader-gui) are compiled..."
+log "Ensuring Seal Linux Rust binaries (seal, sealinstall, sealstore, sealflash, sealboot, peloader, peloader-gui) are compiled..."
 build_rust_bin() {
     _crate="$1"
     _bin="$2"
@@ -97,7 +119,12 @@ build_rust_bin() {
 }
 build_rust_bin seal seal
 build_rust_bin sealinstall sealinstall
+build_rust_bin sealstore seal-store
+build_rust_bin sealflash sealflash
 build_rust_bin peloader peloader
+if [ ! -f "${ROOT_DIR}/sealboot/target/x86_64-unknown-uefi/release/sealboot.efi" ]; then
+    (cd "${ROOT_DIR}/sealboot" && cargo build --release --target x86_64-unknown-uefi --offline) || true
+fi
 if [ "${PROFILE}" = "plasma-lite" ]; then
     build_rust_bin peloader-gui libpeloader_gui.so
 fi
@@ -129,7 +156,8 @@ grub-efi-amd64-bin systemd-zram-generator xz-utils zstd tar nano less procps kmo
 PLASMA_LITE_PKGS="plasma-workspace plasma-desktop kwin-x11 kwin-wayland sddm \
 konsole dolphin xserver-xorg-core xserver-xorg-input-libinput xserver-xorg-video-vesa \
 xserver-xorg-video-fbdev xinit libx11-6 pipewire wireplumber fonts-dejavu-core \
-breeze-icon-theme dbus-x11 qdbus-qt5 ksystemstats plasma-pa"
+breeze-icon-theme dbus-x11 qdbus-qt5 ksystemstats plasma-pa \
+plasma-discover plasma-discover-backend-flatpak flatpak cabextract p7zip-full curl python3"
 
 INSTALL_PKGS="${BASE_PKGS}"
 if [ "${PROFILE}" = "plasma-lite" ]; then
@@ -140,7 +168,11 @@ DEBIAN_FRONTEND=noninteractive chroot "${CHROOT_DIR}" /bin/bash -eu -c "
     apt-get update
     apt-get install -y --no-install-recommends ${INSTALL_PKGS}
     apt-get clean
-    rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/* /tmp/* /var/tmp/*
+    rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/* /usr/share/info/* /tmp/* /var/tmp/*
+    # Keep en_US locales only to shrink ISO size by ~100-200 MB
+    if [ -d /usr/share/locale ]; then
+        find /usr/share/locale -mindepth 1 -maxdepth 1 ! -name 'en' ! -name 'en_US*' -exec rm -rf {} +
+    fi
 "
 
 # 4. Install Seal Linux custom Rust tools, branding, and live user
@@ -158,11 +190,14 @@ install -vdm755 \
 
 install -vm755 "${ROOT_DIR}/seal/target/release/seal" "${CHROOT_DIR}/usr/bin/seal"
 install -vm755 "${ROOT_DIR}/sealinstall/target/release/sealinstall" "${CHROOT_DIR}/usr/bin/sealinstall"
+[ -x "${ROOT_DIR}/sealstore/target/release/seal-store" ] && \
+    install -vm755 "${ROOT_DIR}/sealstore/target/release/seal-store" "${CHROOT_DIR}/usr/bin/seal-store"
 [ -x "${ROOT_DIR}/sealflash/target/release/sealflash" ] && \
     install -vm755 "${ROOT_DIR}/sealflash/target/release/sealflash" "${CHROOT_DIR}/usr/bin/sealflash"
 [ -f "${ROOT_DIR}/sealboot/target/x86_64-unknown-uefi/release/sealboot.efi" ] && \
     install -vm644 "${ROOT_DIR}/sealboot/target/x86_64-unknown-uefi/release/sealboot.efi" \
         "${CHROOT_DIR}/usr/share/seal/sealboot.efi"
+install -vm755 "${ROOT_DIR}/lfs-pkg/libernt-dlls.sh" "${CHROOT_DIR}/usr/share/seal/libernt-dlls.sh"
 install -vm755 "${ROOT_DIR}/peloader/target/release/peloader" "${CHROOT_DIR}/usr/bin/peloader"
 install -vm644 "${ROOT_DIR}/lfs-pkg/peloader-binfmt.conf" "${CHROOT_DIR}/usr/lib/binfmt.d/peloader.conf"
 cp -a "${ROOT_DIR}/seal/recipes/." "${CHROOT_DIR}/usr/share/seal/recipes/"
@@ -179,11 +214,22 @@ fi
 # Install Seal Linux logo, /etc/os-release, KDE About-This-System branding, /etc/motd
 DESTDIR="${CHROOT_DIR}" PREFIX="/usr" sh "${ROOT_DIR}/branding/install-branding.sh"
 
-# Lightweight zram swap enabled by default
+# Lightweight zram swap + low-RAM VM tuning + disable KDE Baloo file indexer (~150-300MB RAM saved!)
+install -vdm755 "${CHROOT_DIR}/etc/sysctl.d" "${CHROOT_DIR}/etc/skel/.config"
 cat > "${CHROOT_DIR}/etc/systemd/zram-generator.conf" << 'EOF'
 [zram0]
 zram-size = min(ram / 2, 4096)
 compression-algorithm = zstd
+EOF
+
+cat > "${CHROOT_DIR}/etc/sysctl.d/99-seal-lightweight.conf" << 'EOF'
+vm.swappiness=10
+vm.vfs_cache_pressure=50
+EOF
+
+cat > "${CHROOT_DIR}/etc/skel/.config/baloofilerc" << 'EOF'
+[Basic Settings]
+Indexing-Enabled=false
 EOF
 
 printf 'seal-linux\n' > "${CHROOT_DIR}/etc/hostname"
@@ -198,8 +244,23 @@ chroot "${CHROOT_DIR}" /bin/bash -eu -c '
     mkdir -p /home/seal/.config/neofetch
     cp -f /etc/neofetch/config.conf /home/seal/.config/neofetch/config.conf || true
     chown -R seal:seal /home/seal/.config
+    if command -v flatpak >/dev/null 2>&1; then
+        flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo || true
+    fi
     systemctl enable NetworkManager || true
 '
+
+# Desktop shortcut for `seal-store` (Unified Software Center: Discover/Flathub + seal + winget-pkgs + LiberNT)
+cat > "${CHROOT_DIR}/usr/share/applications/seal-store.desktop" << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=Seal Store (Linux & Windows Apps)
+Comment=Install Linux apps (KDE Discover/Flathub), Seal packages, LiberNT DLLs, and search Windows winget-pkgs
+Exec=seal-store
+Icon=seal-logo
+Terminal=true
+Categories=System;PackageManager;
+EOF
 
 # Desktop shortcut for `sealinstall` in KDE Plasma
 cat > "${CHROOT_DIR}/usr/share/applications/sealinstall.desktop" << 'EOF'

@@ -16,11 +16,13 @@ fn print_usage() {
     println!("    peloader [OPTIONS] <file.exe> [args...]");
     println!();
     println!("OPTIONS:");
-    println!("    --info       Print PE32+ header & section summary without executing");
-    println!("    --trace      Log memory mapping, relocations, IAT, and Win32 calls");
-    println!("    --headless   Disable X11 GUI plugin (text fallback for MessageBoxA)");
-    println!("    -V, --version  Show version and GUI plugin status");
-    println!("    -h, --help     Show this help message");
+    println!("    --info                   Print PE32+ header & section summary without executing");
+    println!("    --trace                  Log memory mapping, relocations, DLLs, IAT, and Win32 calls");
+    println!("    --headless               Disable X11 GUI plugin (text fallback for MessageBoxA)");
+    println!("    --dll-dir <dir>          Prepend directory to external DLL search path (e.g. LiberNT sys32)");
+    println!("    --prefer-native <dll>    Prefer loading <dll> from disk over built-in Rust stub");
+    println!("    -V, --version            Show version and GUI plugin status");
+    println!("    -h, --help               Show this help message");
 }
 
 fn main() {
@@ -37,6 +39,22 @@ fn main() {
             "--info" => info_only = true,
             "--trace" => trace = true,
             "--headless" => headless = true,
+            "--dll-dir" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("peloader: --dll-dir requires a directory path");
+                    process::exit(2);
+                }
+                loader::add_dll_search_dir(std::path::PathBuf::from(&args[i]));
+            }
+            "--prefer-native" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("peloader: --prefer-native requires a DLL name");
+                    process::exit(2);
+                }
+                loader::add_prefer_native(&args[i]);
+            }
             "-h" | "--help" => {
                 print_usage();
                 return;
@@ -82,6 +100,12 @@ fn main() {
 
     let exe_path = &args[exe_idx];
     let pe_args = &args[exe_idx..];
+
+    if let Some(parent) = std::path::Path::new(exe_path).parent() {
+        if !parent.as_os_str().is_empty() {
+            loader::add_dll_search_dir(parent.to_path_buf());
+        }
+    }
 
     win32::set_trace(trace);
     win32::set_headless(headless);
