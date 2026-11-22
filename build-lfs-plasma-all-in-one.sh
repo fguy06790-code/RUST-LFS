@@ -615,14 +615,26 @@ else
     rustc --edition 2021 -O "${SRC_ROOT}/seal/src/main.rs" -o "${SRC_ROOT}/seal/target/release/seal"
 fi
 
-install -vdm755 "${DESTDIR}${PREFIX}/bin" "${DESTDIR}${PREFIX}/share/seal/recipes" "${DESTDIR}/var/lib/seal/db" "${DESTDIR}/var/cache/seal"
+install -vdm755 "${DESTDIR}${PREFIX}/bin" "${DESTDIR}${PREFIX}/share/seal/recipes" "${DESTDIR}/var/lib/seal/db" "${DESTDIR}/var/cache/seal" "${DESTDIR}/etc/sealinstall"
 install -vm755 "${SRC_ROOT}/seal/target/release/seal" "${DESTDIR}${PREFIX}/bin/seal"
 cp -a "${SRC_ROOT}/seal/recipes/." "${DESTDIR}${PREFIX}/share/seal/recipes/"
 
-# Self-register `seal` in its own package DB when installing live into /
+# Build & install `sealinstall` (archinstall-style config manager)
+mkdir -p "${SRC_ROOT}/sealinstall/target/release"
+if command -v cargo >/dev/null 2>&1; then
+    (cd "${SRC_ROOT}/sealinstall" && cargo build --release --offline)
+else
+    rustc --edition 2021 -O "${SRC_ROOT}/sealinstall/src/main.rs" -o "${SRC_ROOT}/sealinstall/target/release/sealinstall"
+fi
+install -vm755 "${SRC_ROOT}/sealinstall/target/release/sealinstall" "${DESTDIR}${PREFIX}/bin/sealinstall"
+
+# Self-register `seal` & `sealinstall` in /var/lib/seal/db when installing live into /
 if [ -z "${DESTDIR}" ] && [ -x "${PREFIX}/bin/seal" ]; then
     SEAL_REPO_ROOT="${SRC_ROOT}" "${PREFIX}/bin/seal" build \
         "${SRC_ROOT}/seal/recipes/seal/Sealfile" \
+        --out-dir /var/cache/seal --install --force || true
+    SEAL_REPO_ROOT="${SRC_ROOT}" "${PREFIX}/bin/seal" build \
+        "${SRC_ROOT}/seal/recipes/sealinstall/Sealfile" \
         --out-dir /var/cache/seal --install --force || true
 fi
 SEAL_BODY_EOF
@@ -918,7 +930,7 @@ stage_image() {
 extract_embedded_sources() {
     _ees_dst="$1"
     if [ "${DRY_RUN}" = "1" ]; then
-        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 34 "${_ees_dst}"
+        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 40 "${_ees_dst}"
         return 0
     fi
     mkdir -p "${_ees_dst}"
@@ -2683,6 +2695,1070 @@ build() {
     fi
     install -vdm755 "${DESTDIR}${PREFIX}/bin" "${DESTDIR}/var/lib/seal/db"
     install -vm755 "${BIN}" "${DESTDIR}${PREFIX}/bin/seal"
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/seal/recipes/sealinstall"
+    cat > "${_ees_dst}/seal/recipes/sealinstall/Sealfile" << '__LFS_AIO_EOF__'
+name=sealinstall
+version=0.1.0
+release=1
+arch=x86_64
+description="Archinstall-style guided installer and config manager for Seal Linux"
+depends="seal"
+
+build() {
+    SRC_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}/sealinstall"
+    mkdir -p "${BUILDDIR}/out"
+    if command -v cargo >/dev/null 2>&1; then
+        (cd "${SRC_ROOT}" && cargo build --release --offline --target-dir "${BUILDDIR}/target")
+        BIN="${BUILDDIR}/target/release/sealinstall"
+    else
+        rustc --edition 2021 -O "${SRC_ROOT}/src/main.rs" -o "${BUILDDIR}/out/sealinstall"
+        BIN="${BUILDDIR}/out/sealinstall"
+    fi
+    install -vdm755 "${DESTDIR}${PREFIX}/bin" "${DESTDIR}/etc/sealinstall"
+    install -vm755 "${BIN}" "${DESTDIR}${PREFIX}/bin/sealinstall"
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/sealinstall"
+    cat > "${_ees_dst}/sealinstall/Cargo.toml" << '__LFS_AIO_EOF__'
+[package]
+name = "sealinstall"
+version = "0.1.0"
+edition = "2021"
+description = "sealinstall — Archinstall-style guided installer & configuration manager for Seal Linux"
+license = "MIT"
+
+[[bin]]
+name = "sealinstall"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 2
+lto = false
+strip = false
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/sealinstall/src"
+    cat > "${_ees_dst}/sealinstall/src/main.rs" << '__LFS_AIO_EOF__'
+//! `sealinstall` — Archinstall-style guided installer & configuration manager for Seal Linux.
+
+mod config;
+mod installer;
+mod ui;
+
+use std::env;
+use std::path::PathBuf;
+use std::process;
+
+use config::InstallConfig;
+
+const VERSION: &str = "0.1.0";
+
+fn print_usage() {
+    println!(
+        "sealinstall {} — Guided installer & config manager for Seal Linux",
+        VERSION
+    );
+    println!();
+    println!("USAGE:");
+    println!("    sealinstall [OPTIONS]");
+    println!();
+    println!("OPTIONS:");
+    println!("    --config <file>        Load configuration file (like archinstall --config)");
+    println!("    --save-default <file>  Write default Seal Linux config file and exit");
+    println!("    --silent               Run installation non-interactively using --config");
+    println!("    --dry-run              Preview partitioning & install commands safely");
+    println!("    -V, --version          Show sealinstall version");
+    println!("    -h, --help             Show this help message");
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let mut cfg_path: Option<PathBuf> = None;
+    let mut save_default: Option<PathBuf> = None;
+    let mut silent = false;
+    let mut dry_run = false;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--config" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("sealinstall: --config requires a file path");
+                    process::exit(2);
+                }
+                cfg_path = Some(PathBuf::from(&args[i]));
+            }
+            "--save-default" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("sealinstall: --save-default requires a file path");
+                    process::exit(2);
+                }
+                save_default = Some(PathBuf::from(&args[i]));
+            }
+            "--silent" => silent = true,
+            "--dry-run" => dry_run = true,
+            "-V" | "--version" => {
+                println!("sealinstall {}", VERSION);
+                return;
+            }
+            "-h" | "--help" => {
+                print_usage();
+                return;
+            }
+            other => {
+                eprintln!("sealinstall: unknown option '{}' (try --help)", other);
+                process::exit(2);
+            }
+        }
+        i += 1;
+    }
+
+    if let Some(out) = save_default {
+        let cfg = InstallConfig::default();
+        match cfg.save(&out) {
+            Ok(()) => {
+                println!("Wrote default sealinstall configuration to {}", out.display());
+                return;
+            }
+            Err(e) => {
+                eprintln!("sealinstall: {}", e);
+                process::exit(1);
+            }
+        }
+    }
+
+    let cfg = match cfg_path {
+        Some(p) => match InstallConfig::load(&p) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("sealinstall: {}", e);
+                process::exit(1);
+            }
+        },
+        None => InstallConfig::default(),
+    };
+
+    let res = if silent {
+        installer::run_install(&cfg, dry_run)
+    } else {
+        ui::run_interactive(cfg, dry_run)
+    };
+
+    if let Err(e) = res {
+        eprintln!("sealinstall: {}", e);
+        process::exit(1);
+    }
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/sealinstall/src"
+    cat > "${_ees_dst}/sealinstall/src/config.rs" << '__LFS_AIO_EOF__'
+//! Declarative Seal Linux installation configuration (load/save/validate).
+
+use std::fs;
+use std::path::Path;
+
+#[derive(Debug, Clone)]
+pub struct InstallConfig {
+    pub target_mode: String,        // "disk" | "image"
+    pub target_path: String,        // e.g. "/dev/sda" or "/root/seal-linux.img"
+    pub image_size: String,         // e.g. "20G" (for target_mode="image")
+    pub filesystem: String,         // "ext4" | "btrfs" | "xfs"
+    pub hostname: String,           // default: "seal-linux"
+    pub timezone: String,           // default: "UTC"
+    pub locale: String,             // default: "en_US.UTF-8"
+    pub username: String,           // default: "seal"
+    pub user_sudo: bool,            // default: true
+    pub profile: String,            // "plasma-lite" | "minimal-console" | "plasma-full"
+    pub init_system: String,        // "systemd" | "sysv"
+    pub bootloader: String,         // "grub-efi" | "systemd-boot"
+    pub swap_mode: String,          // "zram" | "swapfile" | "none"
+    pub enable_rust_userspace: bool,
+    pub enable_peloader: bool,
+    pub install_source: String,     // "live-clone" | "lfs-from-source"
+}
+
+impl Default for InstallConfig {
+    fn default() -> Self {
+        Self {
+            target_mode: "disk".to_string(),
+            target_path: String::new(),
+            image_size: "20G".to_string(),
+            filesystem: "ext4".to_string(),
+            hostname: "seal-linux".to_string(),
+            timezone: "UTC".to_string(),
+            locale: "en_US.UTF-8".to_string(),
+            username: "seal".to_string(),
+            user_sudo: true,
+            profile: "plasma-lite".to_string(),
+            init_system: "systemd".to_string(),
+            bootloader: "grub-efi".to_string(),
+            swap_mode: "zram".to_string(),
+            enable_rust_userspace: true,
+            enable_peloader: true,
+            install_source: "live-clone".to_string(),
+        }
+    }
+}
+
+fn parse_bool(val: &str) -> bool {
+    matches!(
+        val.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+impl InstallConfig {
+    pub fn to_conf(&self) -> String {
+        let mut out = String::new();
+        out.push_str("# Seal Linux sealinstall configuration file\n");
+        out.push_str(&format!("target_mode={}\n", self.target_mode));
+        out.push_str(&format!("target_path={}\n", self.target_path));
+        out.push_str(&format!("image_size={}\n", self.image_size));
+        out.push_str(&format!("filesystem={}\n", self.filesystem));
+        out.push_str(&format!("hostname={}\n", self.hostname));
+        out.push_str(&format!("timezone={}\n", self.timezone));
+        out.push_str(&format!("locale={}\n", self.locale));
+        out.push_str(&format!("username={}\n", self.username));
+        out.push_str(&format!("user_sudo={}\n", self.user_sudo));
+        out.push_str(&format!("profile={}\n", self.profile));
+        out.push_str(&format!("init_system={}\n", self.init_system));
+        out.push_str(&format!("bootloader={}\n", self.bootloader));
+        out.push_str(&format!("swap_mode={}\n", self.swap_mode));
+        out.push_str(&format!(
+            "enable_rust_userspace={}\n",
+            self.enable_rust_userspace
+        ));
+        out.push_str(&format!("enable_peloader={}\n", self.enable_peloader));
+        out.push_str(&format!("install_source={}\n", self.install_source));
+        out
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("failed creating {}: {}", parent.display(), e))?;
+            }
+        }
+        fs::write(path, self.to_conf())
+            .map_err(|e| format!("failed saving config {}: {}", path.display(), e))
+    }
+
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = fs::read_to_string(path)
+            .map_err(|e| format!("failed reading config {}: {}", path.display(), e))?;
+        let mut cfg = Self::default();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                let k = k.trim();
+                let v = v.trim();
+                match k {
+                    "target_mode" => cfg.target_mode = v.to_string(),
+                    "target_path" => cfg.target_path = v.to_string(),
+                    "image_size" => cfg.image_size = v.to_string(),
+                    "filesystem" => cfg.filesystem = v.to_string(),
+                    "hostname" => cfg.hostname = v.to_string(),
+                    "timezone" => cfg.timezone = v.to_string(),
+                    "locale" => cfg.locale = v.to_string(),
+                    "username" => cfg.username = v.to_string(),
+                    "user_sudo" => cfg.user_sudo = parse_bool(v),
+                    "profile" => cfg.profile = v.to_string(),
+                    "init_system" => cfg.init_system = v.to_string(),
+                    "bootloader" => cfg.bootloader = v.to_string(),
+                    "swap_mode" => cfg.swap_mode = v.to_string(),
+                    "enable_rust_userspace" => cfg.enable_rust_userspace = parse_bool(v),
+                    "enable_peloader" => cfg.enable_peloader = parse_bool(v),
+                    "install_source" => cfg.install_source = v.to_string(),
+                    _ => {}
+                }
+            }
+        }
+        Ok(cfg)
+    }
+
+    pub fn profile_description(&self) -> &'static str {
+        match self.profile.as_str() {
+            "minimal-console" => "Ultra-lightweight TTY + seal + Rust stack (~350 MB)",
+            "plasma-lite" => "Lightweight KDE Plasma + Konsole + Dolphin + SDDM (no bloat)",
+            "plasma-full" => "KDE Plasma + Kate + Gwenview + Ark + extra desktop tools",
+            _ => "Custom profile",
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !matches!(self.target_mode.as_str(), "disk" | "image") {
+            return Err(format!(
+                "invalid target_mode '{}' (expected disk or image)",
+                self.target_mode
+            ));
+        }
+        if self.target_path.trim().is_empty() {
+            return Err("target_path is not configured (select option [1] first)".into());
+        }
+        if !matches!(self.filesystem.as_str(), "ext4" | "btrfs" | "xfs") {
+            return Err(format!(
+                "invalid filesystem '{}' (expected ext4, btrfs, or xfs)",
+                self.filesystem
+            ));
+        }
+        if self.hostname.trim().is_empty()
+            || !self
+                .hostname
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            return Err(format!("invalid hostname '{}'", self.hostname));
+        }
+        if self.username.trim().is_empty()
+            || !self
+                .username
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+        {
+            return Err(format!("invalid username '{}'", self.username));
+        }
+        if !matches!(
+            self.profile.as_str(),
+            "minimal-console" | "plasma-lite" | "plasma-full"
+        ) {
+            return Err(format!("invalid profile '{}'", self.profile));
+        }
+        if !matches!(self.init_system.as_str(), "systemd" | "sysv") {
+            return Err(format!("invalid init_system '{}'", self.init_system));
+        }
+        if !matches!(self.bootloader.as_str(), "grub-efi" | "systemd-boot") {
+            return Err(format!("invalid bootloader '{}'", self.bootloader));
+        }
+        if !matches!(self.swap_mode.as_str(), "zram" | "swapfile" | "none") {
+            return Err(format!("invalid swap_mode '{}'", self.swap_mode));
+        }
+        if !matches!(self.install_source.as_str(), "live-clone" | "lfs-from-source") {
+            return Err(format!("invalid install_source '{}'", self.install_source));
+        }
+        Ok(())
+    }
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/sealinstall/src"
+    cat > "${_ees_dst}/sealinstall/src/ui.rs" << '__LFS_AIO_EOF__'
+//! Interactive archinstall-style terminal configuration UI (zero external crates).
+
+use std::io::{self, Write};
+use std::path::Path;
+use std::process::Command;
+
+use crate::config::InstallConfig;
+use crate::installer;
+
+const CYAN: &str = "\x1b[38;2;56;189;248m";
+const ORANGE: &str = "\x1b[38;2;249;115;22m";
+const GREEN: &str = "\x1b[32m";
+const DIM: &str = "\x1b[2m";
+const BOLD: &str = "\x1b[1m";
+const RESET: &str = "\x1b[0m";
+
+fn prompt(msg: &str) -> String {
+    print!("{}", msg);
+    let _ = io::stdout().flush();
+    let mut line = String::new();
+    let _ = io::stdin().read_line(&mut line);
+    line.trim().to_string()
+}
+
+fn list_block_devices() -> Vec<String> {
+    let out = Command::new("lsblk")
+        .args(["-d", "-n", "-p", "-o", "NAME,SIZE,MODEL,TRAN"])
+        .output();
+    match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty() && !l.starts_with("/dev/loop") && !l.starts_with("/dev/sr"))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn render_menu(cfg: &InstallConfig) {
+    println!();
+    println!(
+        "{}{}================================================================{}",
+        BOLD, CYAN, RESET
+    );
+    println!(
+        "{}{}  SEAL LINUX — Guided Installer & Config Manager (sealinstall){}",
+        BOLD, CYAN, RESET
+    );
+    println!(
+        "{}  LFS + Lightweight KDE Plasma + {}seal{} + Rust PE32+ Loader{}",
+        DIM, ORANGE, DIM, RESET
+    );
+    println!(
+        "{}{}================================================================{}",
+        BOLD, CYAN, RESET
+    );
+    let target_disp = if cfg.target_path.is_empty() {
+        format!("{}<not selected>{}", ORANGE, RESET)
+    } else if cfg.target_mode == "image" {
+        format!("{} (loop image, {})", cfg.target_path, cfg.image_size)
+    } else {
+        format!("{} (disk)", cfg.target_path)
+    };
+    let stack_disp = format!(
+        "seal + rust-userspace={} + peloader/gui={}",
+        if cfg.enable_rust_userspace { "yes" } else { "no" },
+        if cfg.enable_peloader { "yes" } else { "no" }
+    );
+
+    println!("  [1]  Target Disk / Image  : {}", target_disp);
+    println!("  [2]  Filesystem           : {}", cfg.filesystem);
+    println!("  [3]  Hostname             : {}", cfg.hostname);
+    println!("  [4]  Timezone & Locale    : {} / {}", cfg.timezone, cfg.locale);
+    println!(
+        "  [5]  User Account & Sudo  : {} (sudo: {})",
+        cfg.username,
+        if cfg.user_sudo { "yes" } else { "no" }
+    );
+    println!(
+        "  [6]  Desktop Profile      : {} — {}",
+        cfg.profile,
+        cfg.profile_description()
+    );
+    println!("  [7]  Rust & PE32+ Stack   : {}", stack_disp);
+    println!(
+        "  [8]  Bootloader & Init    : {} / {}",
+        cfg.bootloader, cfg.init_system
+    );
+    println!("  [9]  Swap                 : {}", cfg.swap_mode);
+    println!("  [10] Install Source       : {}", cfg.install_source);
+    println!("----------------------------------------------------------------");
+    println!(
+        "  [s] Save config   [l] Load config   [p] Dry-run preview"
+    );
+    println!(
+        "  {}[i] Install Seal Linux{}   [q] Quit",
+        GREEN, RESET
+    );
+    println!();
+}
+
+fn edit_target(cfg: &mut InstallConfig) {
+    println!("\nChoose target type:");
+    println!("  1) Physical disk / partitionless block device (GPT EFI + root)");
+    println!("  2) Sparse loopback disk image (.img — safe, no real disk touched)");
+    match prompt("Select [1-2]: ").as_str() {
+        "2" => {
+            cfg.target_mode = "image".to_string();
+            let p = prompt("Output image path [seal-linux.img]: ");
+            cfg.target_path = if p.is_empty() {
+                "seal-linux.img".to_string()
+            } else {
+                p
+            };
+            let sz = prompt(&format!("Image size [{}]: ", cfg.image_size));
+            if !sz.is_empty() {
+                cfg.image_size = sz;
+            }
+        }
+        _ => {
+            cfg.target_mode = "disk".to_string();
+            let disks = list_block_devices();
+            if !disks.is_empty() {
+                println!("Detected block devices:");
+                for (i, d) in disks.iter().enumerate() {
+                    println!("  {}) {}", i + 1, d);
+                }
+            }
+            let choice = prompt("Enter disk number or device path (e.g. /dev/vda): ");
+            if let Ok(idx) = choice.parse::<usize>() {
+                if idx >= 1 && idx <= disks.len() {
+                    if let Some(dev) = disks[idx - 1].split_whitespace().next() {
+                        cfg.target_path = dev.to_string();
+                        return;
+                    }
+                }
+            }
+            if !choice.is_empty() {
+                cfg.target_path = choice;
+            }
+        }
+    }
+}
+
+fn edit_filesystem(cfg: &mut InstallConfig) {
+    println!("\nFilesystem:");
+    println!("  1) ext4  (default, fast & reliable)");
+    println!("  2) btrfs (snapshots & transparent zstd compression)");
+    println!("  3) xfs");
+    match prompt("Select [1-3]: ").as_str() {
+        "1" => cfg.filesystem = "ext4".to_string(),
+        "2" => cfg.filesystem = "btrfs".to_string(),
+        "3" => cfg.filesystem = "xfs".to_string(),
+        _ => {}
+    }
+}
+
+fn edit_timezone_locale(cfg: &mut InstallConfig) {
+    println!("\nCommon timezones: UTC, America/Los_Angeles, America/New_York, Europe/London, Asia/Tokyo");
+    let tz = prompt(&format!("Timezone [{}]: ", cfg.timezone));
+    if !tz.is_empty() {
+        cfg.timezone = tz;
+    }
+    let loc = prompt(&format!("Locale [{}]: ", cfg.locale));
+    if !loc.is_empty() {
+        cfg.locale = loc;
+    }
+}
+
+fn edit_user(cfg: &mut InstallConfig) {
+    let u = prompt(&format!("Username [{}]: ", cfg.username));
+    if !u.is_empty() {
+        cfg.username = u;
+    }
+    let s = prompt(&format!(
+        "Grant sudo/wheel access? [y/n, current={}]: ",
+        if cfg.user_sudo { "y" } else { "n" }
+    ));
+    if !s.is_empty() {
+        cfg.user_sudo = s.eq_ignore_ascii_case("y") || s.eq_ignore_ascii_case("yes");
+    }
+}
+
+fn edit_profile(cfg: &mut InstallConfig) {
+    println!("\nSelect desktop profile:");
+    println!("  1) plasma-lite     — Lightweight KDE Plasma + Konsole + Dolphin + SDDM (Recommended)");
+    println!("  2) minimal-console — Ultra-lightweight CLI only (~350 MB)");
+    println!("  3) plasma-full     — KDE Plasma + Kate + Gwenview + Ark");
+    match prompt("Select [1-3]: ").as_str() {
+        "1" => cfg.profile = "plasma-lite".to_string(),
+        "2" => cfg.profile = "minimal-console".to_string(),
+        "3" => cfg.profile = "plasma-full".to_string(),
+        _ => {}
+    }
+}
+
+fn edit_stack(cfg: &mut InstallConfig) {
+    let r = prompt(&format!(
+        "Include Rust userspace (uutils/sudo-rs/ntpd-rs)? [y/n, current={}]: ",
+        if cfg.enable_rust_userspace { "y" } else { "n" }
+    ));
+    if !r.is_empty() {
+        cfg.enable_rust_userspace = r.eq_ignore_ascii_case("y") || r.eq_ignore_ascii_case("yes");
+    }
+    let p = prompt(&format!(
+        "Include Rust PE32+ loader (peloader + peloader-gui + binfmt_misc)? [y/n, current={}]: ",
+        if cfg.enable_peloader { "y" } else { "n" }
+    ));
+    if !p.is_empty() {
+        cfg.enable_peloader = p.eq_ignore_ascii_case("y") || p.eq_ignore_ascii_case("yes");
+    }
+}
+
+fn edit_boot_init(cfg: &mut InstallConfig) {
+    println!("\nBootloader:");
+    println!("  1) grub-efi     (UEFI GRUB, universal)");
+    println!("  2) systemd-boot (minimal UEFI boot manager)");
+    match prompt("Select [1-2]: ").as_str() {
+        "1" => cfg.bootloader = "grub-efi".to_string(),
+        "2" => cfg.bootloader = "systemd-boot".to_string(),
+        _ => {}
+    }
+    println!("Init system:");
+    println!("  1) systemd (recommended for KDE Plasma)");
+    println!("  2) sysv    (classic LFS SysVinit + elogind)");
+    match prompt("Select [1-2]: ").as_str() {
+        "1" => cfg.init_system = "systemd".to_string(),
+        "2" => cfg.init_system = "sysv".to_string(),
+        _ => {}
+    }
+}
+
+fn edit_swap(cfg: &mut InstallConfig) {
+    println!("\nSwap configuration:");
+    println!("  1) zram     (lightweight compressed RAM swap, zero disk wear — Recommended)");
+    println!("  2) swapfile (4G /swapfile)");
+    println!("  3) none");
+    match prompt("Select [1-3]: ").as_str() {
+        "1" => cfg.swap_mode = "zram".to_string(),
+        "2" => cfg.swap_mode = "swapfile".to_string(),
+        "3" => cfg.swap_mode = "none".to_string(),
+        _ => {}
+    }
+}
+
+fn edit_source(cfg: &mut InstallConfig) {
+    println!("\nInstallation source:");
+    println!("  1) live-clone      — Fast (~2 min) install from running Seal Linux Live ISO");
+    println!("  2) lfs-from-source — Full from-scratch LFS + KDE Plasma compile (hours)");
+    match prompt("Select [1-2]: ").as_str() {
+        "1" => cfg.install_source = "live-clone".to_string(),
+        "2" => cfg.install_source = "lfs-from-source".to_string(),
+        _ => {}
+    }
+}
+
+pub fn run_interactive(mut cfg: InstallConfig, default_dry_run: bool) -> Result<(), String> {
+    loop {
+        render_menu(&cfg);
+        match prompt("sealinstall> ").as_str() {
+            "1" => edit_target(&mut cfg),
+            "2" => edit_filesystem(&mut cfg),
+            "3" => {
+                let h = prompt(&format!("Hostname [{}]: ", cfg.hostname));
+                if !h.is_empty() {
+                    cfg.hostname = h;
+                }
+            }
+            "4" => edit_timezone_locale(&mut cfg),
+            "5" => edit_user(&mut cfg),
+            "6" => edit_profile(&mut cfg),
+            "7" => edit_stack(&mut cfg),
+            "8" => edit_boot_init(&mut cfg),
+            "9" => edit_swap(&mut cfg),
+            "10" => edit_source(&mut cfg),
+            "s" | "S" => {
+                let path = prompt("Save config path [/etc/sealinstall/config.conf]: ");
+                let p = if path.is_empty() {
+                    "/etc/sealinstall/config.conf".to_string()
+                } else {
+                    path
+                };
+                match cfg.save(Path::new(&p)) {
+                    Ok(()) => println!("Saved configuration to {}", p),
+                    Err(e) => eprintln!("Error: {}", e),
+                }
+            }
+            "l" | "L" => {
+                let path = prompt("Load config path [/etc/sealinstall/config.conf]: ");
+                let p = if path.is_empty() {
+                    "/etc/sealinstall/config.conf".to_string()
+                } else {
+                    path
+                };
+                match InstallConfig::load(Path::new(&p)) {
+                    Ok(loaded) => {
+                        cfg = loaded;
+                        println!("Loaded configuration from {}", p);
+                    }
+                    Err(e) => eprintln!("Error: {}", e),
+                }
+            }
+            "p" | "P" => {
+                if let Err(e) = cfg.validate() {
+                    eprintln!("Configuration incomplete: {}", e);
+                } else if let Err(e) = installer::run_install(&cfg, true) {
+                    eprintln!("Preview error: {}", e);
+                }
+            }
+            "i" | "I" => {
+                if let Err(e) = cfg.validate() {
+                    eprintln!("Cannot start install: {}", e);
+                    continue;
+                }
+                if default_dry_run {
+                    installer::run_install(&cfg, true)?;
+                    return Ok(());
+                }
+                println!(
+                    "\n{}WARNING:{} This will ERASE and format {} ({})!",
+                    ORANGE, RESET, cfg.target_path, cfg.target_mode
+                );
+                let confirm = prompt("Type YES to proceed: ");
+                if confirm == "YES" {
+                    installer::run_install(&cfg, false)?;
+                    return Ok(());
+                } else {
+                    println!("Install cancelled.");
+                }
+            }
+            "q" | "Q" => {
+                println!("Exiting sealinstall.");
+                return Ok(());
+            }
+            _ => println!("Unknown selection. Choose 1-10, s, l, p, i, or q."),
+        }
+    }
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/sealinstall/src"
+    cat > "${_ees_dst}/sealinstall/src/installer.rs" << '__LFS_AIO_EOF__'
+//! Disk partitioning, formatting, rootfs deployment, configuration, and UEFI bootloader setup.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::config::InstallConfig;
+
+struct InstallGuard {
+    mount_root: PathBuf,
+    loop_dev: Option<String>,
+    dry_run: bool,
+}
+
+impl Drop for InstallGuard {
+    fn drop(&mut self) {
+        if self.dry_run {
+            return;
+        }
+        for sub in ["dev/pts", "dev", "proc", "sys", "run", "boot/efi", ""] {
+            let mp = if sub.is_empty() {
+                self.mount_root.clone()
+            } else {
+                self.mount_root.join(sub)
+            };
+            let _ = Command::new("umount").args(["-l", &mp.to_string_lossy()]).status();
+        }
+        if let Some(ref dev) = self.loop_dev {
+            let _ = Command::new("losetup").args(["-d", dev]).status();
+        }
+    }
+}
+
+fn part_path(dev: &str, num: u8) -> String {
+    if dev.chars().last().map_or(false, |c| c.is_ascii_digit()) {
+        format!("{}p{}", dev, num)
+    } else {
+        format!("{}{}", dev, num)
+    }
+}
+
+fn run_step(dry_run: bool, prog: &str, args: &[&str]) -> Result<(), String> {
+    if dry_run {
+        println!("[dry-run] {} {}", prog, args.join(" "));
+        return Ok(());
+    }
+    let status = Command::new(prog)
+        .args(args)
+        .status()
+        .map_err(|e| format!("failed to run '{}': {}", prog, e))?;
+    if !status.success() {
+        return Err(format!(
+            "command '{} {}' exited with {:?}",
+            prog,
+            args.join(" "),
+            status.code()
+        ));
+    }
+    Ok(())
+}
+
+fn capture_cmd(prog: &str, args: &[&str]) -> Result<String, String> {
+    let out = Command::new(prog)
+        .args(args)
+        .output()
+        .map_err(|e| format!("failed to run '{}': {}", prog, e))?;
+    if !out.status.success() {
+        return Err(format!("command '{} {}' failed", prog, args.join(" ")));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn check_is_root() -> Result<(), String> {
+    let out = capture_cmd("id", &["-u"])?;
+    if out != "0" {
+        return Err("sealinstall must run as root (try: sudo sealinstall)".into());
+    }
+    Ok(())
+}
+
+fn find_kernel_in_boot(root: &Path) -> (String, Option<String>) {
+    let boot = root.join("boot");
+    let mut vmlinuz = "/boot/vmlinuz-seal-linux".to_string();
+    let mut initrd: Option<String> = None;
+
+    if let Ok(rd) = fs::read_dir(&boot) {
+        let mut names: Vec<String> = rd
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        names.sort();
+        for name in &names {
+            if name.starts_with("vmlinuz") && vmlinuz == "/boot/vmlinuz-seal-linux" {
+                vmlinuz = format!("/boot/{}", name);
+            }
+            if (name.starts_with("initrd") || name.starts_with("initramfs")) && initrd.is_none() {
+                initrd = Some(format!("/boot/{}", name));
+            }
+        }
+    }
+    (vmlinuz, initrd)
+}
+
+pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
+    cfg.validate()?;
+    if !dry_run {
+        check_is_root()?;
+    }
+
+    let mount_root = PathBuf::from("/mnt/seal-install");
+    let mut guard = InstallGuard {
+        mount_root: mount_root.clone(),
+        loop_dev: None,
+        dry_run,
+    };
+
+    println!("==> [sealinstall] Starting Seal Linux installation (dry_run={})", dry_run);
+    println!("    Target:     {} ({})", cfg.target_path, cfg.target_mode);
+    println!("    Profile:    {} ({})", cfg.profile, cfg.profile_description());
+    println!("    Filesystem: {} | Swap: {} | Bootloader: {}", cfg.filesystem, cfg.swap_mode, cfg.bootloader);
+
+    // 1. Prepare target block device or loopback image
+    let target_dev = if cfg.target_mode == "image" {
+        run_step(dry_run, "truncate", &["-s", &cfg.image_size, &cfg.target_path])?;
+        run_step(dry_run, "parted", &["-s", &cfg.target_path, "mklabel", "gpt"])?;
+        run_step(dry_run, "parted", &["-s", &cfg.target_path, "mkpart", "ESP", "fat32", "1MiB", "513MiB"])?;
+        run_step(dry_run, "parted", &["-s", &cfg.target_path, "set", "1", "esp", "on"])?;
+        run_step(dry_run, "parted", &["-s", &cfg.target_path, "mkpart", "SEALROOT", &cfg.filesystem, "513MiB", "100%"])?;
+
+        if dry_run {
+            println!("[dry-run] losetup --find --show --partscan {}", cfg.target_path);
+            "/dev/loop0".to_string()
+        } else {
+            let ldev = capture_cmd("losetup", &["--find", "--show", "--partscan", &cfg.target_path])?;
+            guard.loop_dev = Some(ldev.clone());
+            ldev
+        }
+    } else {
+        run_step(dry_run, "parted", &["-s", &cfg.target_path, "mklabel", "gpt"])?;
+        run_step(dry_run, "parted", &["-s", &cfg.target_path, "mkpart", "ESP", "fat32", "1MiB", "513MiB"])?;
+        run_step(dry_run, "parted", &["-s", &cfg.target_path, "set", "1", "esp", "on"])?;
+        run_step(dry_run, "parted", &["-s", &cfg.target_path, "mkpart", "SEALROOT", &cfg.filesystem, "513MiB", "100%"])?;
+        let _ = run_step(dry_run, "partprobe", &[&cfg.target_path]);
+        cfg.target_path.clone()
+    };
+
+    let efi_part = part_path(&target_dev, 1);
+    let root_part = part_path(&target_dev, 2);
+
+    // 2. Format EFI + Root filesystems
+    run_step(dry_run, "mkfs.vfat", &["-F32", "-n", "SEALEFI", &efi_part])?;
+    match cfg.filesystem.as_str() {
+        "ext4" => run_step(dry_run, "mkfs.ext4", &["-F", "-L", "SEALROOT", &root_part])?,
+        "btrfs" => run_step(dry_run, "mkfs.btrfs", &["-f", "-L", "SEALROOT", &root_part])?,
+        "xfs" => run_step(dry_run, "mkfs.xfs", &["-f", "-L", "SEALROOT", &root_part])?,
+        _ => return Err("unsupported filesystem".into()),
+    }
+
+    // 3. Mount target partitions
+    let mnt_str = mount_root.to_string_lossy().into_owned();
+    let efi_mnt = mount_root.join("boot/efi");
+    let efi_mnt_str = efi_mnt.to_string_lossy().into_owned();
+    if dry_run {
+        println!("[dry-run] mkdir -p {} && mount {} {}", mnt_str, root_part, mnt_str);
+        println!("[dry-run] mkdir -p {} && mount {} {}", efi_mnt_str, efi_part, efi_mnt_str);
+    } else {
+        fs::create_dir_all(&mount_root).map_err(|e| format!("mkdir {}: {}", mnt_str, e))?;
+        run_step(false, "mount", &[&root_part, &mnt_str])?;
+        fs::create_dir_all(&efi_mnt).map_err(|e| format!("mkdir {}: {}", efi_mnt_str, e))?;
+        run_step(false, "mount", &[&efi_part, &efi_mnt_str])?;
+    }
+
+    // 4. Populate rootfs
+    if cfg.install_source == "live-clone" {
+        println!("==> [sealinstall] Deploying Seal Linux rootfs from live environment...");
+        run_step(
+            dry_run,
+            "rsync",
+            &[
+                "-aHAX",
+                "--numeric-ids",
+                "--exclude=/dev/*",
+                "--exclude=/proc/*",
+                "--exclude=/sys/*",
+                "--exclude=/run/*",
+                "--exclude=/tmp/*",
+                "--exclude=/mnt/*",
+                "--exclude=/media/*",
+                "--exclude=/lib/live/*",
+                "--exclude=/cdrom/*",
+                "/",
+                &format!("{}/", mnt_str),
+            ],
+        )?;
+    } else {
+        println!("==> [sealinstall] Building LFS + KDE Plasma from source into {}...", mnt_str);
+        let builder = "/usr/share/seal/build-lfs-plasma-all-in-one.sh";
+        let mut args = vec![
+            builder,
+            "--lfs",
+            &mnt_str,
+            "--init",
+            &cfg.init_system,
+            "--yes",
+        ];
+        if !cfg.enable_rust_userspace {
+            args.push("--no-rust-lfs");
+        }
+        if !cfg.enable_peloader {
+            args.push("--no-peloader");
+        }
+        run_step(dry_run, "sh", &args)?;
+    }
+
+    // 5. Write system configuration (fstab, hostname, hosts, timezone, locale, swap, user)
+    let (efi_uuid, root_uuid) = if dry_run {
+        ("DRYRUN-EFI-UUID".to_string(), "DRYRUN-ROOT-UUID".to_string())
+    } else {
+        (
+            capture_cmd("blkid", &["-s", "UUID", "-o", "value", &efi_part])?,
+            capture_cmd("blkid", &["-s", "UUID", "-o", "value", &root_part])?,
+        )
+    };
+
+    let fs_opts = match cfg.filesystem.as_str() {
+        "btrfs" => "defaults,noatime,compress=zstd",
+        _ => "defaults,noatime",
+    };
+
+    let mut fstab = format!(
+        "# Seal Linux /etc/fstab (generated by sealinstall)\n\
+         UUID={}  /          {}  {}  0 1\n\
+         UUID={}  /boot/efi  vfat  umask=0077  0 2\n",
+        root_uuid, cfg.filesystem, fs_opts, efi_uuid
+    );
+
+    if cfg.swap_mode == "swapfile" {
+        run_step(dry_run, "fallocate", &["-l", "4G", &format!("{}/swapfile", mnt_str)])?;
+        run_step(dry_run, "chmod", &["600", &format!("{}/swapfile", mnt_str)])?;
+        run_step(dry_run, "mkswap", &[&format!("{}/swapfile", mnt_str)])?;
+        fstab.push_str("/swapfile  none  swap  sw  0 0\n");
+    }
+
+    if dry_run {
+        println!("[dry-run] write {}/etc/fstab, /etc/hostname ({}), /etc/locale.conf ({})", mnt_str, cfg.hostname, cfg.locale);
+        println!("[dry-run] configure timezone={} swap={} user={} (sudo={})", cfg.timezone, cfg.swap_mode, cfg.username, cfg.user_sudo);
+        println!("[dry-run] install bootloader ({}) into {}/boot/efi", cfg.bootloader, mnt_str);
+        println!("==> [sealinstall] Dry-run complete.");
+        return Ok(());
+    }
+
+    for d in ["dev", "proc", "sys", "run", "tmp", "etc/sealinstall", "etc/sudoers.d"] {
+        let _ = fs::create_dir_all(mount_root.join(d));
+    }
+    let _ = run_step(false, "chmod", &["1777", &format!("{}/tmp", mnt_str)]);
+
+    fs::write(mount_root.join("etc/fstab"), fstab)
+        .map_err(|e| format!("failed writing fstab: {}", e))?;
+    fs::write(mount_root.join("etc/hostname"), format!("{}\n", cfg.hostname))
+        .map_err(|e| format!("failed writing hostname: {}", e))?;
+    fs::write(
+        mount_root.join("etc/hosts"),
+        format!("127.0.0.1 localhost\n127.0.1.1 {}\n::1 localhost\n", cfg.hostname),
+    )
+    .map_err(|e| format!("failed writing hosts: {}", e))?;
+    fs::write(mount_root.join("etc/locale.conf"), format!("LANG={}\n", cfg.locale))
+        .map_err(|e| format!("failed writing locale.conf: {}", e))?;
+    cfg.save(&mount_root.join("etc/sealinstall/installed.conf"))?;
+
+    // Lightweight zram swap configuration
+    if cfg.swap_mode == "zram" {
+        let _ = fs::create_dir_all(mount_root.join("etc/systemd"));
+        let _ = fs::write(
+            mount_root.join("etc/systemd/zram-generator.conf"),
+            "[zram0]\nzram-size = min(ram / 2, 4096)\ncompression-algorithm = zstd\n",
+        );
+    }
+
+    // Bind virtual filesystems for chroot configuration & bootloader install
+    run_step(false, "mount", &["--bind", "/dev", &format!("{}/dev", mnt_str)])?;
+    run_step(false, "mount", &["-t", "proc", "proc", &format!("{}/proc", mnt_str)])?;
+    run_step(false, "mount", &["-t", "sysfs", "sysfs", &format!("{}/sys", mnt_str)])?;
+    run_step(false, "mount", &["-t", "tmpfs", "tmpfs", &format!("{}/run", mnt_str)])?;
+
+    // Timezone & user creation inside target chroot
+    let tz_target = format!("/usr/share/zoneinfo/{}", cfg.timezone);
+    let _ = run_step(
+        false,
+        "chroot",
+        &[&mnt_str, "ln", "-sf", &tz_target, "/etc/localtime"],
+    );
+
+    let user_cmd = if cfg.user_sudo {
+        format!(
+            "id -u {u} >/dev/null 2>&1 || useradd -m -s /bin/bash {u}; \
+             (getent group sudo >/dev/null 2>&1 && usermod -aG sudo {u}) || true; \
+             (getent group wheel >/dev/null 2>&1 && usermod -aG wheel {u}) || true; \
+             printf '%s ALL=(ALL:ALL) NOPASSWD: ALL\\n' '{u}' > /etc/sudoers.d/10-seal-user; \
+             chmod 0440 /etc/sudoers.d/10-seal-user",
+            u = cfg.username
+        )
+    } else {
+        format!(
+            "id -u {u} >/dev/null 2>&1 || useradd -m -s /bin/bash {u}",
+            u = cfg.username
+        )
+    };
+    let _ = run_step(false, "chroot", &[&mnt_str, "/bin/sh", "-c", &user_cmd]);
+
+    // Profile toggle (if minimal-console, disable SDDM so system boots ultra-lean)
+    if cfg.profile == "minimal-console" && cfg.init_system == "systemd" {
+        let _ = run_step(false, "chroot", &[&mnt_str, "systemctl", "disable", "sddm"]);
+    }
+
+    // Install bootloader
+    let (vmlinuz_rel, initrd_rel) = find_kernel_in_boot(&mount_root);
+    if cfg.bootloader == "systemd-boot" {
+        let _ = run_step(
+            false,
+            "chroot",
+            &[&mnt_str, "bootctl", "--esp-path=/boot/efi", "install"],
+        );
+        let _ = fs::create_dir_all(mount_root.join("boot/efi/loader/entries"));
+        let mut entry = format!(
+            "title   Seal Linux 0.1.0\nlinux   {}\n",
+            vmlinuz_rel
+        );
+        if let Some(ref initrd) = initrd_rel {
+            entry.push_str(&format!("initrd  {}\n", initrd));
+        }
+        entry.push_str(&format!("options root=UUID={} rw quiet\n", root_uuid));
+        let _ = fs::write(mount_root.join("boot/efi/loader/entries/seal.conf"), entry);
+    } else {
+        let _ = fs::create_dir_all(mount_root.join("boot/grub"));
+        let initrd_line = initrd_rel
+            .as_ref()
+            .map(|p| format!("    initrd {}\n", p))
+            .unwrap_or_default();
+        let grub_cfg = format!(
+            "set default=0\nset timeout=5\n\n\
+             menuentry \"Seal Linux 0.1.0 ({})\" {{\n\
+             \x20   search --no-floppy --fs-uuid --set=root {}\n\
+             \x20   linux {} root=UUID={} rw quiet\n\
+             {}}}\n",
+            cfg.profile, root_uuid, vmlinuz_rel, root_uuid, initrd_line
+        );
+        fs::write(mount_root.join("boot/grub/grub.cfg"), grub_cfg)
+            .map_err(|e| format!("failed writing grub.cfg: {}", e))?;
+
+        run_step(
+            false,
+            "chroot",
+            &[
+                &mnt_str,
+                "grub-install",
+                "--target=x86_64-efi",
+                "--efi-directory=/boot/efi",
+                "--boot-directory=/boot",
+                "--removable",
+                "--no-nvram",
+            ],
+        )?;
+    }
+
+    let _ = run_step(false, "sync", &[]);
+    drop(guard);
+
+    println!("==> [sealinstall] Seal Linux installation completed successfully!");
+    println!("    Set a password on first boot or run: passwd {}", cfg.username);
+    Ok(())
 }
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/seal/recipes/peloader"

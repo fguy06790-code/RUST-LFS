@@ -1,0 +1,20 @@
+name=sealinstall
+version=0.1.0
+release=1
+arch=x86_64
+description="Archinstall-style guided installer and config manager for Seal Linux"
+depends="seal"
+
+build() {
+    SRC_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}/sealinstall"
+    mkdir -p "${BUILDDIR}/out"
+    if command -v cargo >/dev/null 2>&1; then
+        (cd "${SRC_ROOT}" && cargo build --release --offline --target-dir "${BUILDDIR}/target")
+        BIN="${BUILDDIR}/target/release/sealinstall"
+    else
+        rustc --edition 2021 -O "${SRC_ROOT}/src/main.rs" -o "${BUILDDIR}/out/sealinstall"
+        BIN="${BUILDDIR}/out/sealinstall"
+    fi
+    install -vdm755 "${DESTDIR}${PREFIX}/bin" "${DESTDIR}/etc/sealinstall"
+    install -vm755 "${BIN}" "${DESTDIR}${PREFIX}/bin/sealinstall"
+}

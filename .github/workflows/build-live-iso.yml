@@ -1,0 +1,64 @@
+name: Build Lightweight Seal Linux Live ISO
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "Live ISO profile (plasma-lite = lightweight KDE Plasma, minimal-console = ~350MB CLI)"
+        required: true
+        default: "plasma-lite"
+        type: choice
+        options:
+          - plasma-lite
+          - minimal-console
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-live-iso:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space on runner for ISO build
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Install ISO & X11 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libx11-dev debootstrap squashfs-tools xorriso \
+            grub-pc-bin grub-efi-amd64-bin mtools dosfstools xz-utils zstd
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Compile Seal Linux Rust stack (seal, sealinstall, peloader, peloader-gui)
+        run: |
+          (cd seal && cargo build --release --offline)
+          (cd sealinstall && cargo build --release --offline)
+          (cd peloader && cargo build --release --offline)
+          (cd peloader-gui && cargo build --release --offline)
+          python3 tools/gen_test_pe.py tests
+
+      - name: Build lightweight bootable Seal Linux Live ISO
+        run: |
+          PROFILE="${{ github.event.inputs.profile || 'plasma-lite' }}"
+          ISO_NAME="seal-linux-0.1.0-${PROFILE}-x86_64.iso"
+          sudo ./live-iso/build-seal-iso.sh --profile "${PROFILE}" --out "${PWD}/${ISO_NAME}"
+          echo "ISO_NAME=${ISO_NAME}" >> "$GITHUB_ENV"
+
+      - name: Upload bootable Seal Linux Live ISO artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: seal-linux-live-iso-${{ github.event.inputs.profile || 'plasma-lite' }}
+          path: |
+            ${{ env.ISO_NAME }}
+            ${{ env.ISO_NAME }}.sha256
+          retention-days: 14

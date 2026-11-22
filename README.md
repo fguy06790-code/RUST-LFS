@@ -25,8 +25,14 @@ An LFS/BLFS custom Linux stack featuring the **`seal`** Rust package manager, an
 5. **`seal` (`seal-0.1.0`)** *(Custom Rust package manager for LFS/BLFS)*
    - See [seal/README.md](seal/README.md) — zero-dependency Rust package manager (`pack`, `build`, `build-tree`, `install`, `remove`, `list`, `info`, `files`, `owns`, `verify`, `resolve`) with pure-Rust SHA-256 verification, LFS merged-`/usr` safe extraction, `Sealfile` recipes, and topological dependency resolution.
 
-6. **Single All-in-One Script — `build-lfs-plasma-all-in-one.sh`**
-   - Combines everything above (host dependencies -> LFS -> BLFS dependencies -> KDE Frameworks 6 -> KDE Plasma 6 + SDDM -> `seal` package manager -> Rust-heavy LFS -> embedded Rust PE32+ loader + X11 GUI plugin + `binfmt_misc` + test `.exe` generator) into one self-contained plaintext shell script with zero external file dependencies (regenerated via `make bundle` / `tools/bundle_all_in_one.py`).
+6. **`sealinstall` (`sealinstall-0.1.0`)** *(Archinstall-style guided installer & config manager)*
+   - Zero-dependency Rust TUI installer ([sealinstall/](sealinstall/)) with interactive menus for target disk/loopback `.img`, filesystem (`ext4`/`btrfs`/`xfs`), hostname, timezone/locale, user+sudo, lightweight desktop profiles (`plasma-lite` / `minimal-console` / `plasma-full`), Rust/PE32+ toggles, bootloader (`grub-efi`/`systemd-boot`), `zram` swap, and `--config` save/load + `--silent` / `--dry-run`.
+
+7. **Lightweight Bootable Seal Linux Live ISO (`live-iso/build-seal-iso.sh` & GitHub Actions)**
+   - Builds a lean hybrid BIOS+UEFI Live ISO (`plasma-lite` with `--no-install-recommends` and zstd squashfs, or `minimal-console` ~350 MB) preloaded with `seal`, `sealinstall`, `peloader`, `peloader-gui`, and Seal Linux branding. Trigger directly from the GitHub **Actions -> Build Lightweight Seal Linux Live ISO -> Run workflow** button!
+
+8. **Single All-in-One Script — `build-lfs-plasma-all-in-one.sh`**
+   - Combines everything above (host dependencies -> LFS -> BLFS dependencies -> KDE Frameworks 6 -> KDE Plasma 6 + SDDM + branding -> `seal` + `sealinstall` -> Rust-heavy LFS -> embedded Rust PE32+ loader + X11 GUI plugin -> `--loop-build` / `--make-image` bootable disk/ISO creator) into one self-contained plaintext shell script with zero external file dependencies (regenerated via `make bundle` / `tools/bundle_all_in_one.py`).
 
 ---
 

@@ -44,6 +44,15 @@ jobs:
           "$SEAL" --root "$TMP/root" remove hello-seal
           rm -rf "$TMP"
 
+      - name: Build and smoke-test sealinstall (archinstall-style config manager)
+        run: |
+          (cd sealinstall && cargo build --release --offline)
+          TMP="$(mktemp -d)"
+          ./sealinstall/target/release/sealinstall --save-default "$TMP/seal.conf"
+          sed -i 's|^target_mode=.*|target_mode=image|; s|^target_path=.*|target_path=/tmp/test.img|' "$TMP/seal.conf"
+          ./sealinstall/target/release/sealinstall --config "$TMP/seal.conf" --silent --dry-run
+          rm -rf "$TMP"
+
       - name: Build peloader and peloader-gui (offline)
         run: |
           (cd peloader && cargo build --release --offline)
@@ -62,7 +71,7 @@ jobs:
           sh -n build-lfs-plasma-all-in-one.sh
           bash -n build-lfs-plasma-all-in-one.sh
           ./build-lfs-plasma-all-in-one.sh --lfs /mnt/lfs --init systemd --dry-run > /dev/null
-          for s in lfs-pkg/*.sh lfs-pkg/init.d/* rust-lfs/*.sh rust-lfs/lib/*.sh rust-lfs/packages/*.sh rust-lfs/kernel/*.sh lfs-plasma/*.sh lfs-plasma/lib/*.sh seal/recipes/*/Sealfile; do
+          for s in lfs-pkg/*.sh lfs-pkg/init.d/* rust-lfs/*.sh rust-lfs/lib/*.sh rust-lfs/packages/*.sh rust-lfs/kernel/*.sh lfs-plasma/*.sh lfs-plasma/lib/*.sh live-iso/*.sh branding/*.sh seal/recipes/*/Sealfile; do
             sh -n "$s"
           done
 

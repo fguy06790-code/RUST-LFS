@@ -1,0 +1,15 @@
+[package]
+name = "sealinstall"
+version = "0.1.0"
+edition = "2021"
+description = "sealinstall — Archinstall-style guided installer & configuration manager for Seal Linux"
+license = "MIT"
+
+[[bin]]
+name = "sealinstall"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 2
+lto = false
+strip = false

@@ -30,6 +30,12 @@ EMBED_FILES = [
     ("seal/src/recipe.rs", "seal/src/recipe.rs", 0o644),
     ("seal/src/sha256.rs", "seal/src/sha256.rs", 0o644),
     ("seal/recipes/seal/Sealfile", "seal/recipes/seal/Sealfile", 0o644),
+    ("seal/recipes/sealinstall/Sealfile", "seal/recipes/sealinstall/Sealfile", 0o644),
+    ("sealinstall/Cargo.toml", "sealinstall/Cargo.toml", 0o644),
+    ("sealinstall/src/main.rs", "sealinstall/src/main.rs", 0o644),
+    ("sealinstall/src/config.rs", "sealinstall/src/config.rs", 0o644),
+    ("sealinstall/src/ui.rs", "sealinstall/src/ui.rs", 0o644),
+    ("sealinstall/src/installer.rs", "sealinstall/src/installer.rs", 0o644),
     ("seal/recipes/peloader/Sealfile", "seal/recipes/peloader/Sealfile", 0o644),
     ("seal/recipes/peloader-gui/Sealfile", "seal/recipes/peloader-gui/Sealfile", 0o644),
     ("seal/recipes/uutils-coreutils/Sealfile", "seal/recipes/uutils-coreutils/Sealfile", 0o644),
@@ -706,14 +712,26 @@ else
     rustc --edition 2021 -O "${SRC_ROOT}/seal/src/main.rs" -o "${SRC_ROOT}/seal/target/release/seal"
 fi
 
-install -vdm755 "${DESTDIR}${PREFIX}/bin" "${DESTDIR}${PREFIX}/share/seal/recipes" "${DESTDIR}/var/lib/seal/db" "${DESTDIR}/var/cache/seal"
+install -vdm755 "${DESTDIR}${PREFIX}/bin" "${DESTDIR}${PREFIX}/share/seal/recipes" "${DESTDIR}/var/lib/seal/db" "${DESTDIR}/var/cache/seal" "${DESTDIR}/etc/sealinstall"
 install -vm755 "${SRC_ROOT}/seal/target/release/seal" "${DESTDIR}${PREFIX}/bin/seal"
 cp -a "${SRC_ROOT}/seal/recipes/." "${DESTDIR}${PREFIX}/share/seal/recipes/"
 
-# Self-register `seal` in its own package DB when installing live into /
+# Build & install `sealinstall` (archinstall-style config manager)
+mkdir -p "${SRC_ROOT}/sealinstall/target/release"
+if command -v cargo >/dev/null 2>&1; then
+    (cd "${SRC_ROOT}/sealinstall" && cargo build --release --offline)
+else
+    rustc --edition 2021 -O "${SRC_ROOT}/sealinstall/src/main.rs" -o "${SRC_ROOT}/sealinstall/target/release/sealinstall"
+fi
+install -vm755 "${SRC_ROOT}/sealinstall/target/release/sealinstall" "${DESTDIR}${PREFIX}/bin/sealinstall"
+
+# Self-register `seal` & `sealinstall` in /var/lib/seal/db when installing live into /
 if [ -z "${DESTDIR}" ] && [ -x "${PREFIX}/bin/seal" ]; then
     SEAL_REPO_ROOT="${SRC_ROOT}" "${PREFIX}/bin/seal" build \
         "${SRC_ROOT}/seal/recipes/seal/Sealfile" \
+        --out-dir /var/cache/seal --install --force || true
+    SEAL_REPO_ROOT="${SRC_ROOT}" "${PREFIX}/bin/seal" build \
+        "${SRC_ROOT}/seal/recipes/sealinstall/Sealfile" \
         --out-dir /var/cache/seal --install --force || true
 fi
 SEAL_BODY_EOF

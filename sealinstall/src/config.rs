@@ -1,0 +1,190 @@
+//! Declarative Seal Linux installation configuration (load/save/validate).
+
+use std::fs;
+use std::path::Path;
+
+#[derive(Debug, Clone)]
+pub struct InstallConfig {
+    pub target_mode: String,        // "disk" | "image"
+    pub target_path: String,        // e.g. "/dev/sda" or "/root/seal-linux.img"
+    pub image_size: String,         // e.g. "20G" (for target_mode="image")
+    pub filesystem: String,         // "ext4" | "btrfs" | "xfs"
+    pub hostname: String,           // default: "seal-linux"
+    pub timezone: String,           // default: "UTC"
+    pub locale: String,             // default: "en_US.UTF-8"
+    pub username: String,           // default: "seal"
+    pub user_sudo: bool,            // default: true
+    pub profile: String,            // "plasma-lite" | "minimal-console" | "plasma-full"
+    pub init_system: String,        // "systemd" | "sysv"
+    pub bootloader: String,         // "grub-efi" | "systemd-boot"
+    pub swap_mode: String,          // "zram" | "swapfile" | "none"
+    pub enable_rust_userspace: bool,
+    pub enable_peloader: bool,
+    pub install_source: String,     // "live-clone" | "lfs-from-source"
+}
+
+impl Default for InstallConfig {
+    fn default() -> Self {
+        Self {
+            target_mode: "disk".to_string(),
+            target_path: String::new(),
+            image_size: "20G".to_string(),
+            filesystem: "ext4".to_string(),
+            hostname: "seal-linux".to_string(),
+            timezone: "UTC".to_string(),
+            locale: "en_US.UTF-8".to_string(),
+            username: "seal".to_string(),
+            user_sudo: true,
+            profile: "plasma-lite".to_string(),
+            init_system: "systemd".to_string(),
+            bootloader: "grub-efi".to_string(),
+            swap_mode: "zram".to_string(),
+            enable_rust_userspace: true,
+            enable_peloader: true,
+            install_source: "live-clone".to_string(),
+        }
+    }
+}
+
+fn parse_bool(val: &str) -> bool {
+    matches!(
+        val.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+impl InstallConfig {
+    pub fn to_conf(&self) -> String {
+        let mut out = String::new();
+        out.push_str("# Seal Linux sealinstall configuration file\n");
+        out.push_str(&format!("target_mode={}\n", self.target_mode));
+        out.push_str(&format!("target_path={}\n", self.target_path));
+        out.push_str(&format!("image_size={}\n", self.image_size));
+        out.push_str(&format!("filesystem={}\n", self.filesystem));
+        out.push_str(&format!("hostname={}\n", self.hostname));
+        out.push_str(&format!("timezone={}\n", self.timezone));
+        out.push_str(&format!("locale={}\n", self.locale));
+        out.push_str(&format!("username={}\n", self.username));
+        out.push_str(&format!("user_sudo={}\n", self.user_sudo));
+        out.push_str(&format!("profile={}\n", self.profile));
+        out.push_str(&format!("init_system={}\n", self.init_system));
+        out.push_str(&format!("bootloader={}\n", self.bootloader));
+        out.push_str(&format!("swap_mode={}\n", self.swap_mode));
+        out.push_str(&format!(
+            "enable_rust_userspace={}\n",
+            self.enable_rust_userspace
+        ));
+        out.push_str(&format!("enable_peloader={}\n", self.enable_peloader));
+        out.push_str(&format!("install_source={}\n", self.install_source));
+        out
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("failed creating {}: {}", parent.display(), e))?;
+            }
+        }
+        fs::write(path, self.to_conf())
+            .map_err(|e| format!("failed saving config {}: {}", path.display(), e))
+    }
+
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = fs::read_to_string(path)
+            .map_err(|e| format!("failed reading config {}: {}", path.display(), e))?;
+        let mut cfg = Self::default();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                let k = k.trim();
+                let v = v.trim();
+                match k {
+                    "target_mode" => cfg.target_mode = v.to_string(),
+                    "target_path" => cfg.target_path = v.to_string(),
+                    "image_size" => cfg.image_size = v.to_string(),
+                    "filesystem" => cfg.filesystem = v.to_string(),
+                    "hostname" => cfg.hostname = v.to_string(),
+                    "timezone" => cfg.timezone = v.to_string(),
+                    "locale" => cfg.locale = v.to_string(),
+                    "username" => cfg.username = v.to_string(),
+                    "user_sudo" => cfg.user_sudo = parse_bool(v),
+                    "profile" => cfg.profile = v.to_string(),
+                    "init_system" => cfg.init_system = v.to_string(),
+                    "bootloader" => cfg.bootloader = v.to_string(),
+                    "swap_mode" => cfg.swap_mode = v.to_string(),
+                    "enable_rust_userspace" => cfg.enable_rust_userspace = parse_bool(v),
+                    "enable_peloader" => cfg.enable_peloader = parse_bool(v),
+                    "install_source" => cfg.install_source = v.to_string(),
+                    _ => {}
+                }
+            }
+        }
+        Ok(cfg)
+    }
+
+    pub fn profile_description(&self) -> &'static str {
+        match self.profile.as_str() {
+            "minimal-console" => "Ultra-lightweight TTY + seal + Rust stack (~350 MB)",
+            "plasma-lite" => "Lightweight KDE Plasma + Konsole + Dolphin + SDDM (no bloat)",
+            "plasma-full" => "KDE Plasma + Kate + Gwenview + Ark + extra desktop tools",
+            _ => "Custom profile",
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !matches!(self.target_mode.as_str(), "disk" | "image") {
+            return Err(format!(
+                "invalid target_mode '{}' (expected disk or image)",
+                self.target_mode
+            ));
+        }
+        if self.target_path.trim().is_empty() {
+            return Err("target_path is not configured (select option [1] first)".into());
+        }
+        if !matches!(self.filesystem.as_str(), "ext4" | "btrfs" | "xfs") {
+            return Err(format!(
+                "invalid filesystem '{}' (expected ext4, btrfs, or xfs)",
+                self.filesystem
+            ));
+        }
+        if self.hostname.trim().is_empty()
+            || !self
+                .hostname
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            return Err(format!("invalid hostname '{}'", self.hostname));
+        }
+        if self.username.trim().is_empty()
+            || !self
+                .username
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+        {
+            return Err(format!("invalid username '{}'", self.username));
+        }
+        if !matches!(
+            self.profile.as_str(),
+            "minimal-console" | "plasma-lite" | "plasma-full"
+        ) {
+            return Err(format!("invalid profile '{}'", self.profile));
+        }
+        if !matches!(self.init_system.as_str(), "systemd" | "sysv") {
+            return Err(format!("invalid init_system '{}'", self.init_system));
+        }
+        if !matches!(self.bootloader.as_str(), "grub-efi" | "systemd-boot") {
+            return Err(format!("invalid bootloader '{}'", self.bootloader));
+        }
+        if !matches!(self.swap_mode.as_str(), "zram" | "swapfile" | "none") {
+            return Err(format!("invalid swap_mode '{}'", self.swap_mode));
+        }
+        if !matches!(self.install_source.as_str(), "live-clone" | "lfs-from-source") {
+            return Err(format!("invalid install_source '{}'", self.install_source));
+        }
+        Ok(())
+    }
+}
