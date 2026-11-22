@@ -390,37 +390,21 @@ stage_lfs() {
         fi
     fi
 
-    log "Stage 02: Creating LFS Chapter 4 layout under ${LFS}"
-    run_cmd mkdir -pv "${LFS}/etc" "${LFS}/var" "${LFS}/usr/bin" "${LFS}/usr/lib" "${LFS}/usr/sbin" "${LFS}/tools"
-    for _dir in bin lib sbin; do
-        [ -e "${LFS}/${_dir}" ] || run_cmd ln -sv "usr/${_dir}" "${LFS}/${_dir}"
-    done
-    case "$(uname -m)" in
-        x86_64) run_cmd mkdir -pv "${LFS}/lib64" ;;
-    esac
-
     if [ "${DRY_RUN}" = "1" ]; then
-        printf '[dry-run] ensure lfs group/user & chown %s/{usr,var,etc,tools,sources}\n' "${LFS}"
         printf '[dry-run] write %s/jhalfs.configuration (BOOK_LFS=y, INITSYS=%s, BUILDDIR=%s, BLFS_TOOL=y)\n' \
             "${LFS_WORK}" "${LFS_INIT}" "${LFS}"
-        printf '[dry-run] cp jhalfs.configuration -> %s/jhalfs/{configuration,.config} && make -C %s/jhalfs\n' \
-            "${LFS_WORK}" "${LFS_WORK}"
+        printf '[dry-run] run jhalfs as non-root user & make -C %s/jhalfs (jhalfs creates Chapter 4 layout & lfs user)\n' \
+            "${LFS}"
         mount_vkfs
         log "Stage 02 complete."
         return 0
     fi
 
-    getent group lfs >/dev/null 2>&1 || groupadd lfs
-    id lfs >/dev/null 2>&1 || useradd -s /bin/bash -g lfs -m -k /dev/null lfs
-    chown -v lfs "${LFS}/usr" "${LFS}/var" "${LFS}/etc" "${LFS}/tools" "${LFS}/sources"
-    for _d in bin lib sbin lib64; do
-        [ -d "${LFS}/${_d}" ] && chown -v lfs "${LFS}/${_d}" || true
-    done
-
-    _jhalfs_user="${SUDO_USER:-lfs}"
-    if [ "${_jhalfs_user}" = "root" ] || ! id "${_jhalfs_user}" >/dev/null 2>&1; then
-        _jhalfs_user="lfs"
+    _jhalfs_user="${SUDO_USER:-}"
+    if [ -z "${_jhalfs_user}" ] || [ "${_jhalfs_user}" = "root" ] || ! id "${_jhalfs_user}" >/dev/null 2>&1; then
+        _jhalfs_user="$(awk -F: '$3 >= 1000 && $3 < 65534 && $1 != "lfs" {print $1; exit}' /etc/passwd || true)"
     fi
+    [ -n "${_jhalfs_user}" ] || die "jhalfs requires a non-root invoking user (run via sudo from your regular account)."
 
     _book_flag="BOOK_LFS_SYSD=y"
     if [ "${LFS_INIT}" != "systemd" ]; then
@@ -534,6 +518,16 @@ EOF
         su - "${_jhalfs_user}" -c "cd '${LFS_WORK}/jhalfs' && printf 'yes\n' | ./jhalfs run" || _jh_rc=$?
     fi
     if [ "${_jh_rc}" -eq 0 ]; then
+        # If Chapter 4 SETUP has not completed yet, ensure no stale lfs user/group or bin/lib/sbin symlinks block 401/402
+        if [ ! -f "${LFS}/jhalfs/mk_SETUP" ]; then
+            if id lfs >/dev/null 2>&1; then
+                userdel -r lfs >/dev/null 2>&1 || true
+            fi
+            if getent group lfs >/dev/null 2>&1; then
+                groupdel lfs >/dev/null 2>&1 || true
+            fi
+            rm -f "${LFS}/bin" "${LFS}/lib" "${LFS}/sbin"
+        fi
         log "Stage 02: Compiling base LFS Chapters 5-8 via jhalfs (this takes ~1-1.5h on i7-12700K)..."
         su - "${_jhalfs_user}" -c "make -C '${LFS}/jhalfs'" || _jh_rc=$?
     fi
