@@ -226,7 +226,7 @@ pub fn load_dll_by_name(dll_name: &str, trace: bool) -> Result<usize, String> {
             );
         }
         let dll_main: extern "win64" fn(usize, u32, usize) -> i32 =
-            unsafe { core::mem::transmute(entry_addr) };
+            unsafe { core::mem::transmute(entry_addr as *const ()) };
         let ok = dll_main(base, DLL_PROCESS_ATTACH, 0);
         if ok == 0 {
             return Err(format!("DllMain for '{}' returned FALSE", key));
@@ -709,7 +709,8 @@ impl LoadedImage {
             eprintln!("[peloader] jumping to entry point 0x{:016x}", entry_addr);
         }
 
-        let entry: extern "win64" fn() -> u32 = unsafe { core::mem::transmute(entry_addr) };
+        let entry: extern "win64" fn() -> u32 =
+            unsafe { core::mem::transmute(entry_addr as *const ()) };
         Ok(entry())
     }
 }

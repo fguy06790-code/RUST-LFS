@@ -117,11 +117,22 @@ install -vm644 "${SCRIPT_DIR}/seal-ascii.txt" "${DESTDIR}/etc/motd"
 
 cat > "${DESTDIR}/etc/xdg/kcm-about-distrorc" << EOF
 [General]
-LogoPath=${PREFIX}/share/pixmaps/seal-logo.svg
+LogoPath=${PREFIX}/share/pixmaps/seal-logo.png
 Website=https://github.com/fguy06790-code/RUST-LFS
-Variant=LFS + Lightweight KDE Plasma + Rust (seal)
+Variant=LFS + Lightweight KDE Plasma + Papirus-Dark + Rust (seal)
 EOF
 chmod 644 "${DESTDIR}/etc/xdg/kcm-about-distrorc"
+
+# System-wide default KDE icon theme -> Papirus-Dark (PapirusDevelopmentTeam/papirus-icon-theme)
+cat > "${DESTDIR}/etc/xdg/kdeglobals" << EOF
+[Icons]
+Theme=Papirus-Dark
+
+[General]
+ColorScheme=SealArctic
+AccentColor=56,189,248
+EOF
+chmod 644 "${DESTDIR}/etc/xdg/kdeglobals"
 
 if [ -z "${DESTDIR}" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t "${PREFIX}/share/icons/hicolor" >/dev/null 2>&1 || true

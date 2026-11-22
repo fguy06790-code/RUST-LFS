@@ -930,7 +930,7 @@ stage_image() {
 extract_embedded_sources() {
     _ees_dst="$1"
     if [ "${DRY_RUN}" = "1" ]; then
-        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 68 "${_ees_dst}"
+        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 70 "${_ees_dst}"
         return 0
     fi
     mkdir -p "${_ees_dst}"
@@ -2830,6 +2830,24 @@ build() {
     sh "${REPO_ROOT}/lfs-pkg/libernt-dlls.sh" --prefix "${PREFIX}" --destdir "${DESTDIR}"
 }
 __LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/seal/recipes/papirus-icon-theme"
+    cat > "${_ees_dst}/seal/recipes/papirus-icon-theme/Sealfile" << '__LFS_AIO_EOF__'
+# Sealfile recipe: Official Papirus Icon Theme (Papirus + Papirus-Dark)
+# Upstream: https://github.com/PapirusDevelopmentTeam/papirus-icon-theme (GPL-3.0)
+
+PKGNAME="papirus-icon-theme"
+PKGVER="latest"
+PKGDESC="Papirus and Papirus-Dark icon themes for Seal Linux KDE Plasma"
+DEPENDS=""
+
+build() {
+    sh "${SRC_ROOT}/lfs-pkg/papirus-icons.sh" --dry-run
+}
+
+package() {
+    DESTDIR="${PKGDIR}" PREFIX="/usr" sh "${SRC_ROOT}/lfs-pkg/papirus-icons.sh"
+}
+__LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/sealstore"
     cat > "${_ees_dst}/sealstore/Cargo.toml" << '__LFS_AIO_EOF__'
 [package]
@@ -3429,6 +3447,83 @@ PYEOF
 log "Done! 'peloader' will automatically search ${PREFIX}/lib/peloader/sys32/ for external DLL imports."
 __LFS_AIO_EOF__
     chmod 755 "${_ees_dst}/lfs-pkg/libernt-dlls.sh"
+    mkdir -p "${_ees_dst}/lfs-pkg"
+    cat > "${_ees_dst}/lfs-pkg/papirus-icons.sh" << '__LFS_AIO_EOF__'
+#!/bin/sh
+# Install official Papirus Icon Theme (Papirus + Papirus-Dark) from:
+#   https://github.com/PapirusDevelopmentTeam/papirus-icon-theme
+#
+# License: GPL-3.0 (LICENSE preserved in /usr/share/icons/Papirus-Dark/LICENSE)
+#
+# Usage:
+#   sh lfs-pkg/papirus-icons.sh                  # Install to /usr/share/icons
+#   DESTDIR=/mnt/lfs sh lfs-pkg/papirus-icons.sh # Stage into LFS / ISO root
+#   sh lfs-pkg/papirus-icons.sh --dry-run
+
+set -eu
+
+DESTDIR="${DESTDIR:-}"
+PREFIX="${PREFIX:-/usr}"
+REPO_URL="https://github.com/PapirusDevelopmentTeam/papirus-icon-theme"
+TARBALL_URL="${REPO_URL}/archive/refs/heads/master.tar.gz"
+DRY_RUN=0
+
+for arg in "$@"; do
+    case "${arg}" in
+        --dry-run) DRY_RUN=1 ;;
+        -h|--help)
+            echo "Usage: $0 [--dry-run]"
+            echo "Installs Papirus and Papirus-Dark icon themes from ${REPO_URL}"
+            exit 0
+            ;;
+    esac
+done
+
+ICON_ROOT="${DESTDIR}${PREFIX}/share/icons"
+echo "==> Papirus Icon Theme Installer (${REPO_URL})"
+echo "    Target: ${ICON_ROOT}/Papirus-Dark (+ Papirus base)"
+
+if [ "${DRY_RUN}" = "1" ]; then
+    echo "[dry-run] Would fetch ${TARBALL_URL}"
+    echo "[dry-run] Would install Papirus and Papirus-Dark to ${ICON_ROOT}"
+    echo "[dry-run] Would preserve GPL-3.0 LICENSE and run gtk-update-icon-cache"
+    exit 0
+fi
+
+command -v curl >/dev/null 2>&1 || { echo "error: curl is required" >&2; exit 1; }
+command -v tar >/dev/null 2>&1 || { echo "error: tar is required" >&2; exit 1; }
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "${TMP}"' EXIT
+
+echo "==> Downloading latest Papirus icon theme archive..."
+curl -fL --retry 3 -o "${TMP}/papirus.tar.gz" "${TARBALL_URL}"
+tar -xzf "${TMP}/papirus.tar.gz" -C "${TMP}"
+
+SRC_DIR="$(find "${TMP}" -mindepth 1 -maxdepth 1 -type d -name 'papirus-icon-theme-*' | head -n 1)"
+if [ -z "${SRC_DIR}" ] || [ ! -d "${SRC_DIR}/Papirus-Dark" ]; then
+    echo "error: extracted Papirus archive missing Papirus-Dark directory" >&2
+    exit 1
+fi
+
+mkdir -p "${ICON_ROOT}"
+rm -rf "${ICON_ROOT}/Papirus" "${ICON_ROOT}/Papirus-Dark"
+cp -a "${SRC_DIR}/Papirus" "${ICON_ROOT}/Papirus"
+cp -a "${SRC_DIR}/Papirus-Dark" "${ICON_ROOT}/Papirus-Dark"
+
+if [ -f "${SRC_DIR}/LICENSE" ]; then
+    install -vm644 "${SRC_DIR}/LICENSE" "${ICON_ROOT}/Papirus-Dark/LICENSE"
+    install -vm644 "${SRC_DIR}/LICENSE" "${ICON_ROOT}/Papirus/LICENSE"
+fi
+
+if [ -z "${DESTDIR}" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "${ICON_ROOT}/Papirus" >/dev/null 2>&1 || true
+    gtk-update-icon-cache -f -t "${ICON_ROOT}/Papirus-Dark" >/dev/null 2>&1 || true
+fi
+
+echo "==> Installed Papirus + Papirus-Dark icon themes to ${ICON_ROOT}"
+__LFS_AIO_EOF__
+    chmod 755 "${_ees_dst}/lfs-pkg/papirus-icons.sh"
     mkdir -p "${_ees_dst}/sealinstall"
     cat > "${_ees_dst}/sealinstall/Cargo.toml" << '__LFS_AIO_EOF__'
 [package]
@@ -7556,7 +7651,7 @@ pub fn load_dll_by_name(dll_name: &str, trace: bool) -> Result<usize, String> {
             );
         }
         let dll_main: extern "win64" fn(usize, u32, usize) -> i32 =
-            unsafe { core::mem::transmute(entry_addr) };
+            unsafe { core::mem::transmute(entry_addr as *const ()) };
         let ok = dll_main(base, DLL_PROCESS_ATTACH, 0);
         if ok == 0 {
             return Err(format!("DllMain for '{}' returned FALSE", key));
@@ -8039,7 +8134,8 @@ impl LoadedImage {
             eprintln!("[peloader] jumping to entry point 0x{:016x}", entry_addr);
         }
 
-        let entry: extern "win64" fn() -> u32 = unsafe { core::mem::transmute(entry_addr) };
+        let entry: extern "win64" fn() -> u32 =
+            unsafe { core::mem::transmute(entry_addr as *const ()) };
         Ok(entry())
     }
 }
@@ -8193,19 +8289,19 @@ pub fn resolve_builtin(dll_name: &str, func_name: &str) -> Option<Result<usize, 
 
 fn resolve_ntdll(func: &str) -> Result<usize, String> {
     let addr = match func {
-        "RtlZeroMemory" => nt_rtl_zero_memory as usize,
-        "RtlCopyMemory" => crt_memcpy as usize,
-        "RtlMoveMemory" => nt_rtl_move_memory as usize,
-        "RtlFillMemory" => nt_rtl_fill_memory as usize,
-        "RtlAllocateHeap" => k32_heap_alloc as usize,
-        "RtlFreeHeap" => k32_heap_free as usize,
-        "RtlGetLastWin32Error" => k32_get_last_error as usize,
-        "RtlSetLastWin32Error" => k32_set_last_error as usize,
-        "NtTerminateProcess" => nt_terminate_process as usize,
-        "NtDelayExecution" => nt_delay_execution as usize,
-        "NtQueryPerformanceCounter" => nt_query_performance_counter as usize,
-        "NtClose" => nt_close as usize,
-        "DbgPrint" => nt_dbg_print as usize,
+        "RtlZeroMemory" => nt_rtl_zero_memory as *const () as usize,
+        "RtlCopyMemory" => crt_memcpy as *const () as usize,
+        "RtlMoveMemory" => nt_rtl_move_memory as *const () as usize,
+        "RtlFillMemory" => nt_rtl_fill_memory as *const () as usize,
+        "RtlAllocateHeap" => k32_heap_alloc as *const () as usize,
+        "RtlFreeHeap" => k32_heap_free as *const () as usize,
+        "RtlGetLastWin32Error" => k32_get_last_error as *const () as usize,
+        "RtlSetLastWin32Error" => k32_set_last_error as *const () as usize,
+        "NtTerminateProcess" => nt_terminate_process as *const () as usize,
+        "NtDelayExecution" => nt_delay_execution as *const () as usize,
+        "NtQueryPerformanceCounter" => nt_query_performance_counter as *const () as usize,
+        "NtClose" => nt_close as *const () as usize,
+        "DbgPrint" => nt_dbg_print as *const () as usize,
         _ => return Err(format!("unimplemented ntdll.dll function: {}", func)),
     };
     Ok(addr)
@@ -8213,29 +8309,29 @@ fn resolve_ntdll(func: &str) -> Result<usize, String> {
 
 fn resolve_kernel32(func: &str) -> Result<usize, String> {
     let addr = match func {
-        "GetStdHandle" => k32_get_std_handle as usize,
-        "WriteFile" => k32_write_file as usize,
-        "WriteConsoleA" => k32_write_console_a as usize,
-        "ReadFile" => k32_read_file as usize,
-        "ExitProcess" => k32_exit_process as usize,
-        "GetLastError" => k32_get_last_error as usize,
-        "SetLastError" => k32_set_last_error as usize,
-        "GetProcessHeap" => k32_get_process_heap as usize,
-        "HeapAlloc" => k32_heap_alloc as usize,
-        "HeapFree" => k32_heap_free as usize,
-        "VirtualAlloc" => k32_virtual_alloc as usize,
-        "VirtualFree" => k32_virtual_free as usize,
-        "Sleep" => k32_sleep as usize,
-        "GetTickCount" => k32_get_tick_count as usize,
-        "GetTickCount64" => k32_get_tick_count64 as usize,
-        "QueryPerformanceCounter" => k32_query_performance_counter as usize,
-        "QueryPerformanceFrequency" => k32_query_performance_frequency as usize,
-        "GetCommandLineA" => k32_get_command_line_a as usize,
-        "GetModuleHandleA" => k32_get_module_handle_a as usize,
-        "LoadLibraryA" => k32_load_library_a as usize,
-        "GetProcAddress" => k32_get_proc_address as usize,
-        "FreeLibrary" => k32_free_library as usize,
-        "lstrlenA" => k32_lstrlen_a as usize,
+        "GetStdHandle" => k32_get_std_handle as *const () as usize,
+        "WriteFile" => k32_write_file as *const () as usize,
+        "WriteConsoleA" => k32_write_console_a as *const () as usize,
+        "ReadFile" => k32_read_file as *const () as usize,
+        "ExitProcess" => k32_exit_process as *const () as usize,
+        "GetLastError" => k32_get_last_error as *const () as usize,
+        "SetLastError" => k32_set_last_error as *const () as usize,
+        "GetProcessHeap" => k32_get_process_heap as *const () as usize,
+        "HeapAlloc" => k32_heap_alloc as *const () as usize,
+        "HeapFree" => k32_heap_free as *const () as usize,
+        "VirtualAlloc" => k32_virtual_alloc as *const () as usize,
+        "VirtualFree" => k32_virtual_free as *const () as usize,
+        "Sleep" => k32_sleep as *const () as usize,
+        "GetTickCount" => k32_get_tick_count as *const () as usize,
+        "GetTickCount64" => k32_get_tick_count64 as *const () as usize,
+        "QueryPerformanceCounter" => k32_query_performance_counter as *const () as usize,
+        "QueryPerformanceFrequency" => k32_query_performance_frequency as *const () as usize,
+        "GetCommandLineA" => k32_get_command_line_a as *const () as usize,
+        "GetModuleHandleA" => k32_get_module_handle_a as *const () as usize,
+        "LoadLibraryA" => k32_load_library_a as *const () as usize,
+        "GetProcAddress" => k32_get_proc_address as *const () as usize,
+        "FreeLibrary" => k32_free_library as *const () as usize,
+        "lstrlenA" => k32_lstrlen_a as *const () as usize,
         _ => return Err(format!("unimplemented kernel32.dll function: {}", func)),
     };
     Ok(addr)
@@ -8243,15 +8339,15 @@ fn resolve_kernel32(func: &str) -> Result<usize, String> {
 
 fn resolve_msvcrt(func: &str) -> Result<usize, String> {
     let addr = match func {
-        "puts" => crt_puts as usize,
-        "putchar" => crt_putchar as usize,
-        "exit" | "_exit" => crt_exit as usize,
-        "malloc" => crt_malloc as usize,
-        "calloc" => crt_calloc as usize,
-        "free" => crt_free as usize,
-        "strlen" => crt_strlen as usize,
-        "memcpy" => crt_memcpy as usize,
-        "memset" => crt_memset as usize,
+        "puts" => crt_puts as *const () as usize,
+        "putchar" => crt_putchar as *const () as usize,
+        "exit" | "_exit" => crt_exit as *const () as usize,
+        "malloc" => crt_malloc as *const () as usize,
+        "calloc" => crt_calloc as *const () as usize,
+        "free" => crt_free as *const () as usize,
+        "strlen" => crt_strlen as *const () as usize,
+        "memcpy" => crt_memcpy as *const () as usize,
+        "memset" => crt_memset as *const () as usize,
         _ => return Err(format!("unimplemented msvcrt.dll function: {}", func)),
     };
     Ok(addr)
@@ -8274,7 +8370,7 @@ fn resolve_gui_dll(dll_stem: &str, func: &str) -> Result<usize, String> {
     }
 
     if HEADLESS.load(Ordering::Relaxed) && dll_stem == "user32" && func == "MessageBoxA" {
-        return Ok(headless_message_box_a as usize);
+        return Ok(headless_message_box_a as *const () as usize);
     }
 
     Err(format!(
@@ -9020,7 +9116,7 @@ fn call_wnd_proc(proc_addr: usize, hwnd: usize, msg: u32, wparam: usize, lparam:
     if proc_addr == 0 {
         return u32_def_window_proc_a(hwnd, msg, wparam, lparam);
     }
-    let f: WndProc = unsafe { core::mem::transmute(proc_addr) };
+    let f: WndProc = unsafe { core::mem::transmute(proc_addr as *const ()) };
     f(hwnd, msg, wparam, lparam)
 }
 
@@ -9046,38 +9142,38 @@ pub extern "C" fn peloader_gui_resolve(
 
     match dll.as_str() {
         "user32" => match func.as_str() {
-            "MessageBoxA" => u32_message_box_a as usize,
-            "RegisterClassExA" => u32_register_class_ex_a as usize,
-            "RegisterClassA" => u32_register_class_a as usize,
-            "CreateWindowExA" => u32_create_window_ex_a as usize,
-            "ShowWindow" => u32_show_window as usize,
-            "UpdateWindow" => u32_update_window as usize,
-            "GetMessageA" => u32_get_message_a as usize,
-            "TranslateMessage" => u32_translate_message as usize,
-            "DispatchMessageA" => u32_dispatch_message_a as usize,
-            "DefWindowProcA" => u32_def_window_proc_a as usize,
-            "DestroyWindow" => u32_destroy_window as usize,
-            "PostQuitMessage" => u32_post_quit_message as usize,
-            "BeginPaint" => u32_begin_paint as usize,
-            "EndPaint" => u32_end_paint as usize,
-            "FillRect" => u32_fill_rect as usize,
-            "InvalidateRect" => u32_invalidate_rect as usize,
-            "GetClientRect" => u32_get_client_rect as usize,
-            "LoadCursorA" => u32_load_cursor_a as usize,
-            "LoadIconA" => u32_load_icon_a as usize,
+            "MessageBoxA" => u32_message_box_a as *const () as usize,
+            "RegisterClassExA" => u32_register_class_ex_a as *const () as usize,
+            "RegisterClassA" => u32_register_class_a as *const () as usize,
+            "CreateWindowExA" => u32_create_window_ex_a as *const () as usize,
+            "ShowWindow" => u32_show_window as *const () as usize,
+            "UpdateWindow" => u32_update_window as *const () as usize,
+            "GetMessageA" => u32_get_message_a as *const () as usize,
+            "TranslateMessage" => u32_translate_message as *const () as usize,
+            "DispatchMessageA" => u32_dispatch_message_a as *const () as usize,
+            "DefWindowProcA" => u32_def_window_proc_a as *const () as usize,
+            "DestroyWindow" => u32_destroy_window as *const () as usize,
+            "PostQuitMessage" => u32_post_quit_message as *const () as usize,
+            "BeginPaint" => u32_begin_paint as *const () as usize,
+            "EndPaint" => u32_end_paint as *const () as usize,
+            "FillRect" => u32_fill_rect as *const () as usize,
+            "InvalidateRect" => u32_invalidate_rect as *const () as usize,
+            "GetClientRect" => u32_get_client_rect as *const () as usize,
+            "LoadCursorA" => u32_load_cursor_a as *const () as usize,
+            "LoadIconA" => u32_load_icon_a as *const () as usize,
             _ => 0,
         },
         "gdi32" => match func.as_str() {
-            "CreateSolidBrush" => gdi_create_solid_brush as usize,
-            "DeleteObject" => gdi_delete_object as usize,
-            "GetStockObject" => gdi_get_stock_object as usize,
-            "SetTextColor" => gdi_set_text_color as usize,
-            "SetBkColor" => gdi_set_bk_color as usize,
-            "SetBkMode" => gdi_set_bk_mode as usize,
-            "TextOutA" => gdi_text_out_a as usize,
-            "Rectangle" => gdi_rectangle as usize,
-            "MoveToEx" => gdi_move_to_ex as usize,
-            "LineTo" => gdi_line_to as usize,
+            "CreateSolidBrush" => gdi_create_solid_brush as *const () as usize,
+            "DeleteObject" => gdi_delete_object as *const () as usize,
+            "GetStockObject" => gdi_get_stock_object as *const () as usize,
+            "SetTextColor" => gdi_set_text_color as *const () as usize,
+            "SetBkColor" => gdi_set_bk_color as *const () as usize,
+            "SetBkMode" => gdi_set_bk_mode as *const () as usize,
+            "TextOutA" => gdi_text_out_a as *const () as usize,
+            "Rectangle" => gdi_rectangle as *const () as usize,
+            "MoveToEx" => gdi_move_to_ex as *const () as usize,
+            "LineTo" => gdi_line_to as *const () as usize,
             _ => 0,
         },
         _ => 0,
@@ -11266,7 +11362,8 @@ __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/branding"
     cat > "${_ees_dst}/branding/neofetch.conf" << '__LFS_AIO_EOF__'
 # Seal Linux default Neofetch configuration
-# Uses the custom Seal Linux hexagonal crystal + seal ASCII logo.
+# Renders the actual Seal Linux hexagonal crystal logo image in Konsole (Sixel / Chafa)
+# alongside Papirus-Dark icon theme and Arctic Frost Plasma 6 metadata.
 
 print_info() {
     info title
@@ -11280,6 +11377,7 @@ print_info() {
     info "DE" de
     info "WM" wm
     info "Theme" theme
+    info "Icons" icons
     info "Terminal" term
     info "CPU" cpu
     info "Memory" memory
@@ -11287,8 +11385,12 @@ print_info() {
     info cols
 }
 
-image_backend="ascii"
-image_source="/usr/share/seal/neofetch-seal.ascii"
+# Use the actual Seal Linux logo image (Konsole supports sixel & chafa natively)
+image_backend="sixel"
+image_source="/usr/share/pixmaps/seal-logo.jpg"
+image_size="240px"
+crop_mode="fit"
+gap=3
 ascii_distro="auto"
 ascii_colors=(6 7 3 4 5 1)
 ascii_bold="on"
@@ -11301,7 +11403,10 @@ __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/branding"
     cat > "${_ees_dst}/branding/sealfetch.sh" << '__LFS_AIO_EOF__'
 #!/bin/sh
-# sealfetch — Zero-dependency Seal Linux fetch utility (works as a standalone `neofetch` drop-in!)
+# sealfetch — Seal Linux fetch utility (works as a standalone `neofetch` drop-in!)
+# Displays the ACTUAL Seal Linux logo image (`/usr/share/pixmaps/seal-logo.jpg`)
+# in truecolor using `chafa` or built-in Python/GdkPixbuf half-blocks, with clean
+# fallback to `neofetch-seal.ascii` on monochrome/dumb TTYs.
 
 set -eu
 
@@ -11311,9 +11416,14 @@ C3="$(printf '\033[1;38;2;249;115;22m')"   # Rust Copper/Orange
 DIM="$(printf '\033[2m')"
 RST="$(printf '\033[0m')"
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+LOGO_IMG="/usr/share/pixmaps/seal-logo.jpg"
+if [ ! -f "${LOGO_IMG}" ] && [ -f "${SCRIPT_DIR}/seal-logo.jpg" ]; then
+    LOGO_IMG="${SCRIPT_DIR}/seal-logo.jpg"
+fi
+
 ASCII_FILE="/usr/share/seal/neofetch-seal.ascii"
-if [ ! -f "${ASCII_FILE}" ]; then
-    SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ ! -f "${ASCII_FILE}" ] && [ -f "${SCRIPT_DIR}/neofetch-seal.ascii" ]; then
     ASCII_FILE="${SCRIPT_DIR}/neofetch-seal.ascii"
 fi
 
@@ -11357,13 +11467,66 @@ INFO_6="${C1}Packages:${RST}  ${SEAL_PKGS} (seal)"
 INFO_7="${C1}Shell:${RST}     ${SHELL_NAME}"
 INFO_8="${C1}DE:${RST}        ${DE_NAME}"
 INFO_9="${C1}Theme:${RST}     SealArctic (macOS Dock + Widgets)"
-INFO_10="${C1}Terminal:${RST}  ${TERM_NAME}"
-INFO_11="${C1}CPU:${RST}       ${CPU_NAME}"
-INFO_12="${C1}Memory:${RST}    ${MEM_INFO}"
-INFO_13="${C1}PE32+:${RST}     ${PELOADER_STAT}"
-INFO_14=""
-INFO_15="$(printf '\033[48;2;15;23;42m   \033[48;2;2;132;199m   \033[48;2;56;189;248m   \033[48;2;186;230;253m   \033[48;2;248;250;252m   \033[48;2;251;146;60m   \033[48;2;234;88;12m   \033[0m')"
+INFO_10="${C1}Icons:${RST}     Papirus-Dark [Papirus]"
+INFO_11="${C1}Terminal:${RST}  ${TERM_NAME}"
+INFO_12="${C1}CPU:${RST}       ${CPU_NAME}"
+INFO_13="${C1}Memory:${RST}    ${MEM_INFO}"
+INFO_14="${C1}PE32+:${RST}     ${PELOADER_STAT}"
+INFO_15=""
+INFO_16="$(printf '\033[48;2;15;23;42m   \033[48;2;2;132;199m   \033[48;2;56;189;248m   \033[48;2;186;230;253m   \033[48;2;248;250;252m   \033[48;2;251;146;60m   \033[48;2;234;88;12m   \033[0m')"
 
+# Render actual Seal Linux logo image in truecolor terminals
+IMG_LINES=""
+if [ -f "${LOGO_IMG}" ] && [ "${TERM_NAME}" != "dumb" ] && [ "${TERM_NAME}" != "linux" ]; then
+    if command -v chafa >/dev/null 2>&1; then
+        IMG_LINES="$(chafa --format=symbols --symbols=half --color-space=rgb --size=34x17 "${LOGO_IMG}" 2>/dev/null || true)"
+    elif command -v python3 >/dev/null 2>&1; then
+        IMG_LINES="$(python3 - "${LOGO_IMG}" << 'PYEOF' 2>/dev/null || true
+import ctypes, sys
+try:
+    gdk = ctypes.CDLL("libgdk_pixbuf-2.0.so.0")
+    gdk.gdk_pixbuf_new_from_file_at_scale.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+    gdk.gdk_pixbuf_new_from_file_at_scale.restype = ctypes.c_void_p
+    gdk.gdk_pixbuf_get_n_channels.argtypes = [ctypes.c_void_p]
+    gdk.gdk_pixbuf_get_rowstride.argtypes = [ctypes.c_void_p]
+    gdk.gdk_pixbuf_get_pixels.argtypes = [ctypes.c_void_p]
+    gdk.gdk_pixbuf_get_pixels.restype = ctypes.c_void_p
+    w, h = 34, 34
+    pb = gdk.gdk_pixbuf_new_from_file_at_scale(sys.argv[1].encode(), w, h, 0, None)
+    if not pb:
+        sys.exit(1)
+    ch = gdk.gdk_pixbuf_get_n_channels(pb)
+    rs = gdk.gdk_pixbuf_get_rowstride(pb)
+    raw = ctypes.string_at(gdk.gdk_pixbuf_get_pixels(pb), rs * h)
+    for y in range(0, h, 2):
+        row = []
+        for x in range(w):
+            o1 = y * rs + x * ch
+            o2 = (y + 1) * rs + x * ch
+            r1, g1, b1 = raw[o1], raw[o1+1], raw[o1+2]
+            r2, g2, b2 = raw[o2], raw[o2+1], raw[o2+2]
+            row.append(f"\033[38;2;{r1};{g1};{b1}m\033[48;2;{r2};{g2};{b2}m\u2580")
+        print("".join(row) + "\033[0m")
+except Exception:
+    sys.exit(1)
+PYEOF
+)"
+    fi
+fi
+
+if [ -n "${IMG_LINES}" ]; then
+    idx=0
+    printf '\n'
+    printf '%s\n' "${IMG_LINES}" | while IFS= read -r img_row; do
+        idx=$((idx + 1))
+        eval "info_line=\"\${INFO_${idx}:-}\""
+        printf '  %s%s   %s\n' "${img_row}" "${RST}" "${info_line}"
+    done
+    printf '\n'
+    exit 0
+fi
+
+# Fallback: crisp Seal ASCII emblem on non-truecolor TTYs
 idx=0
 printf '\n'
 while IFS= read -r raw_line; do
@@ -11525,7 +11688,7 @@ __LFS_AIO_EOF__
 //   - Bottom macOS-style floating dock (centered, dodge-windows) with Seal logo, pinned apps, & Trash
 //   - Startup desktop widgets (Clock, CPU, Memory, Disk Usage) neatly aligned on the right
 
-var SEAL_ICON = "/usr/share/pixmaps/seal-logo.svg";
+var SEAL_ICON = "/usr/share/pixmaps/seal-logo.png";
 var SEAL_WALLPAPER = "/usr/share/wallpapers/SealLinux/";
 
 // 1. Apply Seal Linux wallpaper & add clean startup widgets to primary desktop
@@ -11683,10 +11846,11 @@ elif command -v qdbus >/dev/null 2>&1; then
     QDBUS="qdbus"
 fi
 
-# 1. Apply SealArctic dark theme, Breeze Dark plasma theme, KWin blur, and macOS left-side window buttons
+# 1. Apply SealArctic dark theme, Papirus-Dark icons, Breeze Dark plasma theme, KWin blur, and macOS left-side window buttons
 if [ -n "${KWRITE}" ]; then
     "${KWRITE}" --file kdeglobals --group General --key ColorScheme SealArctic
     "${KWRITE}" --file kdeglobals --group General --key AccentColor "56,189,248"
+    "${KWRITE}" --file kdeglobals --group Icons --key Theme Papirus-Dark
     "${KWRITE}" --file kdeglobals --group KDE --key AnimationDurationFactor 0.5
     "${KWRITE}" --file baloofilerc --group "Basic Settings" --key Indexing-Enabled false
     "${KWRITE}" --file plasmarc --group Theme --key name breeze-dark
@@ -11700,6 +11864,9 @@ fi
 
 if command -v plasma-apply-colorscheme >/dev/null 2>&1; then
     plasma-apply-colorscheme SealArctic >/dev/null 2>&1 || true
+fi
+if command -v plasma-apply-icon-theme >/dev/null 2>&1; then
+    plasma-apply-icon-theme Papirus-Dark >/dev/null 2>&1 || true
 fi
 
 # 2. Wait briefly for plasmashell D-Bus service on first login, then evaluate layout script
@@ -11859,11 +12026,22 @@ install -vm644 "${SCRIPT_DIR}/seal-ascii.txt" "${DESTDIR}/etc/motd"
 
 cat > "${DESTDIR}/etc/xdg/kcm-about-distrorc" << EOF
 [General]
-LogoPath=${PREFIX}/share/pixmaps/seal-logo.svg
+LogoPath=${PREFIX}/share/pixmaps/seal-logo.png
 Website=https://github.com/fguy06790-code/RUST-LFS
-Variant=LFS + Lightweight KDE Plasma + Rust (seal)
+Variant=LFS + Lightweight KDE Plasma + Papirus-Dark + Rust (seal)
 EOF
 chmod 644 "${DESTDIR}/etc/xdg/kcm-about-distrorc"
+
+# System-wide default KDE icon theme -> Papirus-Dark (PapirusDevelopmentTeam/papirus-icon-theme)
+cat > "${DESTDIR}/etc/xdg/kdeglobals" << EOF
+[Icons]
+Theme=Papirus-Dark
+
+[General]
+ColorScheme=SealArctic
+AccentColor=56,189,248
+EOF
+chmod 644 "${DESTDIR}/etc/xdg/kdeglobals"
 
 if [ -z "${DESTDIR}" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t "${PREFIX}/share/icons/hicolor" >/dev/null 2>&1 || true

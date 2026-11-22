@@ -5,7 +5,7 @@
 //   - Bottom macOS-style floating dock (centered, dodge-windows) with Seal logo, pinned apps, & Trash
 //   - Startup desktop widgets (Clock, CPU, Memory, Disk Usage) neatly aligned on the right
 
-var SEAL_ICON = "/usr/share/pixmaps/seal-logo.svg";
+var SEAL_ICON = "/usr/share/pixmaps/seal-logo.png";
 var SEAL_WALLPAPER = "/usr/share/wallpapers/SealLinux/";
 
 // 1. Apply Seal Linux wallpaper & add clean startup widgets to primary desktop

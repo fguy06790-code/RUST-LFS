@@ -145,19 +145,19 @@ pub fn resolve_builtin(dll_name: &str, func_name: &str) -> Option<Result<usize, 
 
 fn resolve_ntdll(func: &str) -> Result<usize, String> {
     let addr = match func {
-        "RtlZeroMemory" => nt_rtl_zero_memory as usize,
-        "RtlCopyMemory" => crt_memcpy as usize,
-        "RtlMoveMemory" => nt_rtl_move_memory as usize,
-        "RtlFillMemory" => nt_rtl_fill_memory as usize,
-        "RtlAllocateHeap" => k32_heap_alloc as usize,
-        "RtlFreeHeap" => k32_heap_free as usize,
-        "RtlGetLastWin32Error" => k32_get_last_error as usize,
-        "RtlSetLastWin32Error" => k32_set_last_error as usize,
-        "NtTerminateProcess" => nt_terminate_process as usize,
-        "NtDelayExecution" => nt_delay_execution as usize,
-        "NtQueryPerformanceCounter" => nt_query_performance_counter as usize,
-        "NtClose" => nt_close as usize,
-        "DbgPrint" => nt_dbg_print as usize,
+        "RtlZeroMemory" => nt_rtl_zero_memory as *const () as usize,
+        "RtlCopyMemory" => crt_memcpy as *const () as usize,
+        "RtlMoveMemory" => nt_rtl_move_memory as *const () as usize,
+        "RtlFillMemory" => nt_rtl_fill_memory as *const () as usize,
+        "RtlAllocateHeap" => k32_heap_alloc as *const () as usize,
+        "RtlFreeHeap" => k32_heap_free as *const () as usize,
+        "RtlGetLastWin32Error" => k32_get_last_error as *const () as usize,
+        "RtlSetLastWin32Error" => k32_set_last_error as *const () as usize,
+        "NtTerminateProcess" => nt_terminate_process as *const () as usize,
+        "NtDelayExecution" => nt_delay_execution as *const () as usize,
+        "NtQueryPerformanceCounter" => nt_query_performance_counter as *const () as usize,
+        "NtClose" => nt_close as *const () as usize,
+        "DbgPrint" => nt_dbg_print as *const () as usize,
         _ => return Err(format!("unimplemented ntdll.dll function: {}", func)),
     };
     Ok(addr)
@@ -165,29 +165,29 @@ fn resolve_ntdll(func: &str) -> Result<usize, String> {
 
 fn resolve_kernel32(func: &str) -> Result<usize, String> {
     let addr = match func {
-        "GetStdHandle" => k32_get_std_handle as usize,
-        "WriteFile" => k32_write_file as usize,
-        "WriteConsoleA" => k32_write_console_a as usize,
-        "ReadFile" => k32_read_file as usize,
-        "ExitProcess" => k32_exit_process as usize,
-        "GetLastError" => k32_get_last_error as usize,
-        "SetLastError" => k32_set_last_error as usize,
-        "GetProcessHeap" => k32_get_process_heap as usize,
-        "HeapAlloc" => k32_heap_alloc as usize,
-        "HeapFree" => k32_heap_free as usize,
-        "VirtualAlloc" => k32_virtual_alloc as usize,
-        "VirtualFree" => k32_virtual_free as usize,
-        "Sleep" => k32_sleep as usize,
-        "GetTickCount" => k32_get_tick_count as usize,
-        "GetTickCount64" => k32_get_tick_count64 as usize,
-        "QueryPerformanceCounter" => k32_query_performance_counter as usize,
-        "QueryPerformanceFrequency" => k32_query_performance_frequency as usize,
-        "GetCommandLineA" => k32_get_command_line_a as usize,
-        "GetModuleHandleA" => k32_get_module_handle_a as usize,
-        "LoadLibraryA" => k32_load_library_a as usize,
-        "GetProcAddress" => k32_get_proc_address as usize,
-        "FreeLibrary" => k32_free_library as usize,
-        "lstrlenA" => k32_lstrlen_a as usize,
+        "GetStdHandle" => k32_get_std_handle as *const () as usize,
+        "WriteFile" => k32_write_file as *const () as usize,
+        "WriteConsoleA" => k32_write_console_a as *const () as usize,
+        "ReadFile" => k32_read_file as *const () as usize,
+        "ExitProcess" => k32_exit_process as *const () as usize,
+        "GetLastError" => k32_get_last_error as *const () as usize,
+        "SetLastError" => k32_set_last_error as *const () as usize,
+        "GetProcessHeap" => k32_get_process_heap as *const () as usize,
+        "HeapAlloc" => k32_heap_alloc as *const () as usize,
+        "HeapFree" => k32_heap_free as *const () as usize,
+        "VirtualAlloc" => k32_virtual_alloc as *const () as usize,
+        "VirtualFree" => k32_virtual_free as *const () as usize,
+        "Sleep" => k32_sleep as *const () as usize,
+        "GetTickCount" => k32_get_tick_count as *const () as usize,
+        "GetTickCount64" => k32_get_tick_count64 as *const () as usize,
+        "QueryPerformanceCounter" => k32_query_performance_counter as *const () as usize,
+        "QueryPerformanceFrequency" => k32_query_performance_frequency as *const () as usize,
+        "GetCommandLineA" => k32_get_command_line_a as *const () as usize,
+        "GetModuleHandleA" => k32_get_module_handle_a as *const () as usize,
+        "LoadLibraryA" => k32_load_library_a as *const () as usize,
+        "GetProcAddress" => k32_get_proc_address as *const () as usize,
+        "FreeLibrary" => k32_free_library as *const () as usize,
+        "lstrlenA" => k32_lstrlen_a as *const () as usize,
         _ => return Err(format!("unimplemented kernel32.dll function: {}", func)),
     };
     Ok(addr)
@@ -195,15 +195,15 @@ fn resolve_kernel32(func: &str) -> Result<usize, String> {
 
 fn resolve_msvcrt(func: &str) -> Result<usize, String> {
     let addr = match func {
-        "puts" => crt_puts as usize,
-        "putchar" => crt_putchar as usize,
-        "exit" | "_exit" => crt_exit as usize,
-        "malloc" => crt_malloc as usize,
-        "calloc" => crt_calloc as usize,
-        "free" => crt_free as usize,
-        "strlen" => crt_strlen as usize,
-        "memcpy" => crt_memcpy as usize,
-        "memset" => crt_memset as usize,
+        "puts" => crt_puts as *const () as usize,
+        "putchar" => crt_putchar as *const () as usize,
+        "exit" | "_exit" => crt_exit as *const () as usize,
+        "malloc" => crt_malloc as *const () as usize,
+        "calloc" => crt_calloc as *const () as usize,
+        "free" => crt_free as *const () as usize,
+        "strlen" => crt_strlen as *const () as usize,
+        "memcpy" => crt_memcpy as *const () as usize,
+        "memset" => crt_memset as *const () as usize,
         _ => return Err(format!("unimplemented msvcrt.dll function: {}", func)),
     };
     Ok(addr)
@@ -226,7 +226,7 @@ fn resolve_gui_dll(dll_stem: &str, func: &str) -> Result<usize, String> {
     }
 
     if HEADLESS.load(Ordering::Relaxed) && dll_stem == "user32" && func == "MessageBoxA" {
-        return Ok(headless_message_box_a as usize);
+        return Ok(headless_message_box_a as *const () as usize);
     }
 
     Err(format!(

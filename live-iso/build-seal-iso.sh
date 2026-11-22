@@ -156,7 +156,7 @@ grub-efi-amd64-bin systemd-zram-generator xz-utils zstd tar nano less procps kmo
 PLASMA_LITE_PKGS="plasma-workspace plasma-desktop kwin-x11 kwin-wayland sddm \
 konsole dolphin xserver-xorg-core xserver-xorg-input-libinput xserver-xorg-video-vesa \
 xserver-xorg-video-fbdev xinit libx11-6 pipewire wireplumber fonts-dejavu-core \
-breeze-icon-theme dbus-x11 qdbus-qt5 ksystemstats plasma-pa \
+papirus-icon-theme chafa dbus-x11 qdbus-qt5 ksystemstats plasma-pa \
 plasma-discover plasma-discover-backend-flatpak flatpak cabextract p7zip-full curl python3"
 
 INSTALL_PKGS="${BASE_PKGS}"
@@ -198,6 +198,7 @@ install -vm755 "${ROOT_DIR}/sealinstall/target/release/sealinstall" "${CHROOT_DI
     install -vm644 "${ROOT_DIR}/sealboot/target/x86_64-unknown-uefi/release/sealboot.efi" \
         "${CHROOT_DIR}/usr/share/seal/sealboot.efi"
 install -vm755 "${ROOT_DIR}/lfs-pkg/libernt-dlls.sh" "${CHROOT_DIR}/usr/share/seal/libernt-dlls.sh"
+install -vm755 "${ROOT_DIR}/lfs-pkg/papirus-icons.sh" "${CHROOT_DIR}/usr/share/seal/papirus-icons.sh"
 install -vm755 "${ROOT_DIR}/peloader/target/release/peloader" "${CHROOT_DIR}/usr/bin/peloader"
 install -vm644 "${ROOT_DIR}/lfs-pkg/peloader-binfmt.conf" "${CHROOT_DIR}/usr/lib/binfmt.d/peloader.conf"
 cp -a "${ROOT_DIR}/seal/recipes/." "${CHROOT_DIR}/usr/share/seal/recipes/"
@@ -257,7 +258,7 @@ Type=Application
 Name=Seal Store (Linux & Windows Apps)
 Comment=Install Linux apps (KDE Discover/Flathub), Seal packages, LiberNT DLLs, and search Windows winget-pkgs
 Exec=seal-store
-Icon=seal-logo
+Icon=wine
 Terminal=true
 Categories=System;PackageManager;
 EOF
@@ -269,7 +270,7 @@ Type=Application
 Name=Install Seal Linux (sealinstall)
 Comment=Archinstall-style guided installer and configuration manager for Seal Linux
 Exec=sudo sealinstall
-Icon=seal-logo
+Icon=system-os-installer
 Terminal=true
 Categories=System;Settings;
 EOF

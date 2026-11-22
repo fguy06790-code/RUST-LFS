@@ -29,10 +29,11 @@ elif command -v qdbus >/dev/null 2>&1; then
     QDBUS="qdbus"
 fi
 
-# 1. Apply SealArctic dark theme, Breeze Dark plasma theme, KWin blur, and macOS left-side window buttons
+# 1. Apply SealArctic dark theme, Papirus-Dark icons, Breeze Dark plasma theme, KWin blur, and macOS left-side window buttons
 if [ -n "${KWRITE}" ]; then
     "${KWRITE}" --file kdeglobals --group General --key ColorScheme SealArctic
     "${KWRITE}" --file kdeglobals --group General --key AccentColor "56,189,248"
+    "${KWRITE}" --file kdeglobals --group Icons --key Theme Papirus-Dark
     "${KWRITE}" --file kdeglobals --group KDE --key AnimationDurationFactor 0.5
     "${KWRITE}" --file baloofilerc --group "Basic Settings" --key Indexing-Enabled false
     "${KWRITE}" --file plasmarc --group Theme --key name breeze-dark
@@ -46,6 +47,9 @@ fi
 
 if command -v plasma-apply-colorscheme >/dev/null 2>&1; then
     plasma-apply-colorscheme SealArctic >/dev/null 2>&1 || true
+fi
+if command -v plasma-apply-icon-theme >/dev/null 2>&1; then
+    plasma-apply-icon-theme Papirus-Dark >/dev/null 2>&1 || true
 fi
 
 # 2. Wait briefly for plasmashell D-Bus service on first login, then evaluate layout script
