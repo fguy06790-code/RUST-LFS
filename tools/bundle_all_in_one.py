@@ -569,6 +569,7 @@ RUN_ME="./jhalfs run"
 BRANCH=y
 COMMIT="${_lfs_tag}"
 LFS_MULTILIB_NO=y
+MULTILIB="default"
 ARCH="x86_64"
 BUILD_CHROOT=y
 METHOD="chroot"
@@ -655,7 +656,10 @@ EOF
 
     log "Stage 02: Generating jhalfs LFS (${_lfs_tag}, ${LFS_INIT}, -j${JOBS}) Makefile as user '${_jhalfs_user}'..."
     _jh_rc=0
-    su - "${_jhalfs_user}" -c "cd '${LFS_WORK}/jhalfs' && printf 'yes\n' | ./jhalfs run" || _jh_rc=$?
+    if [ ! -f "${LFS}/jhalfs/Makefile" ]; then
+        rm -rf "${LFS}/jhalfs" "${LFS}/blfs_root"
+        su - "${_jhalfs_user}" -c "cd '${LFS_WORK}/jhalfs' && printf 'yes\n' | ./jhalfs run" || _jh_rc=$?
+    fi
     if [ "${_jh_rc}" -eq 0 ]; then
         log "Stage 02: Compiling base LFS Chapters 5-8 via jhalfs (this takes ~1-1.5h on i7-12700K)..."
         su - "${_jhalfs_user}" -c "make -C '${LFS}/jhalfs'" || _jh_rc=$?
