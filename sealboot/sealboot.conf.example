@@ -1,0 +1,17 @@
+# SealBoot UEFI configuration — place at \EFI\SealBoot\sealboot.conf on your EFI System Partition
+timeout=5
+
+[entry]
+title=Seal Linux 0.1.0 (KDE Plasma Lite)
+path=\vmlinuz
+options=root=LABEL=SEALROOT initrd=\initrd.img rw quiet
+
+[entry]
+title=Seal Linux 0.1.0 (Recovery Console)
+path=\vmlinuz
+options=root=LABEL=SEALROOT initrd=\initrd.img rw
+
+[entry]
+title=Windows Boot Manager
+path=\EFI\Microsoft\Boot\bootmgfw.efi
+options=

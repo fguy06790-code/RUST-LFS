@@ -1,0 +1,15 @@
+[package]
+name = "sealflash"
+version = "0.1.0"
+edition = "2021"
+description = "sealflash — Cross-platform (Linux + Windows) Rust bootable USB flasher with SHA-256 verification"
+license = "MIT"
+
+[[bin]]
+name = "sealflash"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 2
+lto = false
+strip = false

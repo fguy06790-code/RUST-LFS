@@ -158,6 +158,11 @@ install -vdm755 \
 
 install -vm755 "${ROOT_DIR}/seal/target/release/seal" "${CHROOT_DIR}/usr/bin/seal"
 install -vm755 "${ROOT_DIR}/sealinstall/target/release/sealinstall" "${CHROOT_DIR}/usr/bin/sealinstall"
+[ -x "${ROOT_DIR}/sealflash/target/release/sealflash" ] && \
+    install -vm755 "${ROOT_DIR}/sealflash/target/release/sealflash" "${CHROOT_DIR}/usr/bin/sealflash"
+[ -f "${ROOT_DIR}/sealboot/target/x86_64-unknown-uefi/release/sealboot.efi" ] && \
+    install -vm644 "${ROOT_DIR}/sealboot/target/x86_64-unknown-uefi/release/sealboot.efi" \
+        "${CHROOT_DIR}/usr/share/seal/sealboot.efi"
 install -vm755 "${ROOT_DIR}/peloader/target/release/peloader" "${CHROOT_DIR}/usr/bin/peloader"
 install -vm644 "${ROOT_DIR}/lfs-pkg/peloader-binfmt.conf" "${CHROOT_DIR}/usr/lib/binfmt.d/peloader.conf"
 cp -a "${ROOT_DIR}/seal/recipes/." "${CHROOT_DIR}/usr/share/seal/recipes/"

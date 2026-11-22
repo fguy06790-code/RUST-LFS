@@ -1,0 +1,16 @@
+name=sealboot
+version=0.1.0
+release=1
+arch=x86_64
+description="Custom #![no_std] Rust x86-64 UEFI bootloader (BOOTX64.EFI) for Seal Linux"
+depends=""
+
+build() {
+    SRC_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}/sealboot"
+    (cd "${SRC_ROOT}" && cargo build --release --target x86_64-unknown-uefi --offline --target-dir "${BUILDDIR}/target")
+    install -vdm755 "${DESTDIR}${PREFIX}/share/seal"
+    install -vm644 "${BUILDDIR}/target/x86_64-unknown-uefi/release/sealboot.efi" \
+        "${DESTDIR}${PREFIX}/share/seal/sealboot.efi"
+    install -vm644 "${SRC_ROOT}/sealboot.conf.example" \
+        "${DESTDIR}${PREFIX}/share/seal/sealboot.conf.example"
+}

@@ -205,8 +205,14 @@ impl InstallConfig {
         if !matches!(self.init_system.as_str(), "systemd" | "sysv") {
             return Err(format!("invalid init_system '{}'", self.init_system));
         }
-        if !matches!(self.bootloader.as_str(), "grub-efi" | "systemd-boot") {
-            return Err(format!("invalid bootloader '{}'", self.bootloader));
+        if !matches!(
+            self.bootloader.as_str(),
+            "grub-efi" | "sealboot" | "systemd-boot"
+        ) {
+            return Err(format!(
+                "invalid bootloader '{}' (expected sealboot, grub-efi, or systemd-boot)",
+                self.bootloader
+            ));
         }
         if !matches!(self.swap_mode.as_str(), "zram" | "swapfile" | "none") {
             return Err(format!("invalid swap_mode '{}'", self.swap_mode));

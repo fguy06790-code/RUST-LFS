@@ -1,0 +1,15 @@
+[package]
+name = "sealboot"
+version = "0.1.0"
+edition = "2021"
+description = "sealboot — Custom #![no_std] Rust x86-64 UEFI bootloader for Seal Linux (Linux EFI Stub + Windows chainloading + GOP logo)"
+license = "MIT"
+
+[[bin]]
+name = "sealboot"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"

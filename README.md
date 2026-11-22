@@ -28,7 +28,13 @@ An LFS/BLFS custom Linux stack featuring the **`seal`** Rust package manager, an
 6. **`sealinstall` (`sealinstall-0.1.0`)** *(Archinstall-style guided installer & config manager)*
    - Zero-dependency Rust TUI installer ([sealinstall/](sealinstall/)) with interactive menus for target disk/loopback `.img`, filesystem (`ext4`/`btrfs`/`xfs`), hostname, timezone/locale, user+sudo, lightweight desktop profiles (`plasma-lite` / `minimal-console` / `plasma-full`), Rust/PE32+ toggles, bootloader (`grub-efi`/`systemd-boot`), `zram` swap, and `--config` save/load + `--silent` / `--dry-run`.
 
-7. **Lightweight Bootable Seal Linux Live ISO (`live-iso/build-seal-iso.sh` & GitHub Actions)**
+7. **`sealflash` (`sealflash-0.1.0`)** *(Cross-platform Rust bootable USB creator — Linux & Windows `sealflash.exe`)*
+   - Zero-dependency ISO/IMG USB flasher ([sealflash/](sealflash/)) with removable-USB safety lock, 4 MiB chunked writing + live MB/s progress bar, and SHA-256 readback verification (`sealflash`, `sealflash list`, `sealflash write`, `sealflash verify`). Prebuilt `sealflash.exe` for Windows is uploaded automatically by GitHub Actions CI!
+
+8. **`sealboot` (`sealboot-0.1.0`)** *(Custom `#![no_std]` Rust x86-64 UEFI Bootloader — `BOOTX64.EFI`)*
+   - Zero-dependency UEFI 2.10 bootloader ([sealboot/](sealboot/)) targeting `x86_64-unknown-uefi` with a GOP graphical Seal Linux hexagonal crest, interactive menu + countdown timer, `\EFI\SealBoot\sealboot.conf` parser, native Linux EFI Stub kernel booting (`LoadImage` + UTF-16 `load_options`), and automatic Windows Boot Manager chainloading! Prebuilt `sealboot.efi` is uploaded automatically by GitHub Actions CI!
+
+9. **Lightweight Bootable Seal Linux Live ISO (`live-iso/build-seal-iso.sh` & GitHub Actions)**
    - Builds a lean hybrid BIOS+UEFI Live ISO (`plasma-lite` with `--no-install-recommends` and zstd squashfs, or `minimal-console` ~350 MB) preloaded with `seal`, `sealinstall`, `peloader`, `peloader-gui`, and Seal Linux branding. Trigger directly from the GitHub **Actions -> Build Lightweight Seal Linux Live ISO -> Run workflow** button!
 
 8. **Single All-in-One Script — `build-lfs-plasma-all-in-one.sh`**

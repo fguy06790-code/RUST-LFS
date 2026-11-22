@@ -320,11 +320,13 @@ fn edit_stack(cfg: &mut InstallConfig) {
 
 fn edit_boot_init(cfg: &mut InstallConfig) {
     println!("\nBootloader:");
-    println!("  1) grub-efi     (UEFI GRUB, auto-adds Windows Boot Manager if present)");
-    println!("  2) systemd-boot (minimal UEFI boot manager)");
-    match prompt("Select [1-2]: ").as_str() {
-        "1" => cfg.bootloader = "grub-efi".to_string(),
-        "2" => cfg.bootloader = "systemd-boot".to_string(),
+    println!("  1) sealboot     (Custom Rust UEFI bootloader with Seal logo + Windows chainload)");
+    println!("  2) grub-efi     (UEFI GRUB, auto-adds Windows Boot Manager if present)");
+    println!("  3) systemd-boot (minimal UEFI boot manager)");
+    match prompt("Select [1-3]: ").as_str() {
+        "1" => cfg.bootloader = "sealboot".to_string(),
+        "2" => cfg.bootloader = "grub-efi".to_string(),
+        "3" => cfg.bootloader = "systemd-boot".to_string(),
         _ => {}
     }
     println!("Init system:");

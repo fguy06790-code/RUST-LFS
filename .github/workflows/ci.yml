@@ -18,8 +18,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libx11-dev xz-utils
 
-      - name: Install stable Rust toolchain
+      - name: Install stable Rust toolchain (with x86_64-unknown-uefi target for sealboot)
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-uefi
 
       - name: Build and unit-test seal package manager
         run: |
@@ -64,6 +66,41 @@ jobs:
           ! echo "$OUT" | grep -q "mkfs.vfat"
           rm -rf "$TMP"
 
+      - name: Build and end-to-end test sealflash (bootable USB creator)
+        run: |
+          (cd sealflash && cargo build --release --offline)
+          TMP="$(mktemp -d)"
+          dd if=/dev/urandom of="$TMP/sample.img" bs=1M count=2 status=none
+          ./sealflash/target/release/sealflash write "$TMP/sample.img" "$TMP/usb-target.img" --allow-non-removable --yes --verify
+          ./sealflash/target/release/sealflash verify "$TMP/sample.img" "$TMP/usb-target.img"
+          rm -rf "$TMP"
+
+      - name: Build and verify sealboot (custom #![no_std] Rust UEFI BOOTX64.EFI)
+        run: |
+          (cd sealboot && cargo build --release --target x86_64-unknown-uefi --offline)
+          python3 -c '
+          import struct
+          raw = open("sealboot/target/x86_64-unknown-uefi/release/sealboot.efi", "rb").read()
+          assert raw[:2] == b"MZ", "not MZ"
+          pe_off = struct.unpack_from("<I", raw, 0x3C)[0]
+          assert raw[pe_off:pe_off+4] == b"PE\x00\x00", "not PE"
+          machine = struct.unpack_from("<H", raw, pe_off + 4)[0]
+          opt_magic = struct.unpack_from("<H", raw, pe_off + 24)[0]
+          subsys = struct.unpack_from("<H", raw, pe_off + 24 + 68)[0]
+          assert machine == 0x8664, f"bad machine {hex(machine)}"
+          assert opt_magic == 0x020B, f"bad PE32+ magic {hex(opt_magic)}"
+          assert subsys == 10, f"expected UEFI EFI_APPLICATION (10), got {subsys}"
+          print(f"VERIFIED sealboot.efi: {len(raw)} bytes, AMD64 PE32+, Subsystem=EFI_APPLICATION(10)")
+          '
+
+      - name: Upload sealboot UEFI binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sealboot-uefi-x86_64
+          path: |
+            sealboot/target/x86_64-unknown-uefi/release/sealboot.efi
+            sealboot/sealboot.conf.example
+
       - name: Build peloader and peloader-gui (offline)
         run: |
           (cd peloader && cargo build --release --offline)
@@ -94,3 +131,25 @@ jobs:
         with:
           name: lfs-release-tarballs
           path: dist/*.tar.xz
+
+  build-windows-sealflash:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build sealflash.exe for Windows
+        run: |
+          cd sealflash
+          cargo build --release --offline
+          .\target\release\sealflash.exe --version
+          .\target\release\sealflash.exe --help
+
+      - name: Upload sealflash.exe (Windows bootable USB flasher)
+        uses: actions/upload-artifact@v4
+        with:
+          name: sealflash-windows-x86_64
+          path: sealflash/target/release/sealflash.exe

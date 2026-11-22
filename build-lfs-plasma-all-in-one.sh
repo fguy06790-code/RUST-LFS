@@ -930,7 +930,7 @@ stage_image() {
 extract_embedded_sources() {
     _ees_dst="$1"
     if [ "${DRY_RUN}" = "1" ]; then
-        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 49 "${_ees_dst}"
+        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 63 "${_ees_dst}"
         return 0
     fi
     mkdir -p "${_ees_dst}"
@@ -2720,6 +2720,47 @@ build() {
     install -vm755 "${BIN}" "${DESTDIR}${PREFIX}/bin/sealinstall"
 }
 __LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/seal/recipes/sealflash"
+    cat > "${_ees_dst}/seal/recipes/sealflash/Sealfile" << '__LFS_AIO_EOF__'
+name=sealflash
+version=0.1.0
+release=1
+arch=x86_64
+description="Cross-platform Rust bootable USB flasher with SHA-256 verification"
+depends=""
+
+build() {
+    SRC_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}/sealflash"
+    if command -v cargo >/dev/null 2>&1; then
+        (cd "${SRC_ROOT}" && cargo build --release --offline --target-dir "${BUILDDIR}/target")
+        BIN="${BUILDDIR}/target/release/sealflash"
+    else
+        rustc --edition 2021 -O "${SRC_ROOT}/src/main.rs" -o "${BUILDDIR}/sealflash"
+        BIN="${BUILDDIR}/sealflash"
+    fi
+    install -vdm755 "${DESTDIR}${PREFIX}/bin"
+    install -vm755 "${BIN}" "${DESTDIR}${PREFIX}/bin/sealflash"
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/seal/recipes/sealboot"
+    cat > "${_ees_dst}/seal/recipes/sealboot/Sealfile" << '__LFS_AIO_EOF__'
+name=sealboot
+version=0.1.0
+release=1
+arch=x86_64
+description="Custom #![no_std] Rust x86-64 UEFI bootloader (BOOTX64.EFI) for Seal Linux"
+depends=""
+
+build() {
+    SRC_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}/sealboot"
+    (cd "${SRC_ROOT}" && cargo build --release --target x86_64-unknown-uefi --offline --target-dir "${BUILDDIR}/target")
+    install -vdm755 "${DESTDIR}${PREFIX}/share/seal"
+    install -vm644 "${BUILDDIR}/target/x86_64-unknown-uefi/release/sealboot.efi" \
+        "${DESTDIR}${PREFIX}/share/seal/sealboot.efi"
+    install -vm644 "${SRC_ROOT}/sealboot.conf.example" \
+        "${DESTDIR}${PREFIX}/share/seal/sealboot.conf.example"
+}
+__LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/sealinstall"
     cat > "${_ees_dst}/sealinstall/Cargo.toml" << '__LFS_AIO_EOF__'
 [package]
@@ -3062,8 +3103,14 @@ impl InstallConfig {
         if !matches!(self.init_system.as_str(), "systemd" | "sysv") {
             return Err(format!("invalid init_system '{}'", self.init_system));
         }
-        if !matches!(self.bootloader.as_str(), "grub-efi" | "systemd-boot") {
-            return Err(format!("invalid bootloader '{}'", self.bootloader));
+        if !matches!(
+            self.bootloader.as_str(),
+            "grub-efi" | "sealboot" | "systemd-boot"
+        ) {
+            return Err(format!(
+                "invalid bootloader '{}' (expected sealboot, grub-efi, or systemd-boot)",
+                self.bootloader
+            ));
         }
         if !matches!(self.swap_mode.as_str(), "zram" | "swapfile" | "none") {
             return Err(format!("invalid swap_mode '{}'", self.swap_mode));
@@ -3405,11 +3452,13 @@ fn edit_stack(cfg: &mut InstallConfig) {
 
 fn edit_boot_init(cfg: &mut InstallConfig) {
     println!("\nBootloader:");
-    println!("  1) grub-efi     (UEFI GRUB, auto-adds Windows Boot Manager if present)");
-    println!("  2) systemd-boot (minimal UEFI boot manager)");
-    match prompt("Select [1-2]: ").as_str() {
-        "1" => cfg.bootloader = "grub-efi".to_string(),
-        "2" => cfg.bootloader = "systemd-boot".to_string(),
+    println!("  1) sealboot     (Custom Rust UEFI bootloader with Seal logo + Windows chainload)");
+    println!("  2) grub-efi     (UEFI GRUB, auto-adds Windows Boot Manager if present)");
+    println!("  3) systemd-boot (minimal UEFI boot manager)");
+    match prompt("Select [1-3]: ").as_str() {
+        "1" => cfg.bootloader = "sealboot".to_string(),
+        "2" => cfg.bootloader = "grub-efi".to_string(),
+        "3" => cfg.bootloader = "systemd-boot".to_string(),
         _ => {}
     }
     println!("Init system:");
@@ -3979,7 +4028,58 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
         .join("boot/efi/EFI/Microsoft/Boot/bootmgfw.efi")
         .is_file();
 
-    if cfg.bootloader == "systemd-boot" {
+    if cfg.bootloader == "sealboot" {
+        let efi_sb_dir = mount_root.join("boot/efi/EFI/SealBoot");
+        let efi_boot_dir = mount_root.join("boot/efi/EFI/BOOT");
+        let _ = fs::create_dir_all(&efi_sb_dir);
+        let _ = fs::create_dir_all(&efi_boot_dir);
+
+        // Copy kernel & initrd onto the EFI System Partition so sealboot EFI Stub can load them directly
+        let src_vmlinuz = mount_root.join(vmlinuz_rel.trim_start_matches('/'));
+        if src_vmlinuz.is_file() {
+            let _ = fs::copy(&src_vmlinuz, mount_root.join("boot/efi/vmlinuz"));
+        }
+        let mut initrd_opt = String::new();
+        if let Some(ref initrd) = initrd_rel {
+            let src_initrd = mount_root.join(initrd.trim_start_matches('/'));
+            if src_initrd.is_file() {
+                let _ = fs::copy(&src_initrd, mount_root.join("boot/efi/initrd.img"));
+                initrd_opt = " initrd=\\initrd.img".to_string();
+            }
+        }
+
+        // Install sealboot.efi binary from /usr/share/seal/sealboot.efi
+        let sb_src = mount_root.join("usr/share/seal/sealboot.efi");
+        if sb_src.is_file() {
+            let _ = fs::copy(&sb_src, efi_sb_dir.join("sealbootx64.efi"));
+            if cfg.target_mode != "partition" {
+                let _ = fs::copy(&sb_src, efi_boot_dir.join("BOOTX64.EFI"));
+            }
+        } else {
+            println!("warning: /usr/share/seal/sealboot.efi not found in rootfs; copy sealboot.efi to /boot/efi/EFI/SealBoot/sealbootx64.efi");
+        }
+
+        let mut sb_conf = format!(
+            "# SealBoot UEFI configuration (generated by sealinstall)\n\
+             timeout=5\n\n\
+             [entry]\n\
+             title=Seal Linux 0.1.0 ({})\n\
+             path=\\vmlinuz\n\
+             options=root=UUID={}{} rw quiet\n\n\
+             [entry]\n\
+             title=Seal Linux 0.1.0 (Recovery Console)\n\
+             path=\\vmlinuz\n\
+             options=root=UUID={}{} rw\n",
+            cfg.profile, root_uuid, initrd_opt, root_uuid, initrd_opt
+        );
+        if has_windows_efi {
+            sb_conf.push_str(
+                "\n[entry]\ntitle=Windows Boot Manager\npath=\\EFI\\Microsoft\\Boot\\bootmgfw.efi\noptions=\n",
+            );
+        }
+        fs::write(efi_sb_dir.join("sealboot.conf"), sb_conf)
+            .map_err(|e| format!("failed writing sealboot.conf: {}", e))?;
+    } else if cfg.bootloader == "systemd-boot" {
         let _ = run_step(
             false,
             "chroot",
@@ -4080,6 +4180,1883 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
     );
     Ok(())
 }
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/sealflash"
+    cat > "${_ees_dst}/sealflash/Cargo.toml" << '__LFS_AIO_EOF__'
+[package]
+name = "sealflash"
+version = "0.1.0"
+edition = "2021"
+description = "sealflash — Cross-platform (Linux + Windows) Rust bootable USB flasher with SHA-256 verification"
+license = "MIT"
+
+[[bin]]
+name = "sealflash"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 2
+lto = false
+strip = false
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/sealflash/src"
+    cat > "${_ees_dst}/sealflash/src/main.rs" << '__LFS_AIO_EOF__'
+//! `sealflash` — Cross-platform Rust bootable USB creator for Seal Linux ISOs & raw images.
+
+mod devices;
+mod flash;
+mod sha256;
+
+use std::env;
+use std::io::{self, Write};
+use std::path::Path;
+use std::process;
+
+const VERSION: &str = "0.1.0";
+
+fn print_usage() {
+    println!("sealflash {} — Bootable USB creator for Seal Linux (Linux & Windows)", VERSION);
+    println!();
+    println!("USAGE:");
+    println!("    sealflash                                            (Interactive USB flash wizard)");
+    println!("    sealflash list                                       (List removable USB drives)");
+    println!("    sealflash write <image.iso|.img> <device> [OPTIONS]  (Flash image to USB)");
+    println!("    sealflash verify <image.iso|.img> <device>           (Verify USB SHA-256)");
+    println!();
+    println!("OPTIONS:");
+    println!("    --no-verify             Skip SHA-256 readback verification after flashing");
+    println!("    --allow-non-removable   Allow writing to a file or non-USB device");
+    println!("    --yes                   Skip interactive YES confirmation prompt");
+    println!("    --dry-run               Print steps without touching target device");
+    println!("    -V, --version           Show version");
+    println!("    -h, --help              Show help");
+}
+
+fn prompt(msg: &str) -> String {
+    print!("{}", msg);
+    let _ = io::stdout().flush();
+    let mut s = String::new();
+    let _ = io::stdin().read_line(&mut s);
+    s.trim().to_string()
+}
+
+fn cmd_list() {
+    let devs = devices::list_usb_devices();
+    if devs.is_empty() {
+        println!("No removable USB drives detected.");
+        println!("(Plug in a USB drive, or pass a path explicitly with `sealflash write`.)");
+        return;
+    }
+    println!("Detected removable USB drives:");
+    for (i, d) in devs.iter().enumerate() {
+        println!("  {}) {:<20} {:>10}  {}", i + 1, d.path, d.size_human(), d.model);
+    }
+}
+
+fn run_interactive() -> Result<(), String> {
+    println!("==============================================================");
+    println!("  SEALFLASH {} — Seal Linux Bootable USB Creator", VERSION);
+    println!("==============================================================");
+
+    let img_path = prompt("Path to .iso or .img file: ");
+    if img_path.is_empty() {
+        return Err("no image path provided".into());
+    }
+
+    let devs = devices::list_usb_devices();
+    let target = if devs.is_empty() {
+        println!("No removable USB drives auto-detected.");
+        prompt("Target USB device path (e.g. /dev/sdb or \\\\.\\PhysicalDrive1): ")
+    } else {
+        println!("\nRemovable USB drives:");
+        for (i, d) in devs.iter().enumerate() {
+            println!("  {}) {:<20} {:>10}  {}", i + 1, d.path, d.size_human(), d.model);
+        }
+        let sel = prompt("Select drive number (or enter path): ");
+        if let Ok(idx) = sel.parse::<usize>() {
+            if idx >= 1 && idx <= devs.len() {
+                devs[idx - 1].path.clone()
+            } else {
+                sel
+            }
+        } else {
+            sel
+        }
+    };
+
+    if target.is_empty() {
+        return Err("no target USB device selected".into());
+    }
+
+    println!("\nWARNING: ALL DATA ON '{}' WILL BE PERMANENTLY ERASED!", target);
+    if prompt("Type YES to flash: ") != "YES" {
+        println!("Cancelled.");
+        return Ok(());
+    }
+
+    flash::write_image(Path::new(&img_path), &target, true, false, false)
+}
+
+fn cmd_write(args: &[String]) -> Result<(), String> {
+    if args.len() < 2 {
+        return Err("usage: sealflash write <image.iso|.img> <device> [options]".into());
+    }
+    let img_path = Path::new(&args[0]);
+    let dev_path = &args[1];
+    let mut verify = true;
+    let mut allow_non_removable = false;
+    let mut yes = false;
+    let mut dry_run = false;
+
+    for flag in &args[2..] {
+        match flag.as_str() {
+            "--verify" => verify = true,
+            "--no-verify" => verify = false,
+            "--allow-non-removable" => allow_non_removable = true,
+            "--yes" | "-y" => yes = true,
+            "--dry-run" => dry_run = true,
+            other => return Err(format!("unknown option '{}'", other)),
+        }
+    }
+
+    if !yes && !dry_run {
+        println!("WARNING: ALL DATA ON '{}' WILL BE ERASED!", dev_path);
+        if prompt("Type YES to proceed: ") != "YES" {
+            println!("Cancelled.");
+            return Ok(());
+        }
+    }
+
+    flash::write_image(img_path, dev_path, verify, allow_non_removable, dry_run)
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    if args.len() == 1 {
+        if let Err(e) = run_interactive() {
+            eprintln!("sealflash: {}", e);
+            process::exit(1);
+        }
+        return;
+    }
+
+    let res = match args[1].as_str() {
+        "-h" | "--help" | "help" => {
+            print_usage();
+            Ok(())
+        }
+        "-V" | "--version" | "version" => {
+            println!("sealflash {}", VERSION);
+            Ok(())
+        }
+        "list" | "ls" => {
+            cmd_list();
+            Ok(())
+        }
+        "write" | "flash" => cmd_write(&args[2..]),
+        "verify" => {
+            if args.len() != 4 {
+                Err("usage: sealflash verify <image.iso|.img> <device>".into())
+            } else {
+                flash::verify_image(Path::new(&args[2]), &args[3])
+            }
+        }
+        other => Err(format!("unknown command '{}' (try 'sealflash --help')", other)),
+    };
+
+    if let Err(e) = res {
+        eprintln!("sealflash: {}", e);
+        process::exit(1);
+    }
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/sealflash/src"
+    cat > "${_ees_dst}/sealflash/src/devices.rs" << '__LFS_AIO_EOF__'
+//! Removable USB drive discovery and pre-flash unmounting (Linux + Windows).
+
+#[derive(Debug, Clone)]
+pub struct UsbDevice {
+    pub path: String,
+    pub size_bytes: u64,
+    pub model: String,
+    #[allow(dead_code)]
+    pub removable: bool,
+}
+
+impl UsbDevice {
+    pub fn size_human(&self) -> String {
+        let gb = self.size_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+        if gb >= 1.0 {
+            format!("{:.1} GiB", gb)
+        } else {
+            format!("{:.1} MiB", self.size_bytes as f64 / (1024.0 * 1024.0))
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn list_usb_devices() -> Vec<UsbDevice> {
+    use std::fs;
+    let mut out = Vec::new();
+    let entries = match fs::read_dir("/sys/block") {
+        Ok(rd) => rd,
+        Err(_) => return out,
+    };
+
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("loop")
+            || name.starts_with("ram")
+            || name.starts_with("dm-")
+            || name.starts_with("sr")
+        {
+            continue;
+        }
+        let sys = entry.path();
+        let rem = fs::read_to_string(sys.join("removable"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if rem != "1" {
+            continue;
+        }
+        let sectors: u64 = fs::read_to_string(sys.join("size"))
+            .unwrap_or_default()
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        if sectors == 0 {
+            continue;
+        }
+        let vendor = fs::read_to_string(sys.join("device/vendor"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let model = fs::read_to_string(sys.join("device/model"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let label = format!("{} {}", vendor, model).trim().to_string();
+
+        out.push(UsbDevice {
+            path: format!("/dev/{}", name),
+            size_bytes: sectors * 512,
+            model: if label.is_empty() {
+                "USB Drive".to_string()
+            } else {
+                label
+            },
+            removable: true,
+        });
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+#[cfg(target_os = "windows")]
+pub fn list_usb_devices() -> Vec<UsbDevice> {
+    use std::process::Command;
+    let ps = "Get-Disk | Where-Object { $_.BusType -eq 'USB' } | ForEach-Object { \"$($_.Number)|$($_.Size)|$($_.FriendlyName)\" }";
+    let mut out = Vec::new();
+    let res = Command::new("powershell")
+        .args(["-NoProfile", "-Command", ps])
+        .output();
+    if let Ok(o) = res {
+        if o.status.success() {
+            for line in String::from_utf8_lossy(&o.stdout).lines() {
+                let parts: Vec<&str> = line.trim().splitn(3, '|').collect();
+                if parts.len() == 3 {
+                    let num = parts[0].trim();
+                    let size: u64 = parts[1].trim().parse().unwrap_or(0);
+                    let model = parts[2].trim().to_string();
+                    out.push(UsbDevice {
+                        path: format!(r"\\.\PhysicalDrive{}", num),
+                        size_bytes: size,
+                        model,
+                        removable: true,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub fn list_usb_devices() -> Vec<UsbDevice> {
+    Vec::new()
+}
+
+#[cfg(target_os = "linux")]
+pub fn is_device_removable(dev_path: &str) -> bool {
+    let base = dev_path.trim_start_matches("/dev/");
+    let sys_rem = format!("/sys/block/{}/removable", base);
+    std::fs::read_to_string(sys_rem)
+        .map(|s| s.trim() == "1")
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+pub fn is_device_removable(dev_path: &str) -> bool {
+    let list = list_usb_devices();
+    list.iter()
+        .any(|d| d.path.eq_ignore_ascii_case(dev_path))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub fn is_device_removable(_dev_path: &str) -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+pub fn prepare_device_for_write(dev_path: &str) -> Result<(), String> {
+    use std::fs;
+    use std::process::Command;
+
+    if let Ok(mounts) = fs::read_to_string("/proc/mounts") {
+        for line in mounts.lines() {
+            let mut cols = line.split_whitespace();
+            let src = match cols.next() {
+                Some(s) => s,
+                None => continue,
+            };
+            let mnt = match cols.next() {
+                Some(m) => m,
+                None => continue,
+            };
+            if src == dev_path || src.starts_with(dev_path) {
+                println!("  Unmounting {} ({})...", src, mnt);
+                let _ = Command::new("umount").arg(mnt).status();
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub fn prepare_device_for_write(dev_path: &str) -> Result<(), String> {
+    use std::process::Command;
+
+    if let Some(num_str) = dev_path
+        .to_ascii_lowercase()
+        .strip_prefix(r"\\.\physicaldrive")
+    {
+        if let Ok(num) = num_str.parse::<u32>() {
+            let ps = format!(
+                "Clear-Disk -Number {} -RemoveData -RemoveOEM -Confirm:$false -ErrorAction SilentlyContinue",
+                num
+            );
+            let _ = Command::new("powershell")
+                .args(["-NoProfile", "-Command", &ps])
+                .status();
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub fn prepare_device_for_write(_dev_path: &str) -> Result<(), String> {
+    Ok(())
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/sealflash/src"
+    cat > "${_ees_dst}/sealflash/src/flash.rs" << '__LFS_AIO_EOF__'
+//! Raw ISO/IMG block writer with live MB/s progress bar and SHA-256 readback verification.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::Path;
+use std::time::Instant;
+
+use crate::devices;
+use crate::sha256::{self, Sha256};
+
+const CHUNK_SIZE: usize = 4 * 1024 * 1024; // 4 MiB aligned writes
+
+fn print_progress(done: u64, total: u64, start: Instant) {
+    let pct = if total > 0 {
+        (done as f64 * 100.0) / (total as f64)
+    } else {
+        100.0
+    };
+    let secs = start.elapsed().as_secs_f64().max(0.001);
+    let mb_s = (done as f64 / (1024.0 * 1024.0)) / secs;
+    let filled = ((pct / 100.0) * 28.0).round() as usize;
+    let bar: String = (0..28)
+        .map(|i| if i < filled { '#' } else { '-' })
+        .collect();
+    print!(
+        "\r  [{}] {:5.1}%  {:.1} / {:.1} MiB  ({:.1} MiB/s)   ",
+        bar,
+        pct,
+        done as f64 / (1024.0 * 1024.0),
+        total as f64 / (1024.0 * 1024.0),
+        mb_s
+    );
+    let _ = io::stdout().flush();
+}
+
+pub fn write_image(
+    image_path: &Path,
+    device_path: &str,
+    verify: bool,
+    allow_non_removable: bool,
+    dry_run: bool,
+) -> Result<(), String> {
+    let meta = std::fs::metadata(image_path)
+        .map_err(|e| format!("cannot read image '{}': {}", image_path.display(), e))?;
+    if !meta.is_file() {
+        return Err(format!("'{}' is not a regular file", image_path.display()));
+    }
+    let total_bytes = meta.len();
+    if total_bytes == 0 {
+        return Err("image file is empty (0 bytes)".into());
+    }
+
+    if !allow_non_removable && !dry_run && !devices::is_device_removable(device_path) {
+        return Err(format!(
+            "REFUSED: '{}' is NOT detected as a removable USB drive! \
+             (Pass --allow-non-removable only if writing to a test file or explicit disk.)",
+            device_path
+        ));
+    }
+
+    println!("==> [sealflash] Image:  {} ({:.1} MiB)", image_path.display(), total_bytes as f64 / (1024.0 * 1024.0));
+    println!("==> [sealflash] Target: {}", device_path);
+
+    if dry_run {
+        println!("[dry-run] unmount partitions on {}", device_path);
+        println!("[dry-run] stream {} bytes in 4 MiB chunks -> {} + fsync", total_bytes, device_path);
+        if verify {
+            println!("[dry-run] read back {} bytes from {} and verify SHA-256", total_bytes, device_path);
+        }
+        return Ok(());
+    }
+
+    devices::prepare_device_for_write(device_path)?;
+
+    let mut src = File::open(image_path)
+        .map_err(|e| format!("failed opening {}: {}", image_path.display(), e))?;
+
+    let mut dst = OpenOptions::new()
+        .write(true)
+        .create(allow_non_removable)
+        .open(device_path)
+        .map_err(|e| {
+            format!(
+                "failed opening '{}' for raw write (run as root / Administrator): {}",
+                device_path, e
+            )
+        })?;
+
+    let mut buf = vec![0u8; CHUNK_SIZE];
+    let mut written: u64 = 0;
+    let mut hasher = Sha256::new();
+    let start = Instant::now();
+
+    println!("==> [sealflash] Flashing image...");
+    loop {
+        let n = src
+            .read(&mut buf)
+            .map_err(|e| format!("read error: {}", e))?;
+        if n == 0 {
+            break;
+        }
+        // Pad final partial sector to 512 bytes when writing to raw Windows/Linux block devices
+        let write_len = if n % 512 != 0 {
+            let aligned = (n + 511) & !511;
+            for b in &mut buf[n..aligned] {
+                *b = 0;
+            }
+            aligned
+        } else {
+            n
+        };
+
+        dst.write_all(&buf[..write_len])
+            .map_err(|e| format!("write error on {}: {}", device_path, e))?;
+        hasher.update(&buf[..n]);
+        written += n as u64;
+        print_progress(written, total_bytes, start);
+    }
+    println!();
+
+    println!("==> [sealflash] Flushing buffers (sync)...");
+    dst.sync_all()
+        .map_err(|e| format!("sync failed on {}: {}", device_path, e))?;
+    drop(dst);
+
+    let src_hash = hasher.finalize_hex();
+    println!("  Source SHA-256: {}", src_hash);
+
+    if verify {
+        println!("==> [sealflash] Verifying written bytes on {}...", device_path);
+        let mut dev_in = File::open(device_path)
+            .map_err(|e| format!("failed reopening {} for verification: {}", device_path, e))?;
+        let dev_hash = sha256::hash_exact_bytes(&mut dev_in, total_bytes)
+            .map_err(|e| format!("verification read failed: {}", e))?;
+        println!("  USB    SHA-256: {}", dev_hash);
+        if src_hash != dev_hash {
+            return Err("SHA-256 MISMATCH! USB write may be corrupted — re-flash or try another drive.".into());
+        }
+        println!("==> [sealflash] VERIFIED OK! Bootable USB is ready.");
+    } else {
+        println!("==> [sealflash] Flash complete! Safely eject before rebooting.");
+    }
+
+    Ok(())
+}
+
+pub fn verify_image(image_path: &Path, device_path: &str) -> Result<(), String> {
+    let meta = std::fs::metadata(image_path)
+        .map_err(|e| format!("cannot read image '{}': {}", image_path.display(), e))?;
+    let total = meta.len();
+
+    println!("==> [sealflash] Hashing source image {}...", image_path.display());
+    let mut src = File::open(image_path).map_err(|e| format!("open image failed: {}", e))?;
+    let src_hash = sha256::hash_exact_bytes(&mut src, total)
+        .map_err(|e| format!("source hash failed: {}", e))?;
+    println!("  Source SHA-256: {}", src_hash);
+
+    println!("==> [sealflash] Hashing first {} bytes of {}...", total, device_path);
+    let mut dev = File::open(device_path)
+        .map_err(|e| format!("open device '{}' failed (run as root/Admin): {}", device_path, e))?;
+    let dev_hash = sha256::hash_exact_bytes(&mut dev, total)
+        .map_err(|e| format!("device hash failed: {}", e))?;
+    println!("  Target SHA-256: {}", dev_hash);
+
+    if src_hash == dev_hash {
+        println!("==> [sealflash] MATCH — USB matches source image byte-for-byte!");
+        Ok(())
+    } else {
+        Err("SHA-256 MISMATCH between image and target device.".into())
+    }
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/sealflash/src"
+    cat > "${_ees_dst}/sealflash/src/sha256.rs" << '__LFS_AIO_EOF__'
+//! Pure-Rust FIPS 180-4 SHA-256 streaming hasher (zero external crates).
+
+use std::io::{self, Read};
+
+const H0: [u32; 8] = [
+    0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a,
+    0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19,
+];
+
+const K: [u32; 64] = [
+    0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5,
+    0x3956_c25b, 0x59f1_11f1, 0x923f_82a4, 0xab1c_5ed5,
+    0xd807_aa98, 0x1283_5b01, 0x2431_85be, 0x550c_7dc3,
+    0x72be_5d74, 0x80de_b1fe, 0x9bdc_06a7, 0xc19b_f174,
+    0xe49b_69c1, 0xefbe_4786, 0x0fc1_9dc6, 0x240c_a1cc,
+    0x2de9_2c6f, 0x4a74_84aa, 0x5cb0_a9dc, 0x76f9_88da,
+    0x983e_5152, 0xa831_c66d, 0xb003_27c8, 0xbf59_7fc7,
+    0xc6e0_0bf3, 0xd5a7_9147, 0x06ca_6351, 0x1429_2967,
+    0x27b7_0a85, 0x2e1b_2138, 0x4d2c_6dfc, 0x5338_0d13,
+    0x650a_7354, 0x766a_0abb, 0x81c2_c92e, 0x9272_2c85,
+    0xa2bf_e8a1, 0xa81a_664b, 0xc24b_8b70, 0xc76c_51a3,
+    0xd192_e819, 0xd699_0624, 0xf40e_3585, 0x106a_a070,
+    0x19a4_c116, 0x1e37_6c08, 0x2748_774c, 0x34b0_bcb5,
+    0x391c_0cb3, 0x4ed8_aa4a, 0x5b9c_ca4f, 0x682e_6ff3,
+    0x748f_82ee, 0x78a5_636f, 0x84c8_7814, 0x8cc7_0208,
+    0x90be_fffa, 0xa450_6ceb, 0xbef9_a3f7, 0xc671_78f2,
+];
+
+pub struct Sha256 {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+
+impl Sha256 {
+    pub fn new() -> Self {
+        Self {
+            state: H0,
+            buf: [0u8; 64],
+            buf_len: 0,
+            total_len: 0,
+        }
+    }
+
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+
+        if self.buf_len > 0 {
+            let need = 64 - self.buf_len;
+            let take = data.len().min(need);
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let block = self.buf;
+                self.compress(&block);
+                self.buf_len = 0;
+            }
+        }
+
+        while data.len() >= 64 {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(&data[..64]);
+            self.compress(&block);
+            data = &data[64..];
+        }
+
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+
+    fn compress(&mut self, block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[i * 4],
+                block[i * 4 + 1],
+                block[i * 4 + 2],
+                block[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+
+        self.state[0] = self.state[0].wrapping_add(a);
+        self.state[1] = self.state[1].wrapping_add(b);
+        self.state[2] = self.state[2].wrapping_add(c);
+        self.state[3] = self.state[3].wrapping_add(d);
+        self.state[4] = self.state[4].wrapping_add(e);
+        self.state[5] = self.state[5].wrapping_add(f);
+        self.state[6] = self.state[6].wrapping_add(g);
+        self.state[7] = self.state[7].wrapping_add(h);
+    }
+
+    pub fn finalize_hex(mut self) -> String {
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.update(&[0x80]);
+        if self.buf_len > 56 {
+            let pad = [0u8; 64];
+            let rem = 64 - self.buf_len;
+            self.update(&pad[..rem]);
+        }
+        let pad = [0u8; 56];
+        let rem = 56 - self.buf_len;
+        if rem > 0 {
+            self.update(&pad[..rem]);
+        }
+        self.update(&bit_len.to_be_bytes());
+
+        let mut out = String::with_capacity(64);
+        for word in &self.state {
+            out.push_str(&format!("{:08x}", word));
+        }
+        out
+    }
+}
+
+pub fn hash_exact_bytes<R: Read>(reader: &mut R, mut remaining: u64) -> io::Result<String> {
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1024 * 1024];
+    while remaining > 0 {
+        let to_read = (remaining as usize).min(buf.len());
+        let n = reader.read(&mut buf[..to_read])?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "device ended before expected image length",
+            ));
+        }
+        hasher.update(&buf[..n]);
+        remaining -= n as u64;
+    }
+    Ok(hasher.finalize_hex())
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/sealboot"
+    cat > "${_ees_dst}/sealboot/Cargo.toml" << '__LFS_AIO_EOF__'
+[package]
+name = "sealboot"
+version = "0.1.0"
+edition = "2021"
+description = "sealboot — Custom #![no_std] Rust x86-64 UEFI bootloader for Seal Linux (Linux EFI Stub + Windows chainloading + GOP logo)"
+license = "MIT"
+
+[[bin]]
+name = "sealboot"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/sealboot/src"
+    cat > "${_ees_dst}/sealboot/src/main.rs" << '__LFS_AIO_EOF__'
+//! `sealboot` — Custom `#![no_std]` Rust x86-64 UEFI Bootloader (`BOOTX64.EFI`).
+//!
+//! Capabilities:
+//!   - Parses `\EFI\SealBoot\sealboot.conf` from the EFI System Partition (ESP)
+//!   - Auto-detects Linux kernels (`\vmlinuz`), GRUB (`\EFI\SealLinux\grubx64.efi`),
+//!     and Windows Boot Manager (`\EFI\Microsoft\Boot\bootmgfw.efi`)
+//!   - Renders the Seal Linux hexagonal crystal emblem via UEFI GOP + interactive boot menu
+//!   - Boots Linux kernels natively via EFI Stub (`LoadImage` + UTF-16 `load_options` + `StartImage`)
+//!     and chainloads Windows / GRUB seamlessly
+
+#![no_std]
+#![no_main]
+
+mod config;
+mod fs;
+mod gop;
+mod uefi;
+
+use core::ffi::c_void;
+use core::panic::PanicInfo;
+use core::ptr;
+
+use config::{BootConfig, BootEntry, EntryKind, FixedStr};
+use uefi::{
+    ascii_to_utf16, print_ascii, EfiBootServices, EfiFileProtocol, EfiHandle, EfiInputKey,
+    EfiLoadedImageProtocol, EfiSimpleTextInputProtocol, EfiSimpleTextOutputProtocol,
+    EfiStatus, EfiSystemTable, ATTR_BLACK_ON_CYAN, ATTR_CYAN_ON_BLACK, ATTR_GRAY_ON_BLACK,
+    ATTR_WHITE_ON_BLACK, ATTR_YELLOW_ON_BLACK, EFI_LOADED_IMAGE_PROTOCOL_GUID, EFI_RESET_COLD,
+    EFI_RESET_SHUTDOWN, EFI_SUCCESS, SCAN_DOWN, SCAN_UP,
+};
+
+#[panic_handler]
+fn panic(_info: &PanicInfo) -> ! {
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+fn load_config(
+    bs: *mut EfiBootServices,
+    root: *mut EfiFileProtocol,
+) -> BootConfig {
+    let mut cfg = BootConfig::new();
+
+    if let Some((buf, len)) = fs::read_file_pool(bs, root, "\\EFI\\SealBoot\\sealboot.conf") {
+        let slice = unsafe { core::slice::from_raw_parts(buf, len) };
+        if let Ok(text) = core::str::from_utf8(slice) {
+            cfg.parse_into(text);
+        }
+        unsafe { ((*bs).free_pool)(buf) };
+    }
+
+    // Auto-discover entries if sealboot.conf had none
+    if cfg.count == 0 {
+        if fs::file_exists(root, "\\vmlinuz") {
+            cfg.push(BootEntry::image(
+                "Seal Linux 0.1.0 (EFI Stub — KDE Plasma)",
+                "\\vmlinuz",
+                "root=LABEL=SEALROOT initrd=\\initrd.img rw quiet",
+            ));
+            cfg.push(BootEntry::image(
+                "Seal Linux 0.1.0 (Recovery Console)",
+                "\\vmlinuz",
+                "root=LABEL=SEALROOT initrd=\\initrd.img rw",
+            ));
+        }
+        if fs::file_exists(root, "\\EFI\\SealLinux\\grubx64.efi") {
+            cfg.push(BootEntry::image(
+                "Seal Linux (GRUB UEFI)",
+                "\\EFI\\SealLinux\\grubx64.efi",
+                "",
+            ));
+        }
+        if fs::file_exists(root, "\\EFI\\Microsoft\\Boot\\bootmgfw.efi") {
+            cfg.push(BootEntry::image(
+                "Windows Boot Manager",
+                "\\EFI\\Microsoft\\Boot\\bootmgfw.efi",
+                "",
+            ));
+        }
+    }
+
+    // Always append Reboot & Shutdown utility entries
+    cfg.push(BootEntry {
+        title: FixedStr::from_str("Reboot System"),
+        path: FixedStr::empty(),
+        options: FixedStr::empty(),
+        kind: EntryKind::Reboot,
+    });
+    cfg.push(BootEntry {
+        title: FixedStr::from_str("Power Off"),
+        path: FixedStr::empty(),
+        options: FixedStr::empty(),
+        kind: EntryKind::Shutdown,
+    });
+
+    cfg
+}
+
+fn draw_menu(
+    bs: *mut EfiBootServices,
+    con_out: *mut EfiSimpleTextOutputProtocol,
+    cfg: &BootConfig,
+    selected: usize,
+    countdown: Option<u32>,
+) {
+    unsafe {
+        ((*con_out).set_attribute)(con_out, ATTR_WHITE_ON_BLACK);
+        ((*con_out).clear_screen)(con_out);
+        ((*con_out).enable_cursor)(con_out, false);
+        ((*con_out).set_cursor_position)(con_out, 2, 1);
+        ((*con_out).set_attribute)(con_out, ATTR_CYAN_ON_BLACK);
+    }
+
+    print_ascii(con_out, "========================================================\n");
+    print_ascii(con_out, "  SEALBOOT 0.1.0 — Seal Linux UEFI Boot Manager (Rust)\n");
+    print_ascii(con_out, "========================================================\n\n");
+
+    for i in 0..cfg.count {
+        let entry = &cfg.entries[i];
+        unsafe {
+            ((*con_out).set_cursor_position)(con_out, 3, 6 + i * 2);
+            if i == selected {
+                ((*con_out).set_attribute)(con_out, ATTR_BLACK_ON_CYAN);
+            } else {
+                ((*con_out).set_attribute)(con_out, ATTR_WHITE_ON_BLACK);
+            }
+        }
+        if i == selected {
+            print_ascii(con_out, " > ");
+        } else {
+            print_ascii(con_out, "   ");
+        }
+        print_ascii(con_out, entry.title.as_str());
+        print_ascii(con_out, "   ");
+    }
+
+    unsafe {
+        ((*con_out).set_attribute)(con_out, ATTR_GRAY_ON_BLACK);
+        ((*con_out).set_cursor_position)(con_out, 2, 8 + cfg.count * 2);
+    }
+    print_ascii(con_out, "Controls: [Up/Down] Select   [Enter] Boot   [Esc] Cancel timer\n");
+
+    if let Some(secs) = countdown {
+        unsafe {
+            ((*con_out).set_attribute)(con_out, ATTR_YELLOW_ON_BLACK);
+            ((*con_out).set_cursor_position)(con_out, 2, 10 + cfg.count * 2);
+        }
+        print_ascii(con_out, "Auto-booting default entry in ");
+        let digit = [b'0' + (secs.min(9) as u8)];
+        if let Ok(s) = core::str::from_utf8(&digit) {
+            print_ascii(con_out, s);
+        }
+        print_ascii(con_out, "s...  ");
+    }
+
+    // Render Seal Linux hexagonal crystal emblem in top-right UEFI framebuffer
+    gop::draw_seal_crest(bs);
+}
+
+fn poll_key(con_in: *mut EfiSimpleTextInputProtocol) -> Option<EfiInputKey> {
+    let mut key = EfiInputKey::default();
+    let st = unsafe { ((*con_in).read_key_stroke)(con_in, &mut key) };
+    if st == EFI_SUCCESS {
+        Some(key)
+    } else {
+        None
+    }
+}
+
+fn boot_efi_entry(
+    image_handle: EfiHandle,
+    device_handle: EfiHandle,
+    bs: *mut EfiBootServices,
+    root: *mut EfiFileProtocol,
+    con_out: *mut EfiSimpleTextOutputProtocol,
+    entry: &BootEntry,
+) -> EfiStatus {
+    unsafe {
+        ((*con_out).set_attribute)(con_out, ATTR_CYAN_ON_BLACK);
+        ((*con_out).clear_screen)(con_out);
+        ((*con_out).enable_cursor)(con_out, true);
+    }
+    print_ascii(con_out, "sealboot: loading ");
+    print_ascii(con_out, entry.path.as_str());
+    print_ascii(con_out, " ...\n");
+
+    let (img_buf, img_len) = match fs::read_file_pool(bs, root, entry.path.as_str()) {
+        Some(pair) => pair,
+        None => {
+            unsafe { ((*con_out).set_attribute)(con_out, ATTR_YELLOW_ON_BLACK) };
+            print_ascii(con_out, "sealboot: ERROR — file not found on EFI System Partition!\n");
+            print_ascii(con_out, "Press any key to return to menu...\n");
+            return 1;
+        }
+    };
+
+    let mut child_handle: EfiHandle = ptr::null_mut();
+    let load_st = unsafe {
+        ((*bs).load_image)(
+            false,
+            image_handle,
+            ptr::null(),
+            img_buf,
+            img_len,
+            &mut child_handle,
+        )
+    };
+    unsafe { ((*bs).free_pool)(img_buf) };
+
+    if load_st != EFI_SUCCESS || child_handle.is_null() {
+        unsafe { ((*con_out).set_attribute)(con_out, ATTR_YELLOW_ON_BLACK) };
+        print_ascii(con_out, "sealboot: LoadImage failed (is CONFIG_EFI_STUB=y enabled?)\n");
+        return load_st;
+    }
+
+    // Bind device_handle and UTF-16 kernel command line options on child LoadedImageProtocol
+    let mut child_li_ptr: *mut c_void = ptr::null_mut();
+    let mut wopts = [0u16; 256];
+    let li_st = unsafe {
+        ((*bs).handle_protocol)(
+            child_handle,
+            &EFI_LOADED_IMAGE_PROTOCOL_GUID,
+            &mut child_li_ptr,
+        )
+    };
+    if li_st == EFI_SUCCESS && !child_li_ptr.is_null() {
+        let child_li = child_li_ptr as *mut EfiLoadedImageProtocol;
+        unsafe {
+            (*child_li).device_handle = device_handle;
+            if !entry.options.is_empty() {
+                let chars = ascii_to_utf16(entry.options.as_str(), &mut wopts);
+                (*child_li).load_options = wopts.as_mut_ptr() as *mut c_void;
+                (*child_li).load_options_size = ((chars + 1) * 2) as u32;
+            }
+        }
+    }
+
+    print_ascii(con_out, "sealboot: transferring control via StartImage...\n");
+    let start_st = unsafe { ((*bs).start_image)(child_handle, ptr::null_mut(), ptr::null_mut()) };
+    if start_st != EFI_SUCCESS {
+        unsafe { ((*bs).unload_image)(child_handle) };
+    }
+    start_st
+}
+
+#[no_mangle]
+pub extern "efiapi" fn efi_main(
+    image_handle: EfiHandle,
+    system_table: *mut EfiSystemTable,
+) -> EfiStatus {
+    let st = unsafe { &*system_table };
+    let bs = st.boot_services;
+    let rt = st.runtime_services;
+    let con_in = st.con_in;
+    let con_out = st.con_out;
+
+    // Disable UEFI 5-minute watchdog timer so menu doesn't auto-reset
+    unsafe {
+        ((*bs).set_watchdog_timer)(0, 0, 0, ptr::null());
+    }
+
+    // Locate our own LoadedImageProtocol to obtain the EFI System Partition device handle
+    let mut self_li_ptr: *mut c_void = ptr::null_mut();
+    let li_status = unsafe {
+        ((*bs).handle_protocol)(
+            image_handle,
+            &EFI_LOADED_IMAGE_PROTOCOL_GUID,
+            &mut self_li_ptr,
+        )
+    };
+    if li_status != EFI_SUCCESS || self_li_ptr.is_null() {
+        print_ascii(con_out, "sealboot: failed to locate LoadedImageProtocol\n");
+        return li_status;
+    }
+    let device_handle = unsafe { (*(self_li_ptr as *mut EfiLoadedImageProtocol)).device_handle };
+
+    let root = match fs::open_root_volume(bs, device_handle) {
+        Some(r) => r,
+        None => {
+            print_ascii(con_out, "sealboot: failed to open EFI System Partition volume\n");
+            return 1;
+        }
+    };
+
+    let cfg = load_config(bs, root);
+    let mut selected: usize = 0;
+    let mut timer: Option<u32> = if cfg.timeout_secs > 0 {
+        Some(cfg.timeout_secs)
+    } else {
+        None
+    };
+
+    loop {
+        draw_menu(bs, con_out, &cfg, selected, timer);
+
+        // Poll keyboard in 50ms slices so countdown updates smoothly every 1s
+        let mut boot_now = false;
+        let mut ticks = 0u32;
+        loop {
+            if let Some(key) = poll_key(con_in) {
+                timer = None; // Any keypress cancels auto-boot timer
+                if key.scan_code == SCAN_UP {
+                    selected = if selected == 0 {
+                        cfg.count.saturating_sub(1)
+                    } else {
+                        selected - 1
+                    };
+                    break;
+                } else if key.scan_code == SCAN_DOWN {
+                    selected = (selected + 1) % cfg.count.max(1);
+                    break;
+                } else if key.unicode_char == b'\r' as u16 || key.unicode_char == b'\n' as u16 {
+                    boot_now = true;
+                    break;
+                } else {
+                    break;
+                }
+            }
+
+            unsafe {
+                ((*bs).stall)(50_000); // 50ms
+            }
+            ticks += 1;
+            if ticks >= 20 {
+                ticks = 0;
+                if let Some(rem) = timer {
+                    if rem <= 1 {
+                        boot_now = true;
+                        break;
+                    } else {
+                        timer = Some(rem - 1);
+                        break;
+                    }
+                }
+            }
+        }
+
+        if boot_now && selected < cfg.count {
+            let entry = cfg.entries[selected];
+            match entry.kind {
+                EntryKind::Reboot => unsafe {
+                    ((*rt).reset_system)(EFI_RESET_COLD, EFI_SUCCESS, 0, ptr::null());
+                },
+                EntryKind::Shutdown => unsafe {
+                    ((*rt).reset_system)(EFI_RESET_SHUTDOWN, EFI_SUCCESS, 0, ptr::null());
+                },
+                EntryKind::EfiImage => {
+                    let status = boot_efi_entry(
+                        image_handle,
+                        device_handle,
+                        bs,
+                        root,
+                        con_out,
+                        &entry,
+                    );
+                    if status != EFI_SUCCESS {
+                        // Wait for a keypress before returning to menu
+                        while poll_key(con_in).is_none() {
+                            unsafe { ((*bs).stall)(50_000) };
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/sealboot/src"
+    cat > "${_ees_dst}/sealboot/src/uefi.rs" << '__LFS_AIO_EOF__'
+//! Minimal UEFI 2.10 x86-64 protocol & table bindings in pure `#![no_std]` Rust.
+#![allow(dead_code)]
+
+use core::ffi::c_void;
+
+pub type EfiHandle = *mut c_void;
+pub type EfiEvent = *mut c_void;
+pub type EfiStatus = usize;
+
+pub const EFI_SUCCESS: EfiStatus = 0;
+pub const EFI_NOT_READY: EfiStatus = (1usize << 63) | 6;
+
+pub const EFI_FILE_MODE_READ: u64 = 0x0000_0000_0000_0001;
+pub const EFI_LOADER_DATA: u32 = 2;
+
+pub const EFI_RESET_COLD: u32 = 0;
+pub const EFI_RESET_SHUTDOWN: u32 = 2;
+
+// UEFI console color attributes: foreground | (background << 4)
+pub const ATTR_WHITE_ON_BLUE: usize = 0x0F | (0x01 << 4);
+pub const ATTR_CYAN_ON_BLACK: usize = 0x0B;
+pub const ATTR_YELLOW_ON_BLACK: usize = 0x0E;
+pub const ATTR_WHITE_ON_BLACK: usize = 0x0F;
+pub const ATTR_GRAY_ON_BLACK: usize = 0x07;
+pub const ATTR_BLACK_ON_CYAN: usize = 0x00 | (0x03 << 4);
+
+// Key scan codes
+pub const SCAN_UP: u16 = 0x01;
+pub const SCAN_DOWN: u16 = 0x02;
+pub const SCAN_ESC: u16 = 0x17;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct EfiGuid {
+    pub data1: u32,
+    pub data2: u16,
+    pub data3: u16,
+    pub data4: [u8; 8],
+}
+
+pub const EFI_LOADED_IMAGE_PROTOCOL_GUID: EfiGuid = EfiGuid {
+    data1: 0x5B1B_31A1,
+    data2: 0x9562,
+    data3: 0x11d2,
+    data4: [0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B],
+};
+
+pub const EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID: EfiGuid = EfiGuid {
+    data1: 0x964e_5b22,
+    data2: 0x6459,
+    data3: 0x11d2,
+    data4: [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
+};
+
+pub const EFI_FILE_INFO_GUID: EfiGuid = EfiGuid {
+    data1: 0x0957_6e92,
+    data2: 0x6d3f,
+    data3: 0x11d2,
+    data4: [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
+};
+
+pub const EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID: EfiGuid = EfiGuid {
+    data1: 0x9042_a9de,
+    data2: 0x23dc,
+    data3: 0x4a38,
+    data4: [0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a],
+};
+
+#[repr(C)]
+pub struct EfiTableHeader {
+    pub signature: u64,
+    pub revision: u32,
+    pub header_size: u32,
+    pub crc32: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct EfiInputKey {
+    pub scan_code: u16,
+    pub unicode_char: u16,
+}
+
+#[repr(C)]
+pub struct EfiSimpleTextInputProtocol {
+    pub reset: extern "efiapi" fn(*mut Self, bool) -> EfiStatus,
+    pub read_key_stroke: extern "efiapi" fn(*mut Self, *mut EfiInputKey) -> EfiStatus,
+    pub wait_for_key: EfiEvent,
+}
+
+#[repr(C)]
+pub struct EfiSimpleTextOutputProtocol {
+    pub reset: extern "efiapi" fn(*mut Self, bool) -> EfiStatus,
+    pub output_string: extern "efiapi" fn(*mut Self, *const u16) -> EfiStatus,
+    pub test_string: *const c_void,
+    pub query_mode: *const c_void,
+    pub set_mode: *const c_void,
+    pub set_attribute: extern "efiapi" fn(*mut Self, usize) -> EfiStatus,
+    pub clear_screen: extern "efiapi" fn(*mut Self) -> EfiStatus,
+    pub set_cursor_position: extern "efiapi" fn(*mut Self, usize, usize) -> EfiStatus,
+    pub enable_cursor: extern "efiapi" fn(*mut Self, bool) -> EfiStatus,
+}
+
+#[repr(C)]
+pub struct EfiRuntimeServices {
+    pub hdr: EfiTableHeader,
+    pub get_time: *const c_void,
+    pub set_time: *const c_void,
+    pub get_wakeup_time: *const c_void,
+    pub set_wakeup_time: *const c_void,
+    pub set_virtual_address_map: *const c_void,
+    pub convert_pointer: *const c_void,
+    pub get_variable: *const c_void,
+    pub get_next_variable_name: *const c_void,
+    pub set_variable: *const c_void,
+    pub get_next_high_mono_count: *const c_void,
+    pub reset_system: extern "efiapi" fn(u32, EfiStatus, usize, *const c_void) -> !,
+}
+
+#[repr(C)]
+pub struct EfiBootServices {
+    pub hdr: EfiTableHeader,
+    // Task Priority Services
+    pub raise_tpl: *const c_void,
+    pub restore_tpl: *const c_void,
+    // Memory Services
+    pub allocate_pages: *const c_void,
+    pub free_pages: *const c_void,
+    pub get_memory_map: *const c_void,
+    pub allocate_pool: extern "efiapi" fn(u32, usize, *mut *mut u8) -> EfiStatus,
+    pub free_pool: extern "efiapi" fn(*mut u8) -> EfiStatus,
+    // Event & Timer Services
+    pub create_event: *const c_void,
+    pub set_timer: *const c_void,
+    pub wait_for_event: extern "efiapi" fn(usize, *mut EfiEvent, *mut usize) -> EfiStatus,
+    pub signal_event: *const c_void,
+    pub close_event: *const c_void,
+    pub check_event: *const c_void,
+    // Protocol Handler Services
+    pub install_protocol_interface: *const c_void,
+    pub reinstall_protocol_interface: *const c_void,
+    pub uninstall_protocol_interface: *const c_void,
+    pub handle_protocol:
+        extern "efiapi" fn(EfiHandle, *const EfiGuid, *mut *mut c_void) -> EfiStatus,
+    pub reserved: *const c_void,
+    pub register_protocol_notify: *const c_void,
+    pub locate_handle: *const c_void,
+    pub locate_device_path: *const c_void,
+    pub install_configuration_table: *const c_void,
+    // Image Services
+    pub load_image: extern "efiapi" fn(
+        bool,
+        EfiHandle,
+        *const c_void,
+        *const u8,
+        usize,
+        *mut EfiHandle,
+    ) -> EfiStatus,
+    pub start_image:
+        extern "efiapi" fn(EfiHandle, *mut usize, *mut *mut u16) -> EfiStatus,
+    pub exit: *const c_void,
+    pub unload_image: extern "efiapi" fn(EfiHandle) -> EfiStatus,
+    pub exit_boot_services: *const c_void,
+    // Misc Services
+    pub get_next_monotonic_count: *const c_void,
+    pub stall: extern "efiapi" fn(usize) -> EfiStatus,
+    pub set_watchdog_timer:
+        extern "efiapi" fn(usize, u64, usize, *const u16) -> EfiStatus,
+    // DriverSupport Services
+    pub connect_controller: *const c_void,
+    pub disconnect_controller: *const c_void,
+    // Open/Close Protocol Services
+    pub open_protocol: *const c_void,
+    pub close_protocol: *const c_void,
+    pub open_protocol_information: *const c_void,
+    // Library Services
+    pub protocols_per_handle: *const c_void,
+    pub locate_handle_buffer: *const c_void,
+    pub locate_protocol:
+        extern "efiapi" fn(*const EfiGuid, *mut c_void, *mut *mut c_void) -> EfiStatus,
+}
+
+#[repr(C)]
+pub struct EfiSystemTable {
+    pub hdr: EfiTableHeader,
+    pub firmware_vendor: *const u16,
+    pub firmware_revision: u32,
+    pub console_in_handle: EfiHandle,
+    pub con_in: *mut EfiSimpleTextInputProtocol,
+    pub console_out_handle: EfiHandle,
+    pub con_out: *mut EfiSimpleTextOutputProtocol,
+    pub standard_error_handle: EfiHandle,
+    pub std_err: *mut EfiSimpleTextOutputProtocol,
+    pub runtime_services: *mut EfiRuntimeServices,
+    pub boot_services: *mut EfiBootServices,
+}
+
+#[repr(C)]
+pub struct EfiLoadedImageProtocol {
+    pub revision: u32,
+    pub parent_handle: EfiHandle,
+    pub system_table: *mut EfiSystemTable,
+    pub device_handle: EfiHandle,
+    pub file_path: *mut c_void,
+    pub reserved: *mut c_void,
+    pub load_options_size: u32,
+    pub load_options: *mut c_void,
+    pub image_base: *mut c_void,
+    pub image_size: u64,
+}
+
+#[repr(C)]
+pub struct EfiSimpleFileSystemProtocol {
+    pub revision: u64,
+    pub open_volume: extern "efiapi" fn(*mut Self, *mut *mut EfiFileProtocol) -> EfiStatus,
+}
+
+#[repr(C)]
+pub struct EfiFileProtocol {
+    pub revision: u64,
+    pub open: extern "efiapi" fn(
+        *mut Self,
+        *mut *mut EfiFileProtocol,
+        *const u16,
+        u64,
+        u64,
+    ) -> EfiStatus,
+    pub close: extern "efiapi" fn(*mut Self) -> EfiStatus,
+    pub delete: *const c_void,
+    pub read: extern "efiapi" fn(*mut Self, *mut usize, *mut u8) -> EfiStatus,
+    pub write: *const c_void,
+    pub get_position: *const c_void,
+    pub set_position: *const c_void,
+    pub get_info:
+        extern "efiapi" fn(*mut Self, *const EfiGuid, *mut usize, *mut u8) -> EfiStatus,
+}
+
+#[repr(C)]
+pub struct EfiGraphicsOutputModeInformation {
+    pub version: u32,
+    pub horizontal_resolution: u32,
+    pub vertical_resolution: u32,
+    pub pixel_format: u32, // 0 = RGBX8, 1 = BGRX8
+    pub pixel_information: [u32; 4],
+    pub pixels_per_scan_line: u32,
+}
+
+#[repr(C)]
+pub struct EfiGraphicsOutputProtocolMode {
+    pub max_mode: u32,
+    pub mode: u32,
+    pub info: *mut EfiGraphicsOutputModeInformation,
+    pub size_of_info: usize,
+    pub frame_buffer_base: u64,
+    pub frame_buffer_size: usize,
+}
+
+#[repr(C)]
+pub struct EfiGraphicsOutputProtocol {
+    pub query_mode: *const c_void,
+    pub set_mode: *const c_void,
+    pub blt: *const c_void,
+    pub mode: *mut EfiGraphicsOutputProtocolMode,
+}
+
+pub fn print_ascii(con_out: *mut EfiSimpleTextOutputProtocol, s: &str) {
+    let mut buf = [0u16; 128];
+    let mut n = 0usize;
+    for b in s.bytes() {
+        if b == b'\n' {
+            if n + 2 >= buf.len() {
+                buf[n] = 0;
+                unsafe { ((*con_out).output_string)(con_out, buf.as_ptr()) };
+                n = 0;
+            }
+            buf[n] = b'\r' as u16;
+            n += 1;
+            buf[n] = b'\n' as u16;
+            n += 1;
+        } else {
+            if n + 1 >= buf.len() {
+                buf[n] = 0;
+                unsafe { ((*con_out).output_string)(con_out, buf.as_ptr()) };
+                n = 0;
+            }
+            buf[n] = b as u16;
+            n += 1;
+        }
+    }
+    if n > 0 {
+        buf[n] = 0;
+        unsafe { ((*con_out).output_string)(con_out, buf.as_ptr()) };
+    }
+}
+
+pub fn ascii_to_utf16(src: &str, dst: &mut [u16]) -> usize {
+    let mut i = 0;
+    for b in src.bytes() {
+        if i + 1 >= dst.len() {
+            break;
+        }
+        dst[i] = b as u16;
+        i += 1;
+    }
+    dst[i] = 0;
+    i
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/sealboot/src"
+    cat > "${_ees_dst}/sealboot/src/fs.rs" << '__LFS_AIO_EOF__'
+//! UEFI Simple File System helpers for reading config files & boot images from the ESP.
+
+use core::ffi::c_void;
+use core::ptr;
+
+use crate::uefi::{
+    ascii_to_utf16, EfiBootServices, EfiFileProtocol, EfiHandle, EfiSimpleFileSystemProtocol,
+    EFI_FILE_INFO_GUID, EFI_FILE_MODE_READ, EFI_LOADER_DATA, EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
+    EFI_SUCCESS,
+};
+
+pub fn open_root_volume(
+    bs: *mut EfiBootServices,
+    device_handle: EfiHandle,
+) -> Option<*mut EfiFileProtocol> {
+    let mut fs_ptr: *mut c_void = ptr::null_mut();
+    let status = unsafe {
+        ((*bs).handle_protocol)(
+            device_handle,
+            &EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
+            &mut fs_ptr,
+        )
+    };
+    if status != EFI_SUCCESS || fs_ptr.is_null() {
+        return None;
+    }
+    let fs = fs_ptr as *mut EfiSimpleFileSystemProtocol;
+    let mut root: *mut EfiFileProtocol = ptr::null_mut();
+    let st = unsafe { ((*fs).open_volume)(fs, &mut root) };
+    if st == EFI_SUCCESS && !root.is_null() {
+        Some(root)
+    } else {
+        None
+    }
+}
+
+pub fn file_exists(root: *mut EfiFileProtocol, path: &str) -> bool {
+    let mut wpath = [0u16; 256];
+    ascii_to_utf16(path, &mut wpath);
+    let mut handle: *mut EfiFileProtocol = ptr::null_mut();
+    let st = unsafe { ((*root).open)(root, &mut handle, wpath.as_ptr(), EFI_FILE_MODE_READ, 0) };
+    if st == EFI_SUCCESS && !handle.is_null() {
+        unsafe {
+            ((*handle).close)(handle);
+        }
+        true
+    } else {
+        false
+    }
+}
+
+/// Read an entire file into a UEFI pool allocation (`BootServices::allocate_pool`).
+/// Caller must free the returned pointer via `BootServices::free_pool`.
+pub fn read_file_pool(
+    bs: *mut EfiBootServices,
+    root: *mut EfiFileProtocol,
+    path: &str,
+) -> Option<(*mut u8, usize)> {
+    let mut wpath = [0u16; 256];
+    ascii_to_utf16(path, &mut wpath);
+
+    let mut file: *mut EfiFileProtocol = ptr::null_mut();
+    let st = unsafe { ((*root).open)(root, &mut file, wpath.as_ptr(), EFI_FILE_MODE_READ, 0) };
+    if st != EFI_SUCCESS || file.is_null() {
+        return None;
+    }
+
+    // Query EFI_FILE_INFO to get exact 64-bit FileSize (offset 8 in EFI_FILE_INFO)
+    let mut info_buf = [0u8; 512];
+    let mut info_len = info_buf.len();
+    let info_st = unsafe {
+        ((*file).get_info)(file, &EFI_FILE_INFO_GUID, &mut info_len, info_buf.as_mut_ptr())
+    };
+    if info_st != EFI_SUCCESS || info_len < 16 {
+        unsafe { ((*file).close)(file) };
+        return None;
+    }
+
+    let file_size = u64::from_le_bytes([
+        info_buf[8],
+        info_buf[9],
+        info_buf[10],
+        info_buf[11],
+        info_buf[12],
+        info_buf[13],
+        info_buf[14],
+        info_buf[15],
+    ]) as usize;
+
+    if file_size == 0 {
+        unsafe { ((*file).close)(file) };
+        return None;
+    }
+
+    let mut pool_ptr: *mut u8 = ptr::null_mut();
+    let alloc_st = unsafe { ((*bs).allocate_pool)(EFI_LOADER_DATA, file_size, &mut pool_ptr) };
+    if alloc_st != EFI_SUCCESS || pool_ptr.is_null() {
+        unsafe { ((*file).close)(file) };
+        return None;
+    }
+
+    let mut read_len = file_size;
+    let read_st = unsafe { ((*file).read)(file, &mut read_len, pool_ptr) };
+    unsafe { ((*file).close)(file) };
+
+    if read_st != EFI_SUCCESS {
+        unsafe { ((*bs).free_pool)(pool_ptr) };
+        return None;
+    }
+
+    Some((pool_ptr, read_len))
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/sealboot/src"
+    cat > "${_ees_dst}/sealboot/src/config.rs" << '__LFS_AIO_EOF__'
+//! Fixed-capacity `#![no_std]` parser for `\EFI\SealBoot\sealboot.conf`.
+
+pub const MAX_ENTRIES: usize = 8;
+pub const MAX_STR: usize = 160;
+
+#[derive(Clone, Copy)]
+pub struct FixedStr {
+    buf: [u8; MAX_STR],
+    len: usize,
+}
+
+impl FixedStr {
+    pub const fn empty() -> Self {
+        Self {
+            buf: [0; MAX_STR],
+            len: 0,
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        let mut out = Self::empty();
+        out.set(s);
+        out
+    }
+
+    pub fn set(&mut self, s: &str) {
+        let bytes = s.as_bytes();
+        let n = bytes.len().min(MAX_STR);
+        self.buf[..n].copy_from_slice(&bytes[..n]);
+        self.len = n;
+    }
+
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    EfiImage, // Linux EFI Stub kernel OR Windows bootmgfw.efi OR GRUB
+    Reboot,
+    Shutdown,
+}
+
+#[derive(Clone, Copy)]
+pub struct BootEntry {
+    pub title: FixedStr,
+    pub path: FixedStr,
+    pub options: FixedStr,
+    pub kind: EntryKind,
+}
+
+impl BootEntry {
+    pub const fn empty() -> Self {
+        Self {
+            title: FixedStr::empty(),
+            path: FixedStr::empty(),
+            options: FixedStr::empty(),
+            kind: EntryKind::EfiImage,
+        }
+    }
+
+    pub fn image(title: &str, path: &str, options: &str) -> Self {
+        Self {
+            title: FixedStr::from_str(title),
+            path: FixedStr::from_str(path),
+            options: FixedStr::from_str(options),
+            kind: EntryKind::EfiImage,
+        }
+    }
+}
+
+pub struct BootConfig {
+    pub timeout_secs: u32,
+    pub entries: [BootEntry; MAX_ENTRIES],
+    pub count: usize,
+}
+
+impl BootConfig {
+    pub const fn new() -> Self {
+        Self {
+            timeout_secs: 5,
+            entries: [BootEntry::empty(); MAX_ENTRIES],
+            count: 0,
+        }
+    }
+
+    pub fn push(&mut self, entry: BootEntry) {
+        if self.count < MAX_ENTRIES {
+            self.entries[self.count] = entry;
+            self.count += 1;
+        }
+    }
+
+    pub fn parse_into(&mut self, text: &str) {
+        let mut cur: Option<BootEntry> = None;
+
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line == "[entry]" {
+                if let Some(e) = cur.take() {
+                    if !e.title.is_empty() && !e.path.is_empty() {
+                        self.push(e);
+                    }
+                }
+                cur = Some(BootEntry::empty());
+                continue;
+            }
+
+            if let Some((k, v)) = split_kv(line) {
+                if let Some(ref mut e) = cur {
+                    match k {
+                        "title" => e.title.set(v),
+                        "path" | "linux" | "efi" => e.path.set(v),
+                        "options" | "cmdline" => e.options.set(v),
+                        _ => {}
+                    }
+                } else if k == "timeout" {
+                    if let Some(t) = parse_u32(v) {
+                        self.timeout_secs = t;
+                    }
+                }
+            }
+        }
+
+        if let Some(e) = cur {
+            if !e.title.is_empty() && !e.path.is_empty() {
+                self.push(e);
+            }
+        }
+    }
+}
+
+fn split_kv(line: &str) -> Option<(&str, &str)> {
+    let bytes = line.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'=' {
+            return Some((line[..i].trim(), line[i + 1..].trim()));
+        }
+    }
+    None
+}
+
+fn parse_u32(s: &str) -> Option<u32> {
+    let mut val = 0u32;
+    let mut any = false;
+    for b in s.bytes() {
+        if b.is_ascii_digit() {
+            any = true;
+            val = val.saturating_mul(10).saturating_add((b - b'0') as u32);
+        } else {
+            return None;
+        }
+    }
+    if any { Some(val) } else { None }
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/sealboot/src"
+    cat > "${_ees_dst}/sealboot/src/gop.rs" << '__LFS_AIO_EOF__'
+//! UEFI Graphics Output Protocol (GOP) renderer that draws the Seal Linux
+//! Arctic hexagonal crystal crest & copper diamond accents directly in the framebuffer.
+
+use core::ffi::c_void;
+use core::ptr;
+
+use crate::uefi::{
+    EfiBootServices, EfiGraphicsOutputProtocol, EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, EFI_SUCCESS,
+};
+
+struct Framebuffer {
+    base: *mut u32,
+    width: i32,
+    height: i32,
+    stride: i32,
+    is_bgr: bool,
+}
+
+impl Framebuffer {
+    fn pack_color(&self, r: u8, g: u8, b: u8) -> u32 {
+        if self.is_bgr {
+            ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+        } else {
+            ((b as u32) << 16) | ((g as u32) << 8) | (r as u32)
+        }
+    }
+
+    fn put_pixel(&self, x: i32, y: i32, color: u32) {
+        if x >= 0 && y >= 0 && x < self.width && y < self.height {
+            let idx = (y as isize) * (self.stride as isize) + (x as isize);
+            unsafe {
+                ptr::write_volatile(self.base.offset(idx), color);
+            }
+        }
+    }
+
+    fn fill_diamond(&self, cx: i32, cy: i32, radius: i32, color: u32) {
+        for dy in -radius..=radius {
+            let span = radius - dy.abs();
+            for dx in -span..=span {
+                self.put_pixel(cx + dx, cy + dy, color);
+            }
+        }
+    }
+
+    fn fill_circle(&self, cx: i32, cy: i32, r: i32, color: u32) {
+        let r2 = r * r;
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if dx * dx + dy * dy <= r2 {
+                    self.put_pixel(cx + dx, cy + dy, color);
+                }
+            }
+        }
+    }
+
+    /// Draws the Seal Linux hexagonal crystal emblem in the top-right corner of the UEFI display.
+    fn draw_seal_badge(&self) {
+        let rad = 58;
+        let cx = self.width - rad - 44;
+        let cy = rad + 36;
+        if cx < 100 || cy < 60 {
+            return;
+        }
+
+        let navy = self.pack_color(0x0F, 0x17, 0x2A);
+        let cyan = self.pack_color(0x38, 0xBD, 0xF8);
+        let deep_cyan = self.pack_color(0x02, 0x84, 0xC7);
+        let white = self.pack_color(0xF8, 0xFA, 0xFC);
+        let copper = self.pack_color(0xF9, 0x73, 0x16);
+
+        // Flat-top / pointy-top hexagon test: max(|dx|, |dx|/2 + |dy|*0.866) <= R
+        for dy in -rad..=rad {
+            for dx in -rad..=rad {
+                let ax = dx.abs();
+                let ay = dy.abs();
+                // Integer approximation: sqrt(3)/2 ~= 866 / 1000
+                let d_hex = (ax * 1000).max(ax * 500 + ay * 866);
+                if d_hex <= rad * 1000 {
+                    if d_hex >= (rad - 7) * 1000 {
+                        let col = if dx + dy > 0 { deep_cyan } else { cyan };
+                        self.put_pixel(cx + dx, cy + dy, col);
+                    } else {
+                        self.put_pixel(cx + dx, cy + dy, navy);
+                    }
+                }
+            }
+        }
+
+        // Inner circular emblem ring
+        let ring_o = 40 * 40;
+        let ring_i = 34 * 34;
+        for dy in -40..=40 {
+            for dx in -40..=40 {
+                let d2 = dx * dx + dy * dy;
+                if d2 <= ring_o && d2 >= ring_i {
+                    self.put_pixel(cx + dx, cy + dy, white);
+                }
+            }
+        }
+
+        // Minimalist curving seal silhouette inside the ring
+        self.fill_circle(cx + 8, cy - 12, 9, white);
+        self.fill_circle(cx + 4, cy + 4, 13, white);
+        self.fill_circle(cx - 10, cy + 12, 11, white);
+        self.fill_circle(cx - 16, cy - 2, 7, cyan);
+        self.fill_circle(cx + 10, cy - 14, 2, navy);
+
+        // Three Rust-copper crystalline diamond accents (top, bottom, right)
+        self.fill_diamond(cx, cy - 38, 7, copper);
+        self.fill_diamond(cx, cy + 38, 7, copper);
+        self.fill_diamond(cx + 38, cy, 6, copper);
+    }
+}
+
+pub fn draw_seal_crest(bs: *mut EfiBootServices) {
+    let mut gop_ptr: *mut c_void = ptr::null_mut();
+    let st = unsafe {
+        ((*bs).locate_protocol)(
+            &EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID,
+            ptr::null_mut(),
+            &mut gop_ptr,
+        )
+    };
+    if st != EFI_SUCCESS || gop_ptr.is_null() {
+        return;
+    }
+
+    let gop = gop_ptr as *mut EfiGraphicsOutputProtocol;
+    let mode = unsafe { (*gop).mode };
+    if mode.is_null() {
+        return;
+    }
+    let info = unsafe { (*mode).info };
+    if info.is_null() {
+        return;
+    }
+
+    let fb_base = unsafe { (*mode).frame_buffer_base };
+    let pixel_fmt = unsafe { (*info).pixel_format };
+    if fb_base == 0 || (pixel_fmt != 0 && pixel_fmt != 1) {
+        return;
+    }
+
+    let fb = Framebuffer {
+        base: fb_base as *mut u32,
+        width: unsafe { (*info).horizontal_resolution as i32 },
+        height: unsafe { (*info).vertical_resolution as i32 },
+        stride: unsafe { (*info).pixels_per_scan_line as i32 },
+        is_bgr: pixel_fmt == 1,
+    };
+    fb.draw_seal_badge();
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/sealboot"
+    cat > "${_ees_dst}/sealboot/sealboot.conf.example" << '__LFS_AIO_EOF__'
+# SealBoot UEFI configuration — place at \EFI\SealBoot\sealboot.conf on your EFI System Partition
+timeout=5
+
+[entry]
+title=Seal Linux 0.1.0 (KDE Plasma Lite)
+path=\vmlinuz
+options=root=LABEL=SEALROOT initrd=\initrd.img rw quiet
+
+[entry]
+title=Seal Linux 0.1.0 (Recovery Console)
+path=\vmlinuz
+options=root=LABEL=SEALROOT initrd=\initrd.img rw
+
+[entry]
+title=Windows Boot Manager
+path=\EFI\Microsoft\Boot\bootmgfw.efi
+options=
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/seal/recipes/peloader"
     cat > "${_ees_dst}/seal/recipes/peloader/Sealfile" << '__LFS_AIO_EOF__'
