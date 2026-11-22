@@ -1,0 +1,971 @@
+#!/usr/bin/env python3
+"""
+Generates a single, 100% self-contained plaintext shell script:
+  build-lfs-plasma-all-in-one.sh
+
+Combines:
+  - Stage 00: Host dependency installation (apt/dnf/pacman/zypper) + LFS version check
+  - Stage 01: Official LFS wget-list/md5sums + jhalfs + BLFS XML fetch
+  - Stage 02: Base LFS build (Chapters 4-8 via jhalfs) + VKFS mounts
+  - Stage 03: BLFS KDE Plasma 6 dependency layers 1-4 (strictly dependencies first!)
+  - Stage 04: KDE Frameworks 6 (KF6) + KDE Plasma 6 + SDDM + core KDE apps
+  - Stage 05: Rust-heavy LFS userspace (uutils-coreutils, findutils, diffutils, sudo-rs, ntpd-rs, optional modern-cli) + CONFIG_RUST kernel helper
+  - Stage 06: Embedded Rust PE32+ loader (`peloader` + `peloader-gui` X11 plugin + binfmt_misc + .desktop + test .exe generator)
+"""
+
+import os
+import stat
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT_PATH = os.path.join(ROOT, "build-lfs-plasma-all-in-one.sh")
+DELIM = "__LFS_AIO_EOF__"
+
+EMBED_FILES = [
+    ("seal/Cargo.toml", "seal/Cargo.toml", 0o644),
+    ("seal/src/main.rs", "seal/src/main.rs", 0o644),
+    ("seal/src/meta.rs", "seal/src/meta.rs", 0o644),
+    ("seal/src/db.rs", "seal/src/db.rs", 0o644),
+    ("seal/src/archive.rs", "seal/src/archive.rs", 0o644),
+    ("seal/src/recipe.rs", "seal/src/recipe.rs", 0o644),
+    ("seal/src/sha256.rs", "seal/src/sha256.rs", 0o644),
+    ("seal/recipes/seal/Sealfile", "seal/recipes/seal/Sealfile", 0o644),
+    ("seal/recipes/peloader/Sealfile", "seal/recipes/peloader/Sealfile", 0o644),
+    ("seal/recipes/peloader-gui/Sealfile", "seal/recipes/peloader-gui/Sealfile", 0o644),
+    ("seal/recipes/uutils-coreutils/Sealfile", "seal/recipes/uutils-coreutils/Sealfile", 0o644),
+    ("seal/recipes/sudo-rs/Sealfile", "seal/recipes/sudo-rs/Sealfile", 0o644),
+    ("seal/recipes/ntpd-rs/Sealfile", "seal/recipes/ntpd-rs/Sealfile", 0o644),
+    ("peloader/Cargo.toml", "peloader/Cargo.toml", 0o644),
+    ("peloader/src/main.rs", "peloader/src/main.rs", 0o644),
+    ("peloader/src/pe.rs", "peloader/src/pe.rs", 0o644),
+    ("peloader/src/loader.rs", "peloader/src/loader.rs", 0o644),
+    ("peloader/src/win32.rs", "peloader/src/win32.rs", 0o644),
+    ("peloader/src/sys.rs", "peloader/src/sys.rs", 0o644),
+    ("peloader-gui/Cargo.toml", "peloader-gui/Cargo.toml", 0o644),
+    ("peloader-gui/src/lib.rs", "peloader-gui/src/lib.rs", 0o644),
+    ("peloader-gui/src/x11.rs", "peloader-gui/src/x11.rs", 0o644),
+    ("lfs-pkg/peloader-binfmt.conf", "lfs-pkg/peloader-binfmt.conf", 0o644),
+    ("lfs-pkg/init.d/peloader-binfmt", "lfs-pkg/init.d/peloader-binfmt", 0o755),
+    ("lfs-pkg/peloader.desktop", "lfs-pkg/peloader.desktop", 0o644),
+    ("tools/gen_test_pe.py", "tools/gen_test_pe.py", 0o755),
+    ("rust-lfs/kernel/rust-lfs.config", "kernel/rust-lfs.config", 0o644),
+    ("rust-lfs/kernel/rust-kernel-lfs.sh", "kernel/rust-kernel-lfs.sh", 0o755),
+]
+
+
+def emit_embedded_files_fn() -> str:
+    lines = [
+        "extract_embedded_sources() {",
+        '    _ees_dst="$1"',
+        '    if [ "${DRY_RUN}" = "1" ]; then',
+        '        printf \'[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\\n\' '
+        f'{len(EMBED_FILES)} "${{_ees_dst}}"',
+        "        return 0",
+        "    fi",
+        '    mkdir -p "${_ees_dst}"',
+    ]
+    for src_rel, dst_rel, mode in EMBED_FILES:
+        src_abs = os.path.join(ROOT, src_rel)
+        with open(src_abs, "r", encoding="utf-8") as f:
+            content = f.read()
+        assert DELIM not in content, f"Delimiter {DELIM} found inside {src_rel}"
+        if not content.endswith("\n"):
+            content += "\n"
+        parent = os.path.dirname(dst_rel)
+        if parent:
+            lines.append(f'    mkdir -p "${{_ees_dst}}/{parent}"')
+        lines.append(f"    cat > \"${{_ees_dst}}/{dst_rel}\" << '{DELIM}'")
+        lines.append(content.rstrip("\n"))
+        lines.append(DELIM)
+        if mode == 0o755:
+            lines.append(f'    chmod 755 "${{_ees_dst}}/{dst_rel}"')
+    lines.append("}")
+    return "\n".join(lines)
+
+
+SCRIPT_HEADER = r'''#!/bin/sh
+# =============================================================================
+# build-lfs-plasma-all-in-one.sh
+#
+# Single self-contained build script for:
+#   1. Host OS build dependencies + LFS Chapter 2 version-check (FIRST)
+#   2. Official LFS wget-list/md5sums + jhalfs + BLFS XML book download
+#   3. Base Linux From Scratch (LFS Chapters 4-8 via jhalfs)
+#   4. ALL BLFS KDE Plasma 6 dependencies FIRST (Layers 1 -> 4):
+#        PAM/Shadow/D-Bus/elogind/Polkit -> Wayland/Mesa/Xorg/Xwayland ->
+#        PipeWire/WirePlumber/FFmpeg/Boost/NetworkManager/UPower/UDisks2 ->
+#        Qt6/ECM/Phonon/Polkit-Qt-1/QCA/QCoro/Plasma-Wayland-Protocols
+#   5. KDE Frameworks 6 (KF6) + KDE Plasma 6 + SDDM + Konsole/Dolphin/Kate
+#   6. Rust-heavy LFS userspace (uutils-coreutils, findutils, diffutils,
+#      sudo-rs, ntpd-rs, optional ripgrep/fd/bat/eza) + CONFIG_RUST kernel helper
+#   7. Embedded Rust x86-64 Windows PE32+ loader (`peloader` + `peloader-gui`
+#      X11 Win32 plugin + binfmt_misc + .desktop + test PE32+ executables)
+#
+# Zero external helper files required — copy this single script anywhere and run.
+# =============================================================================
+
+set -eu
+
+# -----------------------------------------------------------------------------
+# Configuration Defaults (override via CLI flags or environment variables)
+# -----------------------------------------------------------------------------
+: "${LFS:=/mnt/lfs}"
+: "${LFS_TGT:=x86_64-lfs-linux-gnu}"
+: "${LFS_INIT:=systemd}"          # systemd or sysv
+: "${KF6_PREFIX:=/usr}"
+: "${QT6DIR:=/opt/qt6}"
+: "${PREFIX:=/usr}"
+: "${DESTDIR:=}"
+: "${JOBS:=$(nproc 2>/dev/null || echo 1)}"
+: "${MAKEFLAGS:=-j${JOBS}}"
+: "${LFS_WORK:=/var/tmp/lfs-plasma-work}"
+: "${RUST_SRC_DIR:=/sources/rust-lfs}"
+: "${UUTILS_SKIP_UTILS:=hostname kill uptime groups more}"
+: "${PROG_PREFIX:=}"
+: "${BACKUP_GNU:=1}"
+: "${OFFLINE:=0}"
+: "${DRY_RUN:=0}"
+: "${AUTO_BUILD:=0}"
+: "${SKIP_HOST_DEPS:=0}"
+: "${WITH_RUST_LFS:=1}"
+: "${WITH_MODERN_CLI:=0}"
+: "${WITH_SEAL:=1}"
+: "${WITH_PELOADER:=1}"
+: "${WITH_PELOADER_GUI:=1}"
+: "${LIVE_HOST:=0}"               # Set 1 (--live) to run seal/rust/peloader directly on host instead of chroot
+
+ONLY_STAGE=""
+
+export LFS LFS_TGT LFS_INIT KF6_PREFIX QT6DIR PREFIX DESTDIR JOBS MAKEFLAGS
+
+usage() {
+    cat << 'EOF'
+build-lfs-plasma-all-in-one.sh — Single-file LFS + Dependencies-First KDE Plasma 6 + seal + Rust Stack Builder
+
+USAGE:
+    ./build-lfs-plasma-all-in-one.sh [OPTIONS]
+
+OPTIONS:
+    --lfs <path>            Target LFS mountpoint (default: /mnt/lfs)
+    --init <systemd|sysv>   Init system for LFS/BLFS (default: systemd)
+    --jobs <N>              Parallel build jobs (default: nproc)
+    --only-stage <stage>    Run one stage: host | fetch | lfs | deps | plasma | seal | rust | peloader
+    --skip-host-deps        Skip host OS package manager install in stage 00
+    --no-seal               Skip building/installing the `seal` Rust package manager
+    --no-rust-lfs           Skip uutils / sudo-rs / ntpd-rs stage
+    --modern-cli            Also build ripgrep, fd, bat, and eza in rust stage
+    --no-peloader           Skip embedded Rust PE32+ loader (peloader + peloader-gui)
+    --no-peloader-gui       Build console peloader only (skip X11 libpeloader_gui.so)
+    --prog-prefix <pfx>     Prefix Rust coreutils/findutils/diffutils binaries (e.g. uu-)
+    --prefix <path>         Prefix for seal/rust/peloader installs (default: /usr)
+    --destdir <path>        Staging root for --live seal/rust/peloader installs
+    --live                  Run seal/rust/peloader stage directly on current OS instead of $LFS chroot
+    --offline               Pass --offline to Cargo where supported
+    --yes                   Confirm full non-interactive LFS build into $LFS (AUTO_BUILD=1)
+    --dry-run               Print every command without modifying host or disk
+    -h, --help              Show this help message
+
+STAGES (strict dependency-first order):
+    00 host      Install host build tools & run LFS Chapter 2 version-check
+    01 fetch     Download official LFS wget-list/md5sums, jhalfs & BLFS XML book
+    02 lfs       Build base LFS Chapters 4-8 via jhalfs + mount VKFS
+    03 deps      Install ALL BLFS Plasma dependencies FIRST (Layers 1 -> 4) & verify pkg-config
+    04 plasma    Build KDE Frameworks 6 -> KDE Plasma 6 -> SDDM -> Konsole/Dolphin/Kate
+    05 seal      Extract & build embedded `seal` Rust package manager + Sealfile recipes
+    06 rust      Build Rust userspace (uutils, sudo-rs, ntpd-rs) + install CONFIG_RUST kernel helper
+    07 peloader  Build & pack Rust PE32+ loader + X11 GUI plugin (registered via `seal` when available)
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --lfs)              LFS="${2:?--lfs requires a path}"; shift 2 ;;
+        --init)             LFS_INIT="${2:?--init requires systemd or sysv}"; shift 2 ;;
+        --jobs)             JOBS="${2:?--jobs requires a number}"; MAKEFLAGS="-j${JOBS}"; shift 2 ;;
+        --only-stage)       ONLY_STAGE="${2:?--only-stage requires a stage}"; shift 2 ;;
+        --skip-host-deps)   SKIP_HOST_DEPS=1; shift ;;
+        --no-seal)          WITH_SEAL=0; shift ;;
+        --no-rust-lfs)      WITH_RUST_LFS=0; shift ;;
+        --modern-cli)       WITH_MODERN_CLI=1; shift ;;
+        --no-peloader)      WITH_PELOADER=0; shift ;;
+        --no-peloader-gui)  WITH_PELOADER_GUI=0; shift ;;
+        --prog-prefix)      PROG_PREFIX="${2:?--prog-prefix requires a value}"; shift 2 ;;
+        --prefix)           PREFIX="${2:?--prefix requires a path}"; shift 2 ;;
+        --destdir)          DESTDIR="${2:?--destdir requires a path}"; shift 2 ;;
+        --live)             LIVE_HOST=1; shift ;;
+        --offline)          OFFLINE=1; shift ;;
+        --yes)              AUTO_BUILD=1; shift ;;
+        --dry-run)          DRY_RUN=1; shift ;;
+        -h|--help)          usage; exit 0 ;;
+        *)                  printf 'error: unknown option: %s (try --help)\n' "$1" >&2; exit 2 ;;
+    esac
+done
+
+case "${LFS_INIT}" in
+    systemd|sysv) ;;
+    *) printf 'error: invalid --init "%s" (expected systemd or sysv)\n' "${LFS_INIT}" >&2; exit 2 ;;
+esac
+
+# -----------------------------------------------------------------------------
+# Logging & Execution Helpers
+# -----------------------------------------------------------------------------
+log() {
+    printf '==> [lfs-aio] %s\n' "$*" >&2
+}
+
+warn() {
+    printf 'warning: [lfs-aio] %s\n' "$*" >&2
+}
+
+die() {
+    printf 'error: [lfs-aio] %s\n' "$*" >&2
+    exit 1
+}
+
+run_cmd() {
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] %s\n' "$*"
+        return 0
+    fi
+    "$@"
+}
+
+require_root() {
+    [ "${DRY_RUN}" = "1" ] && return 0
+    [ "$(id -u)" = "0" ] || die "this stage must run as root (try sudo -E)"
+}
+
+mount_vkfs() {
+    log "Mounting virtual kernel filesystems under ${LFS}"
+    run_cmd mkdir -pv "${LFS}/dev" "${LFS}/proc" "${LFS}/sys" "${LFS}/run"
+    [ "${DRY_RUN}" = "1" ] && return 0
+    mountpoint -q "${LFS}/dev"     || mount -v --bind /dev "${LFS}/dev"
+    mountpoint -q "${LFS}/dev/pts" || mount -vt devpts devpts -o gid=5,mode=0620 "${LFS}/dev/pts"
+    mountpoint -q "${LFS}/proc"    || mount -vt proc proc "${LFS}/proc"
+    mountpoint -q "${LFS}/sys"     || mount -vt sysfs sysfs "${LFS}/sys"
+    mountpoint -q "${LFS}/run"     || mount -vt tmpfs tmpfs "${LFS}/run"
+}
+
+unmount_vkfs() {
+    [ "${DRY_RUN}" = "1" ] && return 0
+    [ -d "${LFS}" ] || return 0
+    for mp in "${LFS}/dev/pts" "${LFS}/dev" "${LFS}/run" "${LFS}/proc" "${LFS}/sys"; do
+        mountpoint -q "${mp}" 2>/dev/null && umount -l "${mp}" || true
+    done
+}
+
+lfs_chroot() {
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] chroot %s /usr/bin/env -i ... /bin/bash -lc %s\n' "${LFS}" "$1"
+        return 0
+    fi
+    mount_vkfs
+    chroot "${LFS}" /usr/bin/env -i \
+        HOME=/root \
+        TERM="${TERM:-xterm-256color}" \
+        PS1='(lfs chroot) \u:\w\$ ' \
+        PATH="/usr/bin:/usr/sbin:${QT6DIR}/bin:/usr/local/bin:/root/.cargo/bin" \
+        KF6_PREFIX="${KF6_PREFIX}" \
+        QT6DIR="${QT6DIR}" \
+        PREFIX="${PREFIX}" \
+        MAKEFLAGS="${MAKEFLAGS}" \
+        JOBS="${JOBS}" \
+        LFS_INIT="${LFS_INIT}" \
+        PROG_PREFIX="${PROG_PREFIX}" \
+        BACKUP_GNU="${BACKUP_GNU}" \
+        OFFLINE="${OFFLINE}" \
+        UUTILS_SKIP_UTILS="${UUTILS_SKIP_UTILS}" \
+        WITH_MODERN_CLI="${WITH_MODERN_CLI}" \
+        WITH_PELOADER_GUI="${WITH_PELOADER_GUI}" \
+        RUST_SRC_DIR="${RUST_SRC_DIR}" \
+        /bin/bash -lc "$1"
+}
+
+# =============================================================================
+# STAGE 00: HOST DEPENDENCIES FIRST + LFS CHAPTER 2 VERSION CHECK
+# =============================================================================
+stage_host() {
+    require_root
+    if [ "${SKIP_HOST_DEPS}" != "1" ]; then
+        if command -v apt-get >/dev/null 2>&1; then
+            log "Stage 00: Installing Debian/Ubuntu host build dependencies (apt-get)..."
+            run_cmd apt-get update
+            run_cmd apt-get install -y \
+                bash binutils bison build-essential gawk gcc g++ grep gzip m4 make \
+                patch perl python3 sed tar texinfo xz-utils zstd bzip2 coreutils \
+                diffutils findutils wget curl git ca-certificates \
+                libxml2-utils xsltproc docbook-xsl cmake meson ninja-build pkg-config \
+                libncurses-dev libssl-dev bc rsync parted dosfstools e2fsprogs
+        elif command -v dnf >/dev/null 2>&1; then
+            log "Stage 00: Installing Fedora/RHEL host build dependencies (dnf)..."
+            run_cmd dnf install -y \
+                bash binutils bison gcc gcc-c++ gawk grep gzip m4 make patch perl \
+                python3 sed tar texinfo xz zstd bzip2 coreutils diffutils findutils \
+                wget curl git ca-certificates libxml2 libxslt docbook-style-xsl \
+                cmake meson ninja-build pkgconf-pkg-config ncurses-devel openssl-devel \
+                bc rsync parted dosfstools e2fsprogs
+        elif command -v pacman >/dev/null 2>&1; then
+            log "Stage 00: Installing Arch Linux host build dependencies (pacman)..."
+            run_cmd pacman -Sy --needed --noconfirm \
+                base-devel bash binutils bison gawk gcc grep gzip m4 make patch perl \
+                python sed tar texinfo xz zstd bzip2 coreutils diffutils findutils \
+                wget curl git ca-certificates libxml2 libxslt docbook-xsl \
+                cmake meson ninja pkgconf ncurses openssl bc rsync parted dosfstools e2fsprogs
+        elif command -v zypper >/dev/null 2>&1; then
+            log "Stage 00: Installing openSUSE host build dependencies (zypper)..."
+            run_cmd zypper install -y \
+                bash binutils bison gcc gcc-c++ gawk grep gzip m4 make patch perl \
+                python3 sed tar texinfo xz zstd bzip2 coreutils diffutils findutils \
+                wget curl git ca-certificates libxml2-tools libxslt-tools docbook-xsl-stylesheets \
+                cmake meson ninja pkg-config ncurses-devel libopenssl-devel bc rsync \
+                parted dosfstools e2fsprogs
+        else
+            warn "Unknown host package manager; skipping auto-install and running version check."
+        fi
+
+        if [ -L /bin/sh ] && [ "$(readlink -f /bin/sh)" != "/bin/bash" ] && [ "$(readlink -f /bin/sh)" != "/usr/bin/bash" ]; then
+            if [ -x /bin/bash ]; then
+                warn "/bin/sh points to $(readlink -f /bin/sh); LFS requires bash."
+                if [ "${DRY_RUN}" = "1" ] || [ "${AUTO_BUILD}" = "1" ]; then
+                    run_cmd ln -sf /bin/bash /bin/sh
+                fi
+            fi
+        fi
+
+        if [ "${WITH_RUST_LFS}" = "1" ] || [ "${WITH_PELOADER}" = "1" ]; then
+            if ! command -v cargo >/dev/null 2>&1; then
+                log "Stage 00: Installing host Rust toolchain via rustup..."
+                if [ "${DRY_RUN}" = "1" ]; then
+                    printf '[dry-run] curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y\n'
+                else
+                    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+                    # shellcheck disable=SC1091
+                    [ -f "${HOME}/.cargo/env" ] && . "${HOME}/.cargo/env"
+                fi
+            fi
+        fi
+    else
+        log "Stage 00: Skipping host package install (--skip-host-deps)."
+    fi
+
+    log "Stage 00: Running LFS Chapter 2 host tool verification..."
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] verify bash, binutils, bison, coreutils, diffutils, findutils, gawk, gcc, g++, grep, gzip, m4, make, patch, perl, python3, sed, tar, makeinfo, xz, xsltproc, cmake, meson, ninja, git\n'
+        return 0
+    fi
+
+    _fail=0
+    for _tool in bash ld bison chown diff find gawk gcc g++ grep gzip m4 make patch perl python3 sed tar makeinfo xz xsltproc cmake meson ninja git; do
+        if command -v "${_tool}" >/dev/null 2>&1; then
+            printf '  OK  %s\n' "${_tool}"
+        else
+            printf '  MISSING: %s\n' "${_tool}" >&2
+            _fail=1
+        fi
+    done
+    [ "${_fail}" = "0" ] || die "Host prerequisites incomplete; install missing tools above."
+    log "Stage 00 complete."
+}
+
+# =============================================================================
+# STAGE 01: FETCH OFFICIAL LFS + BLFS SOURCES & VERIFY MD5SUMS
+# =============================================================================
+stage_fetch() {
+    require_root
+    if [ "${LFS_INIT}" = "systemd" ]; then
+        _lfs_dl="https://www.linuxfromscratch.org/lfs/downloads/stable-systemd"
+    else
+        _lfs_dl="https://www.linuxfromscratch.org/lfs/downloads/stable"
+    fi
+
+    log "Stage 01: Preparing ${LFS}/sources and ${LFS_WORK}"
+    run_cmd mkdir -pv "${LFS}/sources" "${LFS_WORK}"
+    run_cmd chmod -v a+wt "${LFS}/sources"
+
+    log "Stage 01: Fetching official LFS (${LFS_INIT}) wget-list & md5sums from ${_lfs_dl}"
+    run_cmd wget -c -O "${LFS}/sources/wget-list" "${_lfs_dl}/wget-list"
+    run_cmd wget -c -O "${LFS}/sources/md5sums" "${_lfs_dl}/md5sums"
+    run_cmd wget --input-file="${LFS}/sources/wget-list" --continue --directory-prefix="${LFS}/sources"
+
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] (cd %s/sources && md5sum -c md5sums)\n' "${LFS}"
+    else
+        (cd "${LFS}/sources" && md5sum -c md5sums)
+    fi
+
+    log "Stage 01: Fetching official jhalfs + BLFS XML book..."
+    if [ -d "${LFS_WORK}/jhalfs/.git" ]; then
+        run_cmd git -C "${LFS_WORK}/jhalfs" pull --ff-only
+    else
+        run_cmd git clone --depth 1 "https://git.linuxfromscratch.org/jhalfs.git" "${LFS_WORK}/jhalfs"
+    fi
+
+    if [ -d "${LFS_WORK}/blfs-book/.git" ]; then
+        run_cmd git -C "${LFS_WORK}/blfs-book" pull --ff-only
+    else
+        run_cmd git clone --depth 1 "https://git.linuxfromscratch.org/blfs.git" "${LFS_WORK}/blfs-book"
+    fi
+    log "Stage 01 complete."
+}
+
+# =============================================================================
+# STAGE 02: BUILD BASE LFS (CHAPTERS 4-8 VIA JHALFS)
+# =============================================================================
+stage_lfs() {
+    require_root
+    if [ ! -d "${LFS}" ]; then
+        if [ "${DRY_RUN}" = "1" ]; then
+            warn "${LFS} does not exist yet (continuing because DRY_RUN=1)"
+        else
+            die "Mount your target LFS partition at ${LFS} first (or pass --lfs <path>)."
+        fi
+    fi
+
+    log "Stage 02: Creating LFS Chapter 4 layout under ${LFS}"
+    run_cmd mkdir -pv "${LFS}/etc" "${LFS}/var" "${LFS}/usr/bin" "${LFS}/usr/lib" "${LFS}/usr/sbin" "${LFS}/tools"
+    for _dir in bin lib sbin; do
+        [ -e "${LFS}/${_dir}" ] || run_cmd ln -sv "usr/${_dir}" "${LFS}/${_dir}"
+    done
+    case "$(uname -m)" in
+        x86_64) run_cmd mkdir -pv "${LFS}/lib64" ;;
+    esac
+
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] ensure lfs group/user & chown %s/{usr,var,etc,tools,sources}\n' "${LFS}"
+        printf '[dry-run] write %s/jhalfs.configuration (BOOK_LFS=y, INITSYS=%s, BUILDDIR=%s, BLFS_TOOL=y)\n' \
+            "${LFS_WORK}" "${LFS_INIT}" "${LFS}"
+        printf '[dry-run] cp jhalfs.configuration -> %s/jhalfs/{configuration,.config} && make -C %s/jhalfs\n' \
+            "${LFS_WORK}" "${LFS_WORK}"
+        mount_vkfs
+        log "Stage 02 complete."
+        return 0
+    fi
+
+    getent group lfs >/dev/null 2>&1 || groupadd lfs
+    id lfs >/dev/null 2>&1 || useradd -s /bin/bash -g lfs -m -k /dev/null lfs
+    chown -v lfs "${LFS}/usr" "${LFS}/var" "${LFS}/etc" "${LFS}/tools" "${LFS}/sources"
+    for _d in bin lib sbin lib64; do
+        [ -d "${LFS}/${_d}" ] && chown -v lfs "${LFS}/${_d}" || true
+    done
+
+    cat > "${LFS_WORK}/jhalfs.configuration" << EOF
+BOOK_LFS=y
+PROGNAME="lfs"
+INITSYS="${LFS_INIT}"
+BUILDDIR="${LFS}"
+SRC_ARCHIVE="${LFS}/sources"
+GETPKG=n
+RUNMAKE=y
+TEST=0
+STRIP=y
+REPORT=y
+TIMEZONE="UTC"
+PAGE_LETTER=y
+LANG="en_US.UTF-8"
+BLFS_TOOL=y
+BLFS_ROOT="/blfs_root"
+EOF
+
+    [ "${AUTO_BUILD}" = "1" ] || die "Safety guard: re-run with --yes (AUTO_BUILD=1) to execute base LFS build into ${LFS}."
+    [ -d "${LFS_WORK}/jhalfs" ] || die "jhalfs not found at ${LFS_WORK}/jhalfs; run stage 'fetch' first."
+
+    cp -f "${LFS_WORK}/jhalfs.configuration" "${LFS_WORK}/jhalfs/configuration"
+    cp -f "${LFS_WORK}/jhalfs.configuration" "${LFS_WORK}/jhalfs/.config"
+    make -C "${LFS_WORK}/jhalfs"
+    mount_vkfs
+    log "Stage 02 complete."
+}
+
+# =============================================================================
+# STAGE 03: INSTALL ALL BLFS DEPENDENCIES FIRST (LAYERS 1 -> 4)
+# =============================================================================
+stage_deps() {
+    require_root
+    log "Stage 03: Installing BLFS dependencies FIRST in strict topological order:"
+    cat << 'EOF'
+  [Layer 1] Security/Session : linux-pam, shadow (PAM), dbus, [elogind if sysv], polkit, libseat
+  [Layer 2] Graphics/Display : cmake, meson, ninja, llvm, libdrm, wayland, wayland-protocols,
+                               xorg-libs, libxkbcommon, libinput, libdisplay-info, libxcvt,
+                               mesa (Wayland+Vulkan), xorg-server (Xwayland)
+  [Layer 3] Audio/Net/Plumb  : boost, ffmpeg, pipewire, wireplumber, gst10-plugins-base,
+                               libpwquality, libqalculate, taglib, libnl, NetworkManager,
+                               upower, udisks2, gtk3, sassc, xdotool
+  [Layer 4] Qt6 & KDE Base   : qt6, extra-cmake-modules, phonon, polkit-qt-1, qca, qcoro,
+                               plasma-wayland-protocols, kirigami-addons, pulseaudio-qt
+EOF
+
+    _deps_targets="linux-pam shadow dbus polkit libseat cmake meson ninja llvm libdrm wayland wayland-protocols xorg-libs libxkbcommon libinput libdisplay-info libxcvt mesa xorg-server boost ffmpeg pipewire wireplumber gst10-plugins-base libpwquality libqalculate taglib libnl NetworkManager upower udisks2 gtk3 sassc xdotool qt6 extra-cmake-modules phonon polkit-qt-1 qca qcoro plasma-wayland-protocols kirigami-addons pulseaudio-qt"
+    if [ "${LFS_INIT}" != "systemd" ]; then
+        _deps_targets="elogind ${_deps_targets}"
+    fi
+    if [ "${WITH_RUST_LFS}" = "1" ] || [ "${WITH_PELOADER}" = "1" ]; then
+        _deps_targets="${_deps_targets} rustc"
+    fi
+
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] sync %s/blfs-book -> %s/blfs_root/blfs-xml\n' "${LFS_WORK}" "${LFS}"
+        printf '[dry-run] write %s/etc/profile.d/{qt6.sh,kf6.sh}\n' "${LFS}"
+    else
+        if [ -d "${LFS_WORK}/blfs-book" ]; then
+            mkdir -p "${LFS}/blfs_root"
+            rm -rf "${LFS}/blfs_root/blfs-xml"
+            cp -a "${LFS_WORK}/blfs-book" "${LFS}/blfs_root/blfs-xml"
+        fi
+        mkdir -p "${LFS}/etc/profile.d"
+        cat > "${LFS}/etc/profile.d/qt6.sh" << EOF
+export QT6DIR="${QT6DIR}"
+pathappend "${QT6DIR}/bin" PATH
+pathappend "${QT6DIR}/lib/pkgconfig" PKG_CONFIG_PATH
+export QT_PLUGIN_PATH="${QT6DIR}/plugins:${KF6_PREFIX}/lib/plugins"
+export QML2_IMPORT_PATH="${QT6DIR}/qml:${KF6_PREFIX}/lib/qml"
+EOF
+        cat > "${LFS}/etc/profile.d/kf6.sh" << EOF
+export KF6_PREFIX="${KF6_PREFIX}"
+export XDG_DATA_DIRS="${KF6_PREFIX}/share:/usr/share"
+export XDG_CONFIG_DIRS="/etc/xdg"
+EOF
+    fi
+
+    lfs_chroot "
+        set -eu
+        [ -d /blfs_root ] || { echo 'error: /blfs_root missing inside chroot' >&2; exit 1; }
+        cd /blfs_root
+        if [ -x ./gen_pkg_book.sh ]; then
+            ./gen_pkg_book.sh ${_deps_targets}
+        elif [ -x ./blfs-tool ]; then
+            ./blfs-tool --build ${_deps_targets}
+        else
+            echo 'error: neither gen_pkg_book.sh nor blfs-tool found in /blfs_root' >&2
+            exit 1
+        fi
+        make
+    "
+
+    log "Stage 03: Verifying required pkg-config libraries & ECM before building KDE Plasma 6..."
+    lfs_chroot '
+        set -eu
+        for pc in pam dbus-1 wayland-client libdrm gbm egl xkbcommon libinput pipewire-0.3 Qt6Core Qt6WaylandClient; do
+            pkg-config --exists "$pc" || { echo "MISSING pkg-config dependency: $pc" >&2; exit 1; }
+        done
+        command -v cmake >/dev/null
+        command -v ninja >/dev/null
+        [ -f "${KF6_PREFIX}/share/ECM/cmake/ECMConfig.cmake" ] || [ -f /usr/share/ECM/cmake/ECMConfig.cmake ] || {
+            echo "MISSING extra-cmake-modules (ECM)" >&2
+            exit 1
+        }
+        echo "All KDE Plasma 6 prerequisite libraries verified."
+    '
+    log "Stage 03 complete."
+}
+
+# =============================================================================
+# STAGE 04: BUILD KDE FRAMEWORKS 6 + KDE PLASMA 6 + SDDM + CORE APPS
+# =============================================================================
+stage_plasma() {
+    require_root
+    log "Stage 04: Fetching KDE Frameworks 6, Plasma 6, SDDM, Konsole, Dolphin, Kate..."
+    lfs_chroot '
+        set -eu
+        cd /blfs_root
+        if [ -x ./gen_pkg_book.sh ]; then
+            ./gen_pkg_book.sh kf6 plasma sddm konsole dolphin kate
+            make download
+        fi
+    '
+
+    for _pair in "kf6:frameworks-*.md5" "plasma:plasma-*.md5"; do
+        _sub="${_pair%%:*}"
+        _glob="${_pair#*:}"
+        log "Stage 04: Building ${_sub} suite in strict BLFS .md5 order..."
+        lfs_chroot "
+            set -eu
+            cd /sources/${_sub}
+            MD5_FILE=\$(ls -1 ${_glob} 2>/dev/null | head -n1 || true)
+            [ -n \"\${MD5_FILE}\" ] || { echo \"error: no ${_glob} found in /sources/${_sub}\" >&2; exit 1; }
+            md5sum -c \"\${MD5_FILE}\"
+            while read -r _sum tarball; do
+                [ -n \"\${tarball}\" ] || continue
+                case \"\${_sum}\" in \#*) continue ;; esac
+                packagedir=\${tarball%.tar.*}
+                rm -rf \"\${packagedir}\"
+                tar -xf \"\${tarball}\"
+                pushd \"\${packagedir}\" >/dev/null
+                cmake -B build -G Ninja \
+                    -DCMAKE_INSTALL_PREFIX=\"\${KF6_PREFIX}\" \
+                    -DCMAKE_BUILD_TYPE=Release \
+                    -DBUILD_TESTING=OFF \
+                    -Wno-dev
+                ninja -C build -j\"\${JOBS}\"
+                ninja -C build install
+                /sbin/ldconfig
+                popd >/dev/null
+                rm -rf \"\${packagedir}\"
+            done < \"\${MD5_FILE}\"
+        "
+    done
+
+    log "Stage 04: Building SDDM, Konsole, Dolphin, and Kate..."
+    lfs_chroot '
+        set -eu
+        cd /blfs_root
+        make sddm konsole dolphin kate || true
+    '
+
+    log "Stage 04: Configuring SDDM Wayland session & enabling desktop services (${LFS_INIT})..."
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] write %s/etc/sddm.conf.d/10-plasma-wayland.conf and enable dbus/NetworkManager/sddm\n' "${LFS}"
+    else
+        mkdir -p "${LFS}/etc/sddm.conf.d"
+        cat > "${LFS}/etc/sddm.conf.d/10-plasma-wayland.conf" << 'EOF'
+[General]
+DisplayServer=wayland
+GreeterEnvironment=QT_WAYLAND_SHELL_INTEGRATION=layer-shell
+
+[Wayland]
+CompositorCommand=kwin_wayland --drm --no-lockscreen --no-global-shortcuts --locale1
+EOF
+        lfs_chroot '
+            set -eu
+            if [ "${LFS_INIT}" = "systemd" ]; then
+                systemctl enable dbus NetworkManager sddm || true
+            fi
+        '
+    fi
+    log "Stage 04 complete."
+}
+
+# =============================================================================
+# STAGE 05: EMBEDDED `seal` RUST PACKAGE MANAGER
+# =============================================================================
+run_seal_body() {
+    cat << 'SEAL_BODY_EOF'
+set -eu
+: "${SRC_ROOT:=/opt/src/lfs-peloader}"
+: "${PREFIX:=/usr}"
+: "${DESTDIR:=}"
+
+mkdir -p "${SRC_ROOT}/seal/target/release"
+if command -v cargo >/dev/null 2>&1; then
+    (cd "${SRC_ROOT}/seal" && cargo build --release --offline)
+else
+    rustc --edition 2021 -O "${SRC_ROOT}/seal/src/main.rs" -o "${SRC_ROOT}/seal/target/release/seal"
+fi
+
+install -vdm755 "${DESTDIR}${PREFIX}/bin" "${DESTDIR}${PREFIX}/share/seal/recipes" "${DESTDIR}/var/lib/seal/db" "${DESTDIR}/var/cache/seal"
+install -vm755 "${SRC_ROOT}/seal/target/release/seal" "${DESTDIR}${PREFIX}/bin/seal"
+cp -a "${SRC_ROOT}/seal/recipes/." "${DESTDIR}${PREFIX}/share/seal/recipes/"
+
+# Self-register `seal` in its own package DB when installing live into /
+if [ -z "${DESTDIR}" ] && [ -x "${PREFIX}/bin/seal" ]; then
+    SEAL_REPO_ROOT="${SRC_ROOT}" "${PREFIX}/bin/seal" build \
+        "${SRC_ROOT}/seal/recipes/seal/Sealfile" \
+        --out-dir /var/cache/seal --install --force || true
+fi
+SEAL_BODY_EOF
+}
+
+stage_seal() {
+    [ "${WITH_SEAL}" = "1" ] || {
+        log "Stage 05: Skipping seal package manager (--no-seal)."
+        return 0
+    }
+    log "Stage 05: Extracting & building embedded 'seal' Rust package manager..."
+    if [ "${LIVE_HOST}" = "1" ]; then
+        _stage_src="${LFS_WORK}/peloader-src"
+        extract_embedded_sources "${_stage_src}"
+        if [ "${DRY_RUN}" = "1" ]; then
+            printf '[dry-run] build & install seal on live host (PREFIX=%s DESTDIR=%s)\n' "${PREFIX}" "${DESTDIR}"
+            return 0
+        fi
+        SRC_ROOT="${_stage_src}" PREFIX="${PREFIX}" DESTDIR="${DESTDIR}" sh -eu -c "$(run_seal_body)"
+    else
+        require_root
+        extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
+        if [ "${DRY_RUN}" = "1" ]; then
+            printf '[dry-run] chroot %s: build & install seal package manager + Sealfile recipes + self-register in /var/lib/seal/db\n' "${LFS}"
+            return 0
+        fi
+        lfs_chroot "$(run_seal_body)"
+    fi
+    log "Stage 05 complete."
+}
+
+# =============================================================================
+# STAGE 06: RUST-HEAVY LFS USERSPACE + CONFIG_RUST KERNEL HELPER
+# =============================================================================
+run_rust_userspace_body() {
+    cat << 'RUST_BODY_EOF'
+set -eu
+: "${PREFIX:=/usr}"
+: "${DESTDIR:=}"
+: "${RUST_SRC_DIR:=/sources/rust-lfs}"
+: "${JOBS:=$(nproc 2>/dev/null || echo 1)}"
+: "${OFFLINE:=0}"
+: "${PROG_PREFIX:=}"
+: "${BACKUP_GNU:=1}"
+: "${UUTILS_SKIP_UTILS:=hostname kill uptime groups more}"
+: "${WITH_MODERN_CLI:=0}"
+
+fetch_repo() {
+    _name="$1"; _url="$2"; _dst="${RUST_SRC_DIR}/${_name}"
+    if [ ! -d "${_dst}/.git" ] && [ ! -f "${_dst}/Cargo.toml" ]; then
+        mkdir -p "${RUST_SRC_DIR}"
+        git clone --depth 1 "${_url}" "${_dst}"
+    fi
+    printf '%s\n' "${_dst}"
+}
+
+build_cargo() {
+    _dir="$1"; shift
+    (cd "${_dir}" && if [ "${OFFLINE}" = "1" ]; then cargo build --release --offline -j "${JOBS}" "$@"; else cargo build --release -j "${JOBS}" "$@"; fi)
+}
+
+backup_bin() {
+    _t="$1"
+    [ "${BACKUP_GNU}" = "1" ] && [ -z "${DESTDIR}" ] && [ -z "${PROG_PREFIX}" ] || return 0
+    if [ -e "${_t}" ] && [ ! -L "${_t}" ]; then
+        mkdir -p "${PREFIX}/libexec/gnu-backup"
+        _b="$(basename "${_t}")"
+        [ -e "${PREFIX}/libexec/gnu-backup/${_b}" ] || cp -a "${_t}" "${PREFIX}/libexec/gnu-backup/${_b}"
+    fi
+}
+
+inst_bin() {
+    backup_bin "${DESTDIR}${PREFIX}/bin/$2"
+    install -vdm755 "${DESTDIR}${PREFIX}/bin"
+    install -vm755 "$1" "${DESTDIR}${PREFIX}/bin/${PROG_PREFIX}$2"
+}
+
+# 1. uutils/coreutils
+_d="$(fetch_repo uutils-coreutils https://github.com/uutils/coreutils.git)"
+build_cargo "${_d}" --features unix
+(cd "${_d}" && make MULTICALL=y PREFIX="${PREFIX}" DESTDIR="${DESTDIR}" PROG_PREFIX="${PROG_PREFIX}" SKIP_UTILS="${UUTILS_SKIP_UTILS}" install)
+
+# 2. uutils/findutils
+_d="$(fetch_repo uutils-findutils https://github.com/uutils/findutils.git)"
+build_cargo "${_d}" --bin find --bin xargs
+inst_bin "${_d}/target/release/find" find
+inst_bin "${_d}/target/release/xargs" xargs
+
+# 3. uutils/diffutils
+_d="$(fetch_repo uutils-diffutils https://github.com/uutils/diffutils.git)"
+build_cargo "${_d}"
+if [ -x "${_d}/target/release/diffutils" ]; then
+    inst_bin "${_d}/target/release/diffutils" diffutils
+    for _a in diff cmp; do
+        backup_bin "${DESTDIR}${PREFIX}/bin/${_a}"
+        ln -svf "${PROG_PREFIX}diffutils" "${DESTDIR}${PREFIX}/bin/${PROG_PREFIX}${_a}"
+    done
+else
+    for _a in diff cmp; do [ -x "${_d}/target/release/${_a}" ] && inst_bin "${_d}/target/release/${_a}" "${_a}"; done
+fi
+
+# 4. sudo-rs (requires Linux-PAM)
+if [ -f /usr/include/security/pam_appl.h ] || [ -f "${PREFIX}/include/security/pam_appl.h" ]; then
+    _d="$(fetch_repo sudo-rs https://github.com/trifectatechfoundation/sudo-rs.git)"
+    build_cargo "${_d}" --features pam-login
+    inst_bin "${_d}/target/release/sudo" sudo
+    [ -x "${_d}/target/release/su" ] && inst_bin "${_d}/target/release/su" su
+    [ -x "${_d}/target/release/visudo" ] && inst_bin "${_d}/target/release/visudo" visudo
+    if [ "$(id -u)" = "0" ]; then
+        chown root:root "${DESTDIR}${PREFIX}/bin/${PROG_PREFIX}sudo"
+        chmod 4755 "${DESTDIR}${PREFIX}/bin/${PROG_PREFIX}sudo"
+        [ -f "${DESTDIR}${PREFIX}/bin/${PROG_PREFIX}su" ] && chown root:root "${DESTDIR}${PREFIX}/bin/${PROG_PREFIX}su" && chmod 4755 "${DESTDIR}${PREFIX}/bin/${PROG_PREFIX}su"
+    fi
+    if [ ! -e "${DESTDIR}/etc/sudoers" ]; then
+        install -vdm755 "${DESTDIR}/etc/sudoers.d"
+        printf 'Defaults env_reset\nroot ALL=(ALL:ALL) ALL\n%%wheel ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n' > "${DESTDIR}/etc/sudoers"
+        chmod 0440 "${DESTDIR}/etc/sudoers"
+    fi
+else
+    echo "warning: Linux-PAM headers missing; skipping sudo-rs" >&2
+fi
+
+# 5. ntpd-rs
+_d="$(fetch_repo ntpd-rs https://github.com/pendulum-project/ntpd-rs.git)"
+build_cargo "${_d}"
+inst_bin "${_d}/target/release/ntp-daemon" ntp-daemon
+inst_bin "${_d}/target/release/ntp-ctl" ntp-ctl
+[ -x "${_d}/target/release/ntp-metrics-exporter" ] && inst_bin "${_d}/target/release/ntp-metrics-exporter" ntp-metrics-exporter
+if [ ! -e "${DESTDIR}/etc/ntpd-rs/ntp.toml" ]; then
+    install -vdm755 "${DESTDIR}/etc/ntpd-rs"
+    printf '[observability]\nobservation-path = "/run/ntpd-rs/observe"\n\n[[source]]\nmode = "pool"\naddress = "pool.ntp.org"\n\n[synchronization]\nminimum-agreeing-sources = 2\n' > "${DESTDIR}/etc/ntpd-rs/ntp.toml"
+fi
+
+# 6. Optional modern Rust CLI (ripgrep, fd, bat, eza)
+if [ "${WITH_MODERN_CLI}" = "1" ]; then
+    for _spec in "ripgrep:https://github.com/BurntSushi/ripgrep.git:rg" "fd:https://github.com/sharkdp/fd.git:fd" "bat:https://github.com/sharkdp/bat.git:bat" "eza:https://github.com/eza-community/eza.git:eza"; do
+        _n="${_spec%%:*}"; _rest="${_spec#*:}"; _u="${_rest%:*}"; _b="${_rest##*:}"
+        _d="$(fetch_repo "${_n}" "${_u}")"
+        build_cargo "${_d}"
+        inst_bin "${_d}/target/release/${_b}" "${_b}"
+    done
+fi
+RUST_BODY_EOF
+}
+
+stage_rust() {
+    [ "${WITH_RUST_LFS}" = "1" ] || {
+        log "Stage 06: Skipping Rust-heavy LFS userspace (--no-rust-lfs)."
+        return 0
+    }
+    log "Stage 06: Building Rust-heavy LFS userspace (uutils, sudo-rs, ntpd-rs; WITH_MODERN_CLI=${WITH_MODERN_CLI})"
+    if [ "${LIVE_HOST}" = "1" ]; then
+        if [ "${DRY_RUN}" = "1" ]; then
+            printf '[dry-run] execute Rust userspace builds directly on live host (PREFIX=%s DESTDIR=%s)\n' "${PREFIX}" "${DESTDIR}"
+            return 0
+        fi
+        sh -eu -c "$(run_rust_userspace_body)"
+    else
+        require_root
+        if [ "${DRY_RUN}" = "1" ]; then
+            printf '[dry-run] extract kernel/{rust-lfs.config,rust-kernel-lfs.sh} -> %s/usr/local/share/rust-lfs/kernel\n' "${LFS}"
+            printf '[dry-run] chroot %s: build uutils-coreutils, uutils-findutils, uutils-diffutils, sudo-rs, ntpd-rs (WITH_MODERN_CLI=%s)\n' "${LFS}" "${WITH_MODERN_CLI}"
+            return 0
+        fi
+        extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
+        install -vdm755 "${LFS}/usr/local/share/rust-lfs/kernel"
+        cp -a "${LFS}/opt/src/lfs-peloader/kernel/." "${LFS}/usr/local/share/rust-lfs/kernel/"
+        lfs_chroot "$(run_rust_userspace_body)"
+    fi
+    log "Stage 06 complete."
+}
+
+# =============================================================================
+# STAGE 07: EMBEDDED RUST PE32+ LOADER (peloader + peloader-gui + binfmt_misc)
+# =============================================================================
+run_peloader_body() {
+    cat << 'PELOADER_BODY_EOF'
+set -eu
+: "${SRC_ROOT:=/opt/src/lfs-peloader}"
+: "${PREFIX:=/usr}"
+: "${DESTDIR:=}"
+: "${WITH_PELOADER_GUI:=1}"
+
+# Build & install peloader (+ peloader-gui) via `seal` when available, else directly
+if [ -z "${DESTDIR}" ] && command -v seal >/dev/null 2>&1 && [ -f "${SRC_ROOT}/seal/recipes/peloader/Sealfile" ]; then
+    mkdir -p /var/cache/seal
+    SEAL_REPO_ROOT="${SRC_ROOT}" seal build "${SRC_ROOT}/seal/recipes/peloader/Sealfile" --out-dir /var/cache/seal --install
+    if [ "${WITH_PELOADER_GUI}" = "1" ]; then
+        SEAL_REPO_ROOT="${SRC_ROOT}" seal build "${SRC_ROOT}/seal/recipes/peloader-gui/Sealfile" --out-dir /var/cache/seal --install
+    fi
+    exit 0
+fi
+
+# Direct fallback build (zero external crates -> offline)
+mkdir -p "${SRC_ROOT}/peloader/target/release"
+if command -v cargo >/dev/null 2>&1; then
+    (cd "${SRC_ROOT}/peloader" && cargo build --release --offline)
+else
+    rustc --edition 2021 -O "${SRC_ROOT}/peloader/src/main.rs" -o "${SRC_ROOT}/peloader/target/release/peloader"
+fi
+
+install -vdm755 "${DESTDIR}${PREFIX}/bin" "${DESTDIR}${PREFIX}/lib/binfmt.d" "${DESTDIR}/etc/rc.d/init.d"
+install -vm755 "${SRC_ROOT}/peloader/target/release/peloader" "${DESTDIR}${PREFIX}/bin/peloader"
+install -vm644 "${SRC_ROOT}/lfs-pkg/peloader-binfmt.conf" "${DESTDIR}${PREFIX}/lib/binfmt.d/peloader.conf"
+install -vm755 "${SRC_ROOT}/lfs-pkg/init.d/peloader-binfmt" "${DESTDIR}/etc/rc.d/init.d/peloader-binfmt"
+
+# Generate bundled test PE32+ .exe binaries
+if command -v python3 >/dev/null 2>&1 && [ -f "${SRC_ROOT}/tools/gen_test_pe.py" ]; then
+    install -vdm755 "${DESTDIR}${PREFIX}/share/peloader/examples"
+    python3 "${SRC_ROOT}/tools/gen_test_pe.py" "${DESTDIR}${PREFIX}/share/peloader/examples"
+    chmod 755 "${DESTDIR}${PREFIX}/share/peloader/examples"/*.exe || true
+fi
+
+# Build peloader-gui (X11 Win32 user32/gdi32 backend plugin)
+if [ "${WITH_PELOADER_GUI}" = "1" ]; then
+    mkdir -p "${SRC_ROOT}/peloader-gui/target/release"
+    if command -v cargo >/dev/null 2>&1; then
+        (cd "${SRC_ROOT}/peloader-gui" && cargo build --release --offline)
+    else
+        rustc --edition 2021 --crate-type cdylib -O -l X11 \
+            "${SRC_ROOT}/peloader-gui/src/lib.rs" -o "${SRC_ROOT}/peloader-gui/target/release/libpeloader_gui.so"
+    fi
+    install -vdm755 "${DESTDIR}${PREFIX}/lib/peloader" "${DESTDIR}${PREFIX}/share/applications"
+    install -vm755 "${SRC_ROOT}/peloader-gui/target/release/libpeloader_gui.so" "${DESTDIR}${PREFIX}/lib/peloader/libpeloader_gui.so"
+    install -vm644 "${SRC_ROOT}/lfs-pkg/peloader.desktop" "${DESTDIR}${PREFIX}/share/applications/peloader.desktop"
+fi
+PELOADER_BODY_EOF
+}
+
+stage_peloader() {
+    [ "${WITH_PELOADER}" = "1" ] || {
+        log "Stage 07: Skipping peloader (--no-peloader)."
+        return 0
+    }
+    log "Stage 07: Extracting & building embedded Rust PE32+ loader (GUI=${WITH_PELOADER_GUI})..."
+    if [ "${LIVE_HOST}" = "1" ]; then
+        _stage_src="${LFS_WORK}/peloader-src"
+        extract_embedded_sources "${_stage_src}"
+        if [ "${DRY_RUN}" = "1" ]; then
+            printf '[dry-run] build & install peloader (+ peloader-gui=%s) on live host (PREFIX=%s DESTDIR=%s)\n' \
+                "${WITH_PELOADER_GUI}" "${PREFIX}" "${DESTDIR}"
+            return 0
+        fi
+        SRC_ROOT="${_stage_src}" PREFIX="${PREFIX}" DESTDIR="${DESTDIR}" WITH_PELOADER_GUI="${WITH_PELOADER_GUI}" \
+            sh -eu -c "$(run_peloader_body)"
+    else
+        require_root
+        extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
+        if [ "${DRY_RUN}" = "1" ]; then
+            printf '[dry-run] chroot %s: build & install peloader + peloader-gui (%s) + binfmt_misc + test .exe binaries\n' \
+                "${LFS}" "${WITH_PELOADER_GUI}"
+            return 0
+        fi
+        lfs_chroot "$(run_peloader_body)"
+    fi
+    log "Stage 07 complete."
+}
+
+# =============================================================================
+# EMBEDDED RUST PE LOADER + KERNEL CONFIG SOURCES (PLAINTEXT)
+# =============================================================================
+'''
+
+SCRIPT_FOOTER = r'''
+# =============================================================================
+# MAIN PIPELINE DISPATCH
+# =============================================================================
+trap unmount_vkfs EXIT INT TERM
+
+log "LFS=${LFS} INIT=${LFS_INIT} JOBS=${JOBS} SEAL=${WITH_SEAL} RUST_LFS=${WITH_RUST_LFS} PELOADER=${WITH_PELOADER} GUI=${WITH_PELOADER_GUI} LIVE=${LIVE_HOST} DRY_RUN=${DRY_RUN}"
+
+run_stage() {
+    case "$1" in
+        host)     stage_host ;;
+        fetch)    stage_fetch ;;
+        lfs)      stage_lfs ;;
+        deps)     stage_deps ;;
+        plasma)   stage_plasma ;;
+        seal)     stage_seal ;;
+        rust)     stage_rust ;;
+        peloader) stage_peloader ;;
+        *)        die "unknown stage '$1' (expected host, fetch, lfs, deps, plasma, seal, rust, or peloader)" ;;
+    esac
+}
+
+if [ -n "${ONLY_STAGE}" ]; then
+    run_stage "${ONLY_STAGE}"
+else
+    for _st in host fetch lfs deps plasma seal rust peloader; do
+        run_stage "${_st}"
+    done
+fi
+
+log "All requested stages finished."
+'''
+
+
+def main():
+    embedded = emit_embedded_files_fn()
+    full_script = SCRIPT_HEADER + "\n" + embedded + "\n" + SCRIPT_FOOTER
+    with open(OUT_PATH, "w", encoding="utf-8") as f:
+        f.write(full_script)
+    os.chmod(OUT_PATH, os.stat(OUT_PATH).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    line_count = len(full_script.splitlines())
+    size_kb = len(full_script.encode("utf-8")) / 1024.0
+    print(f"Generated {OUT_PATH} ({line_count} lines, {size_kb:.1f} KiB, {len(EMBED_FILES)} embedded files)")
+
+
+if __name__ == "__main__":
+    main()

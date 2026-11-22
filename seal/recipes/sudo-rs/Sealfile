@@ -1,0 +1,16 @@
+name=sudo-rs
+version=0.0.0-git
+release=1
+arch=x86_64
+description="Memory-safe Rust implementation of sudo, su, and visudo"
+depends=""
+
+build() {
+    SRC="${RUST_SRC_DIR:-/sources/rust-lfs}/sudo-rs"
+    [ -d "${SRC}" ] || git clone --depth 1 https://github.com/trifectatechfoundation/sudo-rs.git "${SRC}"
+    (cd "${SRC}" && cargo build --release -j "${JOBS}" --features pam-login)
+    install -vdm755 "${DESTDIR}${PREFIX}/bin"
+    install -vm4755 "${SRC}/target/release/sudo" "${DESTDIR}${PREFIX}/bin/sudo"
+    [ -x "${SRC}/target/release/su" ] && install -vm4755 "${SRC}/target/release/su" "${DESTDIR}${PREFIX}/bin/su"
+    [ -x "${SRC}/target/release/visudo" ] && install -vm755 "${SRC}/target/release/visudo" "${DESTDIR}${PREFIX}/bin/visudo"
+}

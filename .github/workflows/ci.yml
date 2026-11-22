@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install X11 development headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev xz-utils
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build and unit-test seal package manager
+        run: |
+          cd seal
+          cargo test --offline
+          cargo build --release --offline
+
+      - name: End-to-end test seal pack / install / verify / owns / remove
+        run: |
+          SEAL="$PWD/seal/target/release/seal"
+          TMP="$(mktemp -d)"
+          mkdir -p "$TMP/stage/usr/bin" "$TMP/root"
+          printf '#!/bin/sh\necho hello-seal\n' > "$TMP/stage/usr/bin/hello-seal"
+          chmod 755 "$TMP/stage/usr/bin/hello-seal"
+          "$SEAL" pack "$TMP/stage" --name hello-seal --version 1.0.0 --desc "CI smoke test" -o "$TMP/hello-seal.seal.tar.xz"
+          "$SEAL" --root "$TMP/root" install "$TMP/hello-seal.seal.tar.xz"
+          "$SEAL" --root "$TMP/root" list
+          "$SEAL" --root "$TMP/root" info hello-seal
+          "$SEAL" --root "$TMP/root" owns /usr/bin/hello-seal
+          "$SEAL" --root "$TMP/root" verify
+          "$SEAL" resolve seal/recipes peloader-gui
+          "$SEAL" --root "$TMP/root" remove hello-seal
+          rm -rf "$TMP"
+
+      - name: Build peloader and peloader-gui (offline)
+        run: |
+          (cd peloader && cargo build --release --offline)
+          (cd peloader-gui && cargo build --release --offline)
+
+      - name: Run PE32+ console and headless MessageBoxA smoke tests
+        run: |
+          python3 tools/gen_test_pe.py tests
+          ./peloader/target/release/peloader --info tests/hello_console.exe
+          ./peloader/target/release/peloader --trace tests/hello_console.exe
+          ./peloader/target/release/peloader --headless tests/hello_msgbox.exe
+
+      - name: Validate shell scripts and all-in-one bundle
+        run: |
+          python3 tools/bundle_all_in_one.py
+          sh -n build-lfs-plasma-all-in-one.sh
+          bash -n build-lfs-plasma-all-in-one.sh
+          ./build-lfs-plasma-all-in-one.sh --lfs /mnt/lfs --init systemd --dry-run > /dev/null
+          for s in lfs-pkg/*.sh lfs-pkg/init.d/* rust-lfs/*.sh rust-lfs/lib/*.sh rust-lfs/packages/*.sh rust-lfs/kernel/*.sh lfs-plasma/*.sh lfs-plasma/lib/*.sh seal/recipes/*/Sealfile; do
+            sh -n "$s"
+          done
+
+      - name: Build release source tarballs
+        run: make dist
+
+      - name: Upload source tarballs
+        uses: actions/upload-artifact@v4
+        with:
+          name: lfs-release-tarballs
+          path: dist/*.tar.xz

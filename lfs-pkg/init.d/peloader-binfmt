@@ -1,0 +1,63 @@
+#!/bin/sh
+########################################################################
+# Begin /etc/rc.d/init.d/peloader-binfmt
+#
+# Description : Register Windows PE ("MZ") binfmt_misc handler for LFS
+#
+########################################################################
+
+### BEGIN INIT INFO
+# Provides:            peloader-binfmt
+# Required-Start:      $local_fs
+# Required-Stop:       $local_fs
+# Default-Start:       3 4 5
+# Default-Stop:        0 1 2 6
+# Short-Description:   Register peloader in kernel binfmt_misc
+### END INIT INFO
+
+BINFMT_DIR="/proc/sys/fs/binfmt_misc"
+ENTRY_NAME="PE64"
+REGISTER_RULE=":${ENTRY_NAME}:M::MZ::/usr/bin/peloader:"
+
+case "${1}" in
+    start)
+        if [ ! -d "${BINFMT_DIR}" ]; then
+            echo "peloader-binfmt: kernel CONFIG_BINFMT_MISC is not enabled" >&2
+            exit 1
+        fi
+        if [ ! -f "${BINFMT_DIR}/register" ]; then
+            mount -t binfmt_misc binfmt_misc "${BINFMT_DIR}" || exit 1
+        fi
+        if [ -f "${BINFMT_DIR}/${ENTRY_NAME}" ]; then
+            echo -1 > "${BINFMT_DIR}/${ENTRY_NAME}"
+        fi
+        echo "${REGISTER_RULE}" > "${BINFMT_DIR}/register"
+        echo "Registered binfmt_misc handler '${ENTRY_NAME}' -> /usr/bin/peloader"
+        ;;
+
+    stop)
+        if [ -f "${BINFMT_DIR}/${ENTRY_NAME}" ]; then
+            echo -1 > "${BINFMT_DIR}/${ENTRY_NAME}"
+            echo "Unregistered binfmt_misc handler '${ENTRY_NAME}'"
+        fi
+        ;;
+
+    status)
+        if [ -f "${BINFMT_DIR}/${ENTRY_NAME}" ]; then
+            cat "${BINFMT_DIR}/${ENTRY_NAME}"
+        else
+            echo "peloader-binfmt is not registered"
+            exit 3
+        fi
+        ;;
+
+    restart)
+        "${0}" stop
+        "${0}" start
+        ;;
+
+    *)
+        echo "Usage: ${0} {start|stop|restart|status}"
+        exit 1
+        ;;
+esac

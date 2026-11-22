@@ -1,0 +1,15 @@
+[package]
+name = "seal"
+version = "0.1.0"
+edition = "2021"
+description = "seal — Lightweight, zero-dependency Rust package manager for Linux From Scratch (LFS)"
+license = "MIT"
+
+[[bin]]
+name = "seal"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 2
+lto = false
+strip = false

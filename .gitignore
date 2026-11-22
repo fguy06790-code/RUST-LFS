@@ -1,0 +1,14 @@
+# Rust build outputs
+**/target/
+Cargo.lock
+
+# Generated distribution tarballs & staging directories
+dist/
+*.seal.tar.xz
+
+# Editor & OS clutter
+.DS_Store
+*.swp
+*~
+__pycache__/
+*.pyc

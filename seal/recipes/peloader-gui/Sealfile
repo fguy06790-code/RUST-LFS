@@ -1,0 +1,21 @@
+name=peloader-gui
+version=0.1.0
+release=1
+arch=x86_64
+description="X11 graphical Win32 (user32/gdi32) backend plugin for peloader"
+depends="peloader"
+
+build() {
+    REPO_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}"
+    if command -v cargo >/dev/null 2>&1; then
+        (cd "${REPO_ROOT}/peloader-gui" && cargo build --release --offline --target-dir "${BUILDDIR}/target")
+        LIB="${BUILDDIR}/target/release/libpeloader_gui.so"
+    else
+        rustc --edition 2021 --crate-type cdylib -O -l X11 \
+            "${REPO_ROOT}/peloader-gui/src/lib.rs" -o "${BUILDDIR}/libpeloader_gui.so"
+        LIB="${BUILDDIR}/libpeloader_gui.so"
+    fi
+    install -vdm755 "${DESTDIR}${PREFIX}/lib/peloader" "${DESTDIR}${PREFIX}/share/applications"
+    install -vm755 "${LIB}" "${DESTDIR}${PREFIX}/lib/peloader/libpeloader_gui.so"
+    install -vm644 "${REPO_ROOT}/lfs-pkg/peloader.desktop" "${DESTDIR}${PREFIX}/share/applications/peloader.desktop"
+}

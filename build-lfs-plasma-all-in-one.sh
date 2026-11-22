@@ -1,0 +1,6324 @@
+#!/bin/sh
+# =============================================================================
+# build-lfs-plasma-all-in-one.sh
+#
+# Single self-contained build script for:
+#   1. Host OS build dependencies + LFS Chapter 2 version-check (FIRST)
+#   2. Official LFS wget-list/md5sums + jhalfs + BLFS XML book download
+#   3. Base Linux From Scratch (LFS Chapters 4-8 via jhalfs)
+#   4. ALL BLFS KDE Plasma 6 dependencies FIRST (Layers 1 -> 4):
+#        PAM/Shadow/D-Bus/elogind/Polkit -> Wayland/Mesa/Xorg/Xwayland ->
+#        PipeWire/WirePlumber/FFmpeg/Boost/NetworkManager/UPower/UDisks2 ->
+#        Qt6/ECM/Phonon/Polkit-Qt-1/QCA/QCoro/Plasma-Wayland-Protocols
+#   5. KDE Frameworks 6 (KF6) + KDE Plasma 6 + SDDM + Konsole/Dolphin/Kate
+#   6. Rust-heavy LFS userspace (uutils-coreutils, findutils, diffutils,
+#      sudo-rs, ntpd-rs, optional ripgrep/fd/bat/eza) + CONFIG_RUST kernel helper
+#   7. Embedded Rust x86-64 Windows PE32+ loader (`peloader` + `peloader-gui`
+#      X11 Win32 plugin + binfmt_misc + .desktop + test PE32+ executables)
+#
+# Zero external helper files required — copy this single script anywhere and run.
+# =============================================================================
+
+set -eu
+
+# -----------------------------------------------------------------------------
+# Configuration Defaults (override via CLI flags or environment variables)
+# -----------------------------------------------------------------------------
+: "${LFS:=/mnt/lfs}"
+: "${LFS_TGT:=x86_64-lfs-linux-gnu}"
+: "${LFS_INIT:=systemd}"          # systemd or sysv
+: "${KF6_PREFIX:=/usr}"
+: "${QT6DIR:=/opt/qt6}"
+: "${PREFIX:=/usr}"
+: "${DESTDIR:=}"
+: "${JOBS:=$(nproc 2>/dev/null || echo 1)}"
+: "${MAKEFLAGS:=-j${JOBS}}"
+: "${LFS_WORK:=/var/tmp/lfs-plasma-work}"
+: "${RUST_SRC_DIR:=/sources/rust-lfs}"
+: "${UUTILS_SKIP_UTILS:=hostname kill uptime groups more}"
+: "${PROG_PREFIX:=}"
+: "${BACKUP_GNU:=1}"
+: "${OFFLINE:=0}"
+: "${DRY_RUN:=0}"
+: "${AUTO_BUILD:=0}"
+: "${SKIP_HOST_DEPS:=0}"
+: "${WITH_RUST_LFS:=1}"
+: "${WITH_MODERN_CLI:=0}"
+: "${WITH_SEAL:=1}"
+: "${WITH_PELOADER:=1}"
+: "${WITH_PELOADER_GUI:=1}"
+: "${LIVE_HOST:=0}"               # Set 1 (--live) to run seal/rust/peloader directly on host instead of chroot
+
+ONLY_STAGE=""
+
+export LFS LFS_TGT LFS_INIT KF6_PREFIX QT6DIR PREFIX DESTDIR JOBS MAKEFLAGS
+
+usage() {
+    cat << 'EOF'
+build-lfs-plasma-all-in-one.sh — Single-file LFS + Dependencies-First KDE Plasma 6 + seal + Rust Stack Builder
+
+USAGE:
+    ./build-lfs-plasma-all-in-one.sh [OPTIONS]
+
+OPTIONS:
+    --lfs <path>            Target LFS mountpoint (default: /mnt/lfs)
+    --init <systemd|sysv>   Init system for LFS/BLFS (default: systemd)
+    --jobs <N>              Parallel build jobs (default: nproc)
+    --only-stage <stage>    Run one stage: host | fetch | lfs | deps | plasma | seal | rust | peloader
+    --skip-host-deps        Skip host OS package manager install in stage 00
+    --no-seal               Skip building/installing the `seal` Rust package manager
+    --no-rust-lfs           Skip uutils / sudo-rs / ntpd-rs stage
+    --modern-cli            Also build ripgrep, fd, bat, and eza in rust stage
+    --no-peloader           Skip embedded Rust PE32+ loader (peloader + peloader-gui)
+    --no-peloader-gui       Build console peloader only (skip X11 libpeloader_gui.so)
+    --prog-prefix <pfx>     Prefix Rust coreutils/findutils/diffutils binaries (e.g. uu-)
+    --prefix <path>         Prefix for seal/rust/peloader installs (default: /usr)
+    --destdir <path>        Staging root for --live seal/rust/peloader installs
+    --live                  Run seal/rust/peloader stage directly on current OS instead of $LFS chroot
+    --offline               Pass --offline to Cargo where supported
+    --yes                   Confirm full non-interactive LFS build into $LFS (AUTO_BUILD=1)
+    --dry-run               Print every command without modifying host or disk
+    -h, --help              Show this help message
+
+STAGES (strict dependency-first order):
+    00 host      Install host build tools & run LFS Chapter 2 version-check
+    01 fetch     Download official LFS wget-list/md5sums, jhalfs & BLFS XML book
+    02 lfs       Build base LFS Chapters 4-8 via jhalfs + mount VKFS
+    03 deps      Install ALL BLFS Plasma dependencies FIRST (Layers 1 -> 4) & verify pkg-config
+    04 plasma    Build KDE Frameworks 6 -> KDE Plasma 6 -> SDDM -> Konsole/Dolphin/Kate
+    05 seal      Extract & build embedded `seal` Rust package manager + Sealfile recipes
+    06 rust      Build Rust userspace (uutils, sudo-rs, ntpd-rs) + install CONFIG_RUST kernel helper
+    07 peloader  Build & pack Rust PE32+ loader + X11 GUI plugin (registered via `seal` when available)
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --lfs)              LFS="${2:?--lfs requires a path}"; shift 2 ;;
+        --init)             LFS_INIT="${2:?--init requires systemd or sysv}"; shift 2 ;;
+        --jobs)             JOBS="${2:?--jobs requires a number}"; MAKEFLAGS="-j${JOBS}"; shift 2 ;;
+        --only-stage)       ONLY_STAGE="${2:?--only-stage requires a stage}"; shift 2 ;;
+        --skip-host-deps)   SKIP_HOST_DEPS=1; shift ;;
+        --no-seal)          WITH_SEAL=0; shift ;;
+        --no-rust-lfs)      WITH_RUST_LFS=0; shift ;;
+        --modern-cli)       WITH_MODERN_CLI=1; shift ;;
+        --no-peloader)      WITH_PELOADER=0; shift ;;
+        --no-peloader-gui)  WITH_PELOADER_GUI=0; shift ;;
+        --prog-prefix)      PROG_PREFIX="${2:?--prog-prefix requires a value}"; shift 2 ;;
+        --prefix)           PREFIX="${2:?--prefix requires a path}"; shift 2 ;;
+        --destdir)          DESTDIR="${2:?--destdir requires a path}"; shift 2 ;;
+        --live)             LIVE_HOST=1; shift ;;
+        --offline)          OFFLINE=1; shift ;;
+        --yes)              AUTO_BUILD=1; shift ;;
+        --dry-run)          DRY_RUN=1; shift ;;
+        -h|--help)          usage; exit 0 ;;
+        *)                  printf 'error: unknown option: %s (try --help)\n' "$1" >&2; exit 2 ;;
+    esac
+done
+
+case "${LFS_INIT}" in
+    systemd|sysv) ;;
+    *) printf 'error: invalid --init "%s" (expected systemd or sysv)\n' "${LFS_INIT}" >&2; exit 2 ;;
+esac
+
+# -----------------------------------------------------------------------------
+# Logging & Execution Helpers
+# -----------------------------------------------------------------------------
+log() {
+    printf '==> [lfs-aio] %s\n' "$*" >&2
+}
+
+warn() {
+    printf 'warning: [lfs-aio] %s\n' "$*" >&2
+}
+
+die() {
+    printf 'error: [lfs-aio] %s\n' "$*" >&2
+    exit 1
+}
+
+run_cmd() {
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] %s\n' "$*"
+        return 0
+    fi
+    "$@"
+}
+
+require_root() {
+    [ "${DRY_RUN}" = "1" ] && return 0
+    [ "$(id -u)" = "0" ] || die "this stage must run as root (try sudo -E)"
+}
+
+mount_vkfs() {
+    log "Mounting virtual kernel filesystems under ${LFS}"
+    run_cmd mkdir -pv "${LFS}/dev" "${LFS}/proc" "${LFS}/sys" "${LFS}/run"
+    [ "${DRY_RUN}" = "1" ] && return 0
+    mountpoint -q "${LFS}/dev"     || mount -v --bind /dev "${LFS}/dev"
+    mountpoint -q "${LFS}/dev/pts" || mount -vt devpts devpts -o gid=5,mode=0620 "${LFS}/dev/pts"
+    mountpoint -q "${LFS}/proc"    || mount -vt proc proc "${LFS}/proc"
+    mountpoint -q "${LFS}/sys"     || mount -vt sysfs sysfs "${LFS}/sys"
+    mountpoint -q "${LFS}/run"     || mount -vt tmpfs tmpfs "${LFS}/run"
+}
+
+unmount_vkfs() {
+    [ "${DRY_RUN}" = "1" ] && return 0
+    [ -d "${LFS}" ] || return 0
+    for mp in "${LFS}/dev/pts" "${LFS}/dev" "${LFS}/run" "${LFS}/proc" "${LFS}/sys"; do
+        mountpoint -q "${mp}" 2>/dev/null && umount -l "${mp}" || true
+    done
+}
+
+lfs_chroot() {
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] chroot %s /usr/bin/env -i ... /bin/bash -lc %s\n' "${LFS}" "$1"
+        return 0
+    fi
+    mount_vkfs
+    chroot "${LFS}" /usr/bin/env -i \
+        HOME=/root \
+        TERM="${TERM:-xterm-256color}" \
+        PS1='(lfs chroot) \u:\w\$ ' \
+        PATH="/usr/bin:/usr/sbin:${QT6DIR}/bin:/usr/local/bin:/root/.cargo/bin" \
+        KF6_PREFIX="${KF6_PREFIX}" \
+        QT6DIR="${QT6DIR}" \
+        PREFIX="${PREFIX}" \
+        MAKEFLAGS="${MAKEFLAGS}" \
+        JOBS="${JOBS}" \
+        LFS_INIT="${LFS_INIT}" \
+        PROG_PREFIX="${PROG_PREFIX}" \
+        BACKUP_GNU="${BACKUP_GNU}" \
+        OFFLINE="${OFFLINE}" \
+        UUTILS_SKIP_UTILS="${UUTILS_SKIP_UTILS}" \
+        WITH_MODERN_CLI="${WITH_MODERN_CLI}" \
+        WITH_PELOADER_GUI="${WITH_PELOADER_GUI}" \
+        RUST_SRC_DIR="${RUST_SRC_DIR}" \
+        /bin/bash -lc "$1"
+}
+
+# =============================================================================
+# STAGE 00: HOST DEPENDENCIES FIRST + LFS CHAPTER 2 VERSION CHECK
+# =============================================================================
+stage_host() {
+    require_root
+    if [ "${SKIP_HOST_DEPS}" != "1" ]; then
+        if command -v apt-get >/dev/null 2>&1; then
+            log "Stage 00: Installing Debian/Ubuntu host build dependencies (apt-get)..."
+            run_cmd apt-get update
+            run_cmd apt-get install -y \
+                bash binutils bison build-essential gawk gcc g++ grep gzip m4 make \
+                patch perl python3 sed tar texinfo xz-utils zstd bzip2 coreutils \
+                diffutils findutils wget curl git ca-certificates \
+                libxml2-utils xsltproc docbook-xsl cmake meson ninja-build pkg-config \
+                libncurses-dev libssl-dev bc rsync parted dosfstools e2fsprogs
+        elif command -v dnf >/dev/null 2>&1; then
+            log "Stage 00: Installing Fedora/RHEL host build dependencies (dnf)..."
+            run_cmd dnf install -y \
+                bash binutils bison gcc gcc-c++ gawk grep gzip m4 make patch perl \
+                python3 sed tar texinfo xz zstd bzip2 coreutils diffutils findutils \
+                wget curl git ca-certificates libxml2 libxslt docbook-style-xsl \
+                cmake meson ninja-build pkgconf-pkg-config ncurses-devel openssl-devel \
+                bc rsync parted dosfstools e2fsprogs
+        elif command -v pacman >/dev/null 2>&1; then
+            log "Stage 00: Installing Arch Linux host build dependencies (pacman)..."
+            run_cmd pacman -Sy --needed --noconfirm \
+                base-devel bash binutils bison gawk gcc grep gzip m4 make patch perl \
+                python sed tar texinfo xz zstd bzip2 coreutils diffutils findutils \
+                wget curl git ca-certificates libxml2 libxslt docbook-xsl \
+                cmake meson ninja pkgconf ncurses openssl bc rsync parted dosfstools e2fsprogs
+        elif command -v zypper >/dev/null 2>&1; then
+            log "Stage 00: Installing openSUSE host build dependencies (zypper)..."
+            run_cmd zypper install -y \
+                bash binutils bison gcc gcc-c++ gawk grep gzip m4 make patch perl \
+                python3 sed tar texinfo xz zstd bzip2 coreutils diffutils findutils \
+                wget curl git ca-certificates libxml2-tools libxslt-tools docbook-xsl-stylesheets \
+                cmake meson ninja pkg-config ncurses-devel libopenssl-devel bc rsync \
+                parted dosfstools e2fsprogs
+        else
+            warn "Unknown host package manager; skipping auto-install and running version check."
+        fi
+
+        if [ -L /bin/sh ] && [ "$(readlink -f /bin/sh)" != "/bin/bash" ] && [ "$(readlink -f /bin/sh)" != "/usr/bin/bash" ]; then
+            if [ -x /bin/bash ]; then
+                warn "/bin/sh points to $(readlink -f /bin/sh); LFS requires bash."
+                if [ "${DRY_RUN}" = "1" ] || [ "${AUTO_BUILD}" = "1" ]; then
+                    run_cmd ln -sf /bin/bash /bin/sh
+                fi
+            fi
+        fi
+
+        if [ "${WITH_RUST_LFS}" = "1" ] || [ "${WITH_PELOADER}" = "1" ]; then
+            if ! command -v cargo >/dev/null 2>&1; then
+                log "Stage 00: Installing host Rust toolchain via rustup..."
+                if [ "${DRY_RUN}" = "1" ]; then
+                    printf '[dry-run] curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y\n'
+                else
+                    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+                    # shellcheck disable=SC1091
+                    [ -f "${HOME}/.cargo/env" ] && . "${HOME}/.cargo/env"
+                fi
+            fi
+        fi
+    else
+        log "Stage 00: Skipping host package install (--skip-host-deps)."
+    fi
+
+    log "Stage 00: Running LFS Chapter 2 host tool verification..."
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] verify bash, binutils, bison, coreutils, diffutils, findutils, gawk, gcc, g++, grep, gzip, m4, make, patch, perl, python3, sed, tar, makeinfo, xz, xsltproc, cmake, meson, ninja, git\n'
+        return 0
+    fi
+
+    _fail=0
+    for _tool in bash ld bison chown diff find gawk gcc g++ grep gzip m4 make patch perl python3 sed tar makeinfo xz xsltproc cmake meson ninja git; do
+        if command -v "${_tool}" >/dev/null 2>&1; then
+            printf '  OK  %s\n' "${_tool}"
+        else
+            printf '  MISSING: %s\n' "${_tool}" >&2
+            _fail=1
+        fi
+    done
+    [ "${_fail}" = "0" ] || die "Host prerequisites incomplete; install missing tools above."
+    log "Stage 00 complete."
+}
+
+# =============================================================================
+# STAGE 01: FETCH OFFICIAL LFS + BLFS SOURCES & VERIFY MD5SUMS
+# =============================================================================
+stage_fetch() {
+    require_root
+    if [ "${LFS_INIT}" = "systemd" ]; then
+        _lfs_dl="https://www.linuxfromscratch.org/lfs/downloads/stable-systemd"
+    else
+        _lfs_dl="https://www.linuxfromscratch.org/lfs/downloads/stable"
+    fi
+
+    log "Stage 01: Preparing ${LFS}/sources and ${LFS_WORK}"
+    run_cmd mkdir -pv "${LFS}/sources" "${LFS_WORK}"
+    run_cmd chmod -v a+wt "${LFS}/sources"
+
+    log "Stage 01: Fetching official LFS (${LFS_INIT}) wget-list & md5sums from ${_lfs_dl}"
+    run_cmd wget -c -O "${LFS}/sources/wget-list" "${_lfs_dl}/wget-list"
+    run_cmd wget -c -O "${LFS}/sources/md5sums" "${_lfs_dl}/md5sums"
+    run_cmd wget --input-file="${LFS}/sources/wget-list" --continue --directory-prefix="${LFS}/sources"
+
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] (cd %s/sources && md5sum -c md5sums)\n' "${LFS}"
+    else
+        (cd "${LFS}/sources" && md5sum -c md5sums)
+    fi
+
+    log "Stage 01: Fetching official jhalfs + BLFS XML book..."
+    if [ -d "${LFS_WORK}/jhalfs/.git" ]; then
+        run_cmd git -C "${LFS_WORK}/jhalfs" pull --ff-only
+    else
+        run_cmd git clone --depth 1 "https://git.linuxfromscratch.org/jhalfs.git" "${LFS_WORK}/jhalfs"
+    fi
+
+    if [ -d "${LFS_WORK}/blfs-book/.git" ]; then
+        run_cmd git -C "${LFS_WORK}/blfs-book" pull --ff-only
+    else
+        run_cmd git clone --depth 1 "https://git.linuxfromscratch.org/blfs.git" "${LFS_WORK}/blfs-book"
+    fi
+    log "Stage 01 complete."
+}
+
+# =============================================================================
+# STAGE 02: BUILD BASE LFS (CHAPTERS 4-8 VIA JHALFS)
+# =============================================================================
+stage_lfs() {
+    require_root
+    if [ ! -d "${LFS}" ]; then
+        if [ "${DRY_RUN}" = "1" ]; then
+            warn "${LFS} does not exist yet (continuing because DRY_RUN=1)"
+        else
+            die "Mount your target LFS partition at ${LFS} first (or pass --lfs <path>)."
+        fi
+    fi
+
+    log "Stage 02: Creating LFS Chapter 4 layout under ${LFS}"
+    run_cmd mkdir -pv "${LFS}/etc" "${LFS}/var" "${LFS}/usr/bin" "${LFS}/usr/lib" "${LFS}/usr/sbin" "${LFS}/tools"
+    for _dir in bin lib sbin; do
+        [ -e "${LFS}/${_dir}" ] || run_cmd ln -sv "usr/${_dir}" "${LFS}/${_dir}"
+    done
+    case "$(uname -m)" in
+        x86_64) run_cmd mkdir -pv "${LFS}/lib64" ;;
+    esac
+
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] ensure lfs group/user & chown %s/{usr,var,etc,tools,sources}\n' "${LFS}"
+        printf '[dry-run] write %s/jhalfs.configuration (BOOK_LFS=y, INITSYS=%s, BUILDDIR=%s, BLFS_TOOL=y)\n' \
+            "${LFS_WORK}" "${LFS_INIT}" "${LFS}"
+        printf '[dry-run] cp jhalfs.configuration -> %s/jhalfs/{configuration,.config} && make -C %s/jhalfs\n' \
+            "${LFS_WORK}" "${LFS_WORK}"
+        mount_vkfs
+        log "Stage 02 complete."
+        return 0
+    fi
+
+    getent group lfs >/dev/null 2>&1 || groupadd lfs
+    id lfs >/dev/null 2>&1 || useradd -s /bin/bash -g lfs -m -k /dev/null lfs
+    chown -v lfs "${LFS}/usr" "${LFS}/var" "${LFS}/etc" "${LFS}/tools" "${LFS}/sources"
+    for _d in bin lib sbin lib64; do
+        [ -d "${LFS}/${_d}" ] && chown -v lfs "${LFS}/${_d}" || true
+    done
+
+    cat > "${LFS_WORK}/jhalfs.configuration" << EOF
+BOOK_LFS=y
+PROGNAME="lfs"
+INITSYS="${LFS_INIT}"
+BUILDDIR="${LFS}"
+SRC_ARCHIVE="${LFS}/sources"
+GETPKG=n
+RUNMAKE=y
+TEST=0
+STRIP=y
+REPORT=y
+TIMEZONE="UTC"
+PAGE_LETTER=y
+LANG="en_US.UTF-8"
+BLFS_TOOL=y
+BLFS_ROOT="/blfs_root"
+EOF
+
+    [ "${AUTO_BUILD}" = "1" ] || die "Safety guard: re-run with --yes (AUTO_BUILD=1) to execute base LFS build into ${LFS}."
+    [ -d "${LFS_WORK}/jhalfs" ] || die "jhalfs not found at ${LFS_WORK}/jhalfs; run stage 'fetch' first."
+
+    cp -f "${LFS_WORK}/jhalfs.configuration" "${LFS_WORK}/jhalfs/configuration"
+    cp -f "${LFS_WORK}/jhalfs.configuration" "${LFS_WORK}/jhalfs/.config"
+    make -C "${LFS_WORK}/jhalfs"
+    mount_vkfs
+    log "Stage 02 complete."
+}
+
+# =============================================================================
+# STAGE 03: INSTALL ALL BLFS DEPENDENCIES FIRST (LAYERS 1 -> 4)
+# =============================================================================
+stage_deps() {
+    require_root
+    log "Stage 03: Installing BLFS dependencies FIRST in strict topological order:"
+    cat << 'EOF'
+  [Layer 1] Security/Session : linux-pam, shadow (PAM), dbus, [elogind if sysv], polkit, libseat
+  [Layer 2] Graphics/Display : cmake, meson, ninja, llvm, libdrm, wayland, wayland-protocols,
+                               xorg-libs, libxkbcommon, libinput, libdisplay-info, libxcvt,
+                               mesa (Wayland+Vulkan), xorg-server (Xwayland)
+  [Layer 3] Audio/Net/Plumb  : boost, ffmpeg, pipewire, wireplumber, gst10-plugins-base,
+                               libpwquality, libqalculate, taglib, libnl, NetworkManager,
+                               upower, udisks2, gtk3, sassc, xdotool
+  [Layer 4] Qt6 & KDE Base   : qt6, extra-cmake-modules, phonon, polkit-qt-1, qca, qcoro,
+                               plasma-wayland-protocols, kirigami-addons, pulseaudio-qt
+EOF
+
+    _deps_targets="linux-pam shadow dbus polkit libseat cmake meson ninja llvm libdrm wayland wayland-protocols xorg-libs libxkbcommon libinput libdisplay-info libxcvt mesa xorg-server boost ffmpeg pipewire wireplumber gst10-plugins-base libpwquality libqalculate taglib libnl NetworkManager upower udisks2 gtk3 sassc xdotool qt6 extra-cmake-modules phonon polkit-qt-1 qca qcoro plasma-wayland-protocols kirigami-addons pulseaudio-qt"
+    if [ "${LFS_INIT}" != "systemd" ]; then
+        _deps_targets="elogind ${_deps_targets}"
+    fi
+    if [ "${WITH_RUST_LFS}" = "1" ] || [ "${WITH_PELOADER}" = "1" ]; then
+        _deps_targets="${_deps_targets} rustc"
+    fi
+
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] sync %s/blfs-book -> %s/blfs_root/blfs-xml\n' "${LFS_WORK}" "${LFS}"
+        printf '[dry-run] write %s/etc/profile.d/{qt6.sh,kf6.sh}\n' "${LFS}"
+    else
+        if [ -d "${LFS_WORK}/blfs-book" ]; then
+            mkdir -p "${LFS}/blfs_root"
+            rm -rf "${LFS}/blfs_root/blfs-xml"
+            cp -a "${LFS_WORK}/blfs-book" "${LFS}/blfs_root/blfs-xml"
+        fi
+        mkdir -p "${LFS}/etc/profile.d"
+        cat > "${LFS}/etc/profile.d/qt6.sh" << EOF
+export QT6DIR="${QT6DIR}"
+pathappend "${QT6DIR}/bin" PATH
+pathappend "${QT6DIR}/lib/pkgconfig" PKG_CONFIG_PATH
+export QT_PLUGIN_PATH="${QT6DIR}/plugins:${KF6_PREFIX}/lib/plugins"
+export QML2_IMPORT_PATH="${QT6DIR}/qml:${KF6_PREFIX}/lib/qml"
+EOF
+        cat > "${LFS}/etc/profile.d/kf6.sh" << EOF
+export KF6_PREFIX="${KF6_PREFIX}"
+export XDG_DATA_DIRS="${KF6_PREFIX}/share:/usr/share"
+export XDG_CONFIG_DIRS="/etc/xdg"
+EOF
+    fi
+
+    lfs_chroot "
+        set -eu
+        [ -d /blfs_root ] || { echo 'error: /blfs_root missing inside chroot' >&2; exit 1; }
+        cd /blfs_root
+        if [ -x ./gen_pkg_book.sh ]; then
+            ./gen_pkg_book.sh ${_deps_targets}
+        elif [ -x ./blfs-tool ]; then
+            ./blfs-tool --build ${_deps_targets}
+        else
+            echo 'error: neither gen_pkg_book.sh nor blfs-tool found in /blfs_root' >&2
+            exit 1
+        fi
+        make
+    "
+
+    log "Stage 03: Verifying required pkg-config libraries & ECM before building KDE Plasma 6..."
+    lfs_chroot '
+        set -eu
+        for pc in pam dbus-1 wayland-client libdrm gbm egl xkbcommon libinput pipewire-0.3 Qt6Core Qt6WaylandClient; do
+            pkg-config --exists "$pc" || { echo "MISSING pkg-config dependency: $pc" >&2; exit 1; }
+        done
+        command -v cmake >/dev/null
+        command -v ninja >/dev/null
+        [ -f "${KF6_PREFIX}/share/ECM/cmake/ECMConfig.cmake" ] || [ -f /usr/share/ECM/cmake/ECMConfig.cmake ] || {
+            echo "MISSING extra-cmake-modules (ECM)" >&2
+            exit 1
+        }
+        echo "All KDE Plasma 6 prerequisite libraries verified."
+    '
+    log "Stage 03 complete."
+}
+
+# =============================================================================
+# STAGE 04: BUILD KDE FRAMEWORKS 6 + KDE PLASMA 6 + SDDM + CORE APPS
+# =============================================================================
+stage_plasma() {
+    require_root
+    log "Stage 04: Fetching KDE Frameworks 6, Plasma 6, SDDM, Konsole, Dolphin, Kate..."
+    lfs_chroot '
+        set -eu
+        cd /blfs_root
+        if [ -x ./gen_pkg_book.sh ]; then
+            ./gen_pkg_book.sh kf6 plasma sddm konsole dolphin kate
+            make download
+        fi
+    '
+
+    for _pair in "kf6:frameworks-*.md5" "plasma:plasma-*.md5"; do
+        _sub="${_pair%%:*}"
+        _glob="${_pair#*:}"
+        log "Stage 04: Building ${_sub} suite in strict BLFS .md5 order..."
+        lfs_chroot "
+            set -eu
+            cd /sources/${_sub}
+            MD5_FILE=\$(ls -1 ${_glob} 2>/dev/null | head -n1 || true)
+            [ -n \"\${MD5_FILE}\" ] || { echo \"error: no ${_glob} found in /sources/${_sub}\" >&2; exit 1; }
+            md5sum -c \"\${MD5_FILE}\"
+            while read -r _sum tarball; do
+                [ -n \"\${tarball}\" ] || continue
+                case \"\${_sum}\" in \#*) continue ;; esac
+                packagedir=\${tarball%.tar.*}
+                rm -rf \"\${packagedir}\"
+                tar -xf \"\${tarball}\"
+                pushd \"\${packagedir}\" >/dev/null
+                cmake -B build -G Ninja \
+                    -DCMAKE_INSTALL_PREFIX=\"\${KF6_PREFIX}\" \
+                    -DCMAKE_BUILD_TYPE=Release \
+                    -DBUILD_TESTING=OFF \
+                    -Wno-dev
+                ninja -C build -j\"\${JOBS}\"
+                ninja -C build install
+                /sbin/ldconfig
+                popd >/dev/null
+                rm -rf \"\${packagedir}\"
+            done < \"\${MD5_FILE}\"
+        "
+    done
+
+    log "Stage 04: Building SDDM, Konsole, Dolphin, and Kate..."
+    lfs_chroot '
+        set -eu
+        cd /blfs_root
+        make sddm konsole dolphin kate || true
+    '
+
+    log "Stage 04: Configuring SDDM Wayland session & enabling desktop services (${LFS_INIT})..."
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] write %s/etc/sddm.conf.d/10-plasma-wayland.conf and enable dbus/NetworkManager/sddm\n' "${LFS}"
+    else
+        mkdir -p "${LFS}/etc/sddm.conf.d"
+        cat > "${LFS}/etc/sddm.conf.d/10-plasma-wayland.conf" << 'EOF'
+[General]
+DisplayServer=wayland
+GreeterEnvironment=QT_WAYLAND_SHELL_INTEGRATION=layer-shell
+
+[Wayland]
+CompositorCommand=kwin_wayland --drm --no-lockscreen --no-global-shortcuts --locale1
+EOF
+        lfs_chroot '
+            set -eu
+            if [ "${LFS_INIT}" = "systemd" ]; then
+                systemctl enable dbus NetworkManager sddm || true
+            fi
+        '
+    fi
+    log "Stage 04 complete."
+}
+
+# =============================================================================
+# STAGE 05: EMBEDDED `seal` RUST PACKAGE MANAGER
+# =============================================================================
+run_seal_body() {
+    cat << 'SEAL_BODY_EOF'
+set -eu
+: "${SRC_ROOT:=/opt/src/lfs-peloader}"
+: "${PREFIX:=/usr}"
+: "${DESTDIR:=}"
+
+mkdir -p "${SRC_ROOT}/seal/target/release"
+if command -v cargo >/dev/null 2>&1; then
+    (cd "${SRC_ROOT}/seal" && cargo build --release --offline)
+else
+    rustc --edition 2021 -O "${SRC_ROOT}/seal/src/main.rs" -o "${SRC_ROOT}/seal/target/release/seal"
+fi
+
+install -vdm755 "${DESTDIR}${PREFIX}/bin" "${DESTDIR}${PREFIX}/share/seal/recipes" "${DESTDIR}/var/lib/seal/db" "${DESTDIR}/var/cache/seal"
+install -vm755 "${SRC_ROOT}/seal/target/release/seal" "${DESTDIR}${PREFIX}/bin/seal"
+cp -a "${SRC_ROOT}/seal/recipes/." "${DESTDIR}${PREFIX}/share/seal/recipes/"
+
+# Self-register `seal` in its own package DB when installing live into /
+if [ -z "${DESTDIR}" ] && [ -x "${PREFIX}/bin/seal" ]; then
+    SEAL_REPO_ROOT="${SRC_ROOT}" "${PREFIX}/bin/seal" build \
+        "${SRC_ROOT}/seal/recipes/seal/Sealfile" \
+        --out-dir /var/cache/seal --install --force || true
+fi
+SEAL_BODY_EOF
+}
+
+stage_seal() {
+    [ "${WITH_SEAL}" = "1" ] || {
+        log "Stage 05: Skipping seal package manager (--no-seal)."
+        return 0
+    }
+    log "Stage 05: Extracting & building embedded 'seal' Rust package manager..."
+    if [ "${LIVE_HOST}" = "1" ]; then
+        _stage_src="${LFS_WORK}/peloader-src"
+        extract_embedded_sources "${_stage_src}"
+        if [ "${DRY_RUN}" = "1" ]; then
+            printf '[dry-run] build & install seal on live host (PREFIX=%s DESTDIR=%s)\n' "${PREFIX}" "${DESTDIR}"
+            return 0
+        fi
+        SRC_ROOT="${_stage_src}" PREFIX="${PREFIX}" DESTDIR="${DESTDIR}" sh -eu -c "$(run_seal_body)"
+    else
+        require_root
+        extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
+        if [ "${DRY_RUN}" = "1" ]; then
+            printf '[dry-run] chroot %s: build & install seal package manager + Sealfile recipes + self-register in /var/lib/seal/db\n' "${LFS}"
+            return 0
+        fi
+        lfs_chroot "$(run_seal_body)"
+    fi
+    log "Stage 05 complete."
+}
+
+# =============================================================================
+# STAGE 06: RUST-HEAVY LFS USERSPACE + CONFIG_RUST KERNEL HELPER
+# =============================================================================
+run_rust_userspace_body() {
+    cat << 'RUST_BODY_EOF'
+set -eu
+: "${PREFIX:=/usr}"
+: "${DESTDIR:=}"
+: "${RUST_SRC_DIR:=/sources/rust-lfs}"
+: "${JOBS:=$(nproc 2>/dev/null || echo 1)}"
+: "${OFFLINE:=0}"
+: "${PROG_PREFIX:=}"
+: "${BACKUP_GNU:=1}"
+: "${UUTILS_SKIP_UTILS:=hostname kill uptime groups more}"
+: "${WITH_MODERN_CLI:=0}"
+
+fetch_repo() {
+    _name="$1"; _url="$2"; _dst="${RUST_SRC_DIR}/${_name}"
+    if [ ! -d "${_dst}/.git" ] && [ ! -f "${_dst}/Cargo.toml" ]; then
+        mkdir -p "${RUST_SRC_DIR}"
+        git clone --depth 1 "${_url}" "${_dst}"
+    fi
+    printf '%s\n' "${_dst}"
+}
+
+build_cargo() {
+    _dir="$1"; shift
+    (cd "${_dir}" && if [ "${OFFLINE}" = "1" ]; then cargo build --release --offline -j "${JOBS}" "$@"; else cargo build --release -j "${JOBS}" "$@"; fi)
+}
+
+backup_bin() {
+    _t="$1"
+    [ "${BACKUP_GNU}" = "1" ] && [ -z "${DESTDIR}" ] && [ -z "${PROG_PREFIX}" ] || return 0
+    if [ -e "${_t}" ] && [ ! -L "${_t}" ]; then
+        mkdir -p "${PREFIX}/libexec/gnu-backup"
+        _b="$(basename "${_t}")"
+        [ -e "${PREFIX}/libexec/gnu-backup/${_b}" ] || cp -a "${_t}" "${PREFIX}/libexec/gnu-backup/${_b}"
+    fi
+}
+
+inst_bin() {
+    backup_bin "${DESTDIR}${PREFIX}/bin/$2"
+    install -vdm755 "${DESTDIR}${PREFIX}/bin"
+    install -vm755 "$1" "${DESTDIR}${PREFIX}/bin/${PROG_PREFIX}$2"
+}
+
+# 1. uutils/coreutils
+_d="$(fetch_repo uutils-coreutils https://github.com/uutils/coreutils.git)"
+build_cargo "${_d}" --features unix
+(cd "${_d}" && make MULTICALL=y PREFIX="${PREFIX}" DESTDIR="${DESTDIR}" PROG_PREFIX="${PROG_PREFIX}" SKIP_UTILS="${UUTILS_SKIP_UTILS}" install)
+
+# 2. uutils/findutils
+_d="$(fetch_repo uutils-findutils https://github.com/uutils/findutils.git)"
+build_cargo "${_d}" --bin find --bin xargs
+inst_bin "${_d}/target/release/find" find
+inst_bin "${_d}/target/release/xargs" xargs
+
+# 3. uutils/diffutils
+_d="$(fetch_repo uutils-diffutils https://github.com/uutils/diffutils.git)"
+build_cargo "${_d}"
+if [ -x "${_d}/target/release/diffutils" ]; then
+    inst_bin "${_d}/target/release/diffutils" diffutils
+    for _a in diff cmp; do
+        backup_bin "${DESTDIR}${PREFIX}/bin/${_a}"
+        ln -svf "${PROG_PREFIX}diffutils" "${DESTDIR}${PREFIX}/bin/${PROG_PREFIX}${_a}"
+    done
+else
+    for _a in diff cmp; do [ -x "${_d}/target/release/${_a}" ] && inst_bin "${_d}/target/release/${_a}" "${_a}"; done
+fi
+
+# 4. sudo-rs (requires Linux-PAM)
+if [ -f /usr/include/security/pam_appl.h ] || [ -f "${PREFIX}/include/security/pam_appl.h" ]; then
+    _d="$(fetch_repo sudo-rs https://github.com/trifectatechfoundation/sudo-rs.git)"
+    build_cargo "${_d}" --features pam-login
+    inst_bin "${_d}/target/release/sudo" sudo
+    [ -x "${_d}/target/release/su" ] && inst_bin "${_d}/target/release/su" su
+    [ -x "${_d}/target/release/visudo" ] && inst_bin "${_d}/target/release/visudo" visudo
+    if [ "$(id -u)" = "0" ]; then
+        chown root:root "${DESTDIR}${PREFIX}/bin/${PROG_PREFIX}sudo"
+        chmod 4755 "${DESTDIR}${PREFIX}/bin/${PROG_PREFIX}sudo"
+        [ -f "${DESTDIR}${PREFIX}/bin/${PROG_PREFIX}su" ] && chown root:root "${DESTDIR}${PREFIX}/bin/${PROG_PREFIX}su" && chmod 4755 "${DESTDIR}${PREFIX}/bin/${PROG_PREFIX}su"
+    fi
+    if [ ! -e "${DESTDIR}/etc/sudoers" ]; then
+        install -vdm755 "${DESTDIR}/etc/sudoers.d"
+        printf 'Defaults env_reset\nroot ALL=(ALL:ALL) ALL\n%%wheel ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n' > "${DESTDIR}/etc/sudoers"
+        chmod 0440 "${DESTDIR}/etc/sudoers"
+    fi
+else
+    echo "warning: Linux-PAM headers missing; skipping sudo-rs" >&2
+fi
+
+# 5. ntpd-rs
+_d="$(fetch_repo ntpd-rs https://github.com/pendulum-project/ntpd-rs.git)"
+build_cargo "${_d}"
+inst_bin "${_d}/target/release/ntp-daemon" ntp-daemon
+inst_bin "${_d}/target/release/ntp-ctl" ntp-ctl
+[ -x "${_d}/target/release/ntp-metrics-exporter" ] && inst_bin "${_d}/target/release/ntp-metrics-exporter" ntp-metrics-exporter
+if [ ! -e "${DESTDIR}/etc/ntpd-rs/ntp.toml" ]; then
+    install -vdm755 "${DESTDIR}/etc/ntpd-rs"
+    printf '[observability]\nobservation-path = "/run/ntpd-rs/observe"\n\n[[source]]\nmode = "pool"\naddress = "pool.ntp.org"\n\n[synchronization]\nminimum-agreeing-sources = 2\n' > "${DESTDIR}/etc/ntpd-rs/ntp.toml"
+fi
+
+# 6. Optional modern Rust CLI (ripgrep, fd, bat, eza)
+if [ "${WITH_MODERN_CLI}" = "1" ]; then
+    for _spec in "ripgrep:https://github.com/BurntSushi/ripgrep.git:rg" "fd:https://github.com/sharkdp/fd.git:fd" "bat:https://github.com/sharkdp/bat.git:bat" "eza:https://github.com/eza-community/eza.git:eza"; do
+        _n="${_spec%%:*}"; _rest="${_spec#*:}"; _u="${_rest%:*}"; _b="${_rest##*:}"
+        _d="$(fetch_repo "${_n}" "${_u}")"
+        build_cargo "${_d}"
+        inst_bin "${_d}/target/release/${_b}" "${_b}"
+    done
+fi
+RUST_BODY_EOF
+}
+
+stage_rust() {
+    [ "${WITH_RUST_LFS}" = "1" ] || {
+        log "Stage 06: Skipping Rust-heavy LFS userspace (--no-rust-lfs)."
+        return 0
+    }
+    log "Stage 06: Building Rust-heavy LFS userspace (uutils, sudo-rs, ntpd-rs; WITH_MODERN_CLI=${WITH_MODERN_CLI})"
+    if [ "${LIVE_HOST}" = "1" ]; then
+        if [ "${DRY_RUN}" = "1" ]; then
+            printf '[dry-run] execute Rust userspace builds directly on live host (PREFIX=%s DESTDIR=%s)\n' "${PREFIX}" "${DESTDIR}"
+            return 0
+        fi
+        sh -eu -c "$(run_rust_userspace_body)"
+    else
+        require_root
+        if [ "${DRY_RUN}" = "1" ]; then
+            printf '[dry-run] extract kernel/{rust-lfs.config,rust-kernel-lfs.sh} -> %s/usr/local/share/rust-lfs/kernel\n' "${LFS}"
+            printf '[dry-run] chroot %s: build uutils-coreutils, uutils-findutils, uutils-diffutils, sudo-rs, ntpd-rs (WITH_MODERN_CLI=%s)\n' "${LFS}" "${WITH_MODERN_CLI}"
+            return 0
+        fi
+        extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
+        install -vdm755 "${LFS}/usr/local/share/rust-lfs/kernel"
+        cp -a "${LFS}/opt/src/lfs-peloader/kernel/." "${LFS}/usr/local/share/rust-lfs/kernel/"
+        lfs_chroot "$(run_rust_userspace_body)"
+    fi
+    log "Stage 06 complete."
+}
+
+# =============================================================================
+# STAGE 07: EMBEDDED RUST PE32+ LOADER (peloader + peloader-gui + binfmt_misc)
+# =============================================================================
+run_peloader_body() {
+    cat << 'PELOADER_BODY_EOF'
+set -eu
+: "${SRC_ROOT:=/opt/src/lfs-peloader}"
+: "${PREFIX:=/usr}"
+: "${DESTDIR:=}"
+: "${WITH_PELOADER_GUI:=1}"
+
+# Build & install peloader (+ peloader-gui) via `seal` when available, else directly
+if [ -z "${DESTDIR}" ] && command -v seal >/dev/null 2>&1 && [ -f "${SRC_ROOT}/seal/recipes/peloader/Sealfile" ]; then
+    mkdir -p /var/cache/seal
+    SEAL_REPO_ROOT="${SRC_ROOT}" seal build "${SRC_ROOT}/seal/recipes/peloader/Sealfile" --out-dir /var/cache/seal --install
+    if [ "${WITH_PELOADER_GUI}" = "1" ]; then
+        SEAL_REPO_ROOT="${SRC_ROOT}" seal build "${SRC_ROOT}/seal/recipes/peloader-gui/Sealfile" --out-dir /var/cache/seal --install
+    fi
+    exit 0
+fi
+
+# Direct fallback build (zero external crates -> offline)
+mkdir -p "${SRC_ROOT}/peloader/target/release"
+if command -v cargo >/dev/null 2>&1; then
+    (cd "${SRC_ROOT}/peloader" && cargo build --release --offline)
+else
+    rustc --edition 2021 -O "${SRC_ROOT}/peloader/src/main.rs" -o "${SRC_ROOT}/peloader/target/release/peloader"
+fi
+
+install -vdm755 "${DESTDIR}${PREFIX}/bin" "${DESTDIR}${PREFIX}/lib/binfmt.d" "${DESTDIR}/etc/rc.d/init.d"
+install -vm755 "${SRC_ROOT}/peloader/target/release/peloader" "${DESTDIR}${PREFIX}/bin/peloader"
+install -vm644 "${SRC_ROOT}/lfs-pkg/peloader-binfmt.conf" "${DESTDIR}${PREFIX}/lib/binfmt.d/peloader.conf"
+install -vm755 "${SRC_ROOT}/lfs-pkg/init.d/peloader-binfmt" "${DESTDIR}/etc/rc.d/init.d/peloader-binfmt"
+
+# Generate bundled test PE32+ .exe binaries
+if command -v python3 >/dev/null 2>&1 && [ -f "${SRC_ROOT}/tools/gen_test_pe.py" ]; then
+    install -vdm755 "${DESTDIR}${PREFIX}/share/peloader/examples"
+    python3 "${SRC_ROOT}/tools/gen_test_pe.py" "${DESTDIR}${PREFIX}/share/peloader/examples"
+    chmod 755 "${DESTDIR}${PREFIX}/share/peloader/examples"/*.exe || true
+fi
+
+# Build peloader-gui (X11 Win32 user32/gdi32 backend plugin)
+if [ "${WITH_PELOADER_GUI}" = "1" ]; then
+    mkdir -p "${SRC_ROOT}/peloader-gui/target/release"
+    if command -v cargo >/dev/null 2>&1; then
+        (cd "${SRC_ROOT}/peloader-gui" && cargo build --release --offline)
+    else
+        rustc --edition 2021 --crate-type cdylib -O -l X11 \
+            "${SRC_ROOT}/peloader-gui/src/lib.rs" -o "${SRC_ROOT}/peloader-gui/target/release/libpeloader_gui.so"
+    fi
+    install -vdm755 "${DESTDIR}${PREFIX}/lib/peloader" "${DESTDIR}${PREFIX}/share/applications"
+    install -vm755 "${SRC_ROOT}/peloader-gui/target/release/libpeloader_gui.so" "${DESTDIR}${PREFIX}/lib/peloader/libpeloader_gui.so"
+    install -vm644 "${SRC_ROOT}/lfs-pkg/peloader.desktop" "${DESTDIR}${PREFIX}/share/applications/peloader.desktop"
+fi
+PELOADER_BODY_EOF
+}
+
+stage_peloader() {
+    [ "${WITH_PELOADER}" = "1" ] || {
+        log "Stage 07: Skipping peloader (--no-peloader)."
+        return 0
+    }
+    log "Stage 07: Extracting & building embedded Rust PE32+ loader (GUI=${WITH_PELOADER_GUI})..."
+    if [ "${LIVE_HOST}" = "1" ]; then
+        _stage_src="${LFS_WORK}/peloader-src"
+        extract_embedded_sources "${_stage_src}"
+        if [ "${DRY_RUN}" = "1" ]; then
+            printf '[dry-run] build & install peloader (+ peloader-gui=%s) on live host (PREFIX=%s DESTDIR=%s)\n' \
+                "${WITH_PELOADER_GUI}" "${PREFIX}" "${DESTDIR}"
+            return 0
+        fi
+        SRC_ROOT="${_stage_src}" PREFIX="${PREFIX}" DESTDIR="${DESTDIR}" WITH_PELOADER_GUI="${WITH_PELOADER_GUI}" \
+            sh -eu -c "$(run_peloader_body)"
+    else
+        require_root
+        extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
+        if [ "${DRY_RUN}" = "1" ]; then
+            printf '[dry-run] chroot %s: build & install peloader + peloader-gui (%s) + binfmt_misc + test .exe binaries\n' \
+                "${LFS}" "${WITH_PELOADER_GUI}"
+            return 0
+        fi
+        lfs_chroot "$(run_peloader_body)"
+    fi
+    log "Stage 07 complete."
+}
+
+# =============================================================================
+# EMBEDDED RUST PE LOADER + KERNEL CONFIG SOURCES (PLAINTEXT)
+# =============================================================================
+
+extract_embedded_sources() {
+    _ees_dst="$1"
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 28 "${_ees_dst}"
+        return 0
+    fi
+    mkdir -p "${_ees_dst}"
+    mkdir -p "${_ees_dst}/seal"
+    cat > "${_ees_dst}/seal/Cargo.toml" << '__LFS_AIO_EOF__'
+[package]
+name = "seal"
+version = "0.1.0"
+edition = "2021"
+description = "seal — Lightweight, zero-dependency Rust package manager for Linux From Scratch (LFS)"
+license = "MIT"
+
+[[bin]]
+name = "seal"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 2
+lto = false
+strip = false
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/seal/src"
+    cat > "${_ees_dst}/seal/src/main.rs" << '__LFS_AIO_EOF__'
+//! `seal` — Lightweight, zero-dependency Rust package manager for LFS/BLFS.
+
+mod archive;
+mod db;
+mod meta;
+mod recipe;
+mod sha256;
+
+use std::env;
+use std::path::{Path, PathBuf};
+use std::process;
+
+use db::SealDb;
+use meta::{split_list, PackageMeta};
+
+const VERSION: &str = "0.1.0";
+
+fn print_usage() {
+    println!("seal {} — Lightweight Rust package manager for LFS/BLFS", VERSION);
+    println!();
+    println!("USAGE:");
+    println!("    seal [GLOBAL OPTIONS] <COMMAND> [ARGS...]");
+    println!();
+    println!("GLOBAL OPTIONS:");
+    println!("    --root <path>    Target system root (default: /, e.g. /mnt/lfs)");
+    println!("    --force          Bypass dependency, conflict, or reverse-dep checks");
+    println!("    -V, --version    Show seal version");
+    println!("    -h, --help       Show this help message");
+    println!();
+    println!("COMMANDS:");
+    println!("    pack <stage_dir> --name <n> --version <v> [--release 1] [--arch x86_64]");
+    println!("                     [--desc \"...\"] [--deps a,b] [--conflicts c] [-o <out>]");
+    println!("    build <Sealfile> [--out-dir <dir>] [--install]");
+    println!("    build-tree <recipes_dir> <pkg...> [--out-dir <dir>] [--install]");
+    println!("    install <pkg.seal.tar.xz> [...]");
+    println!("    remove <pkg_name> [...]");
+    println!("    list");
+    println!("    info <pkg_name | pkg.seal.tar.xz>");
+    println!("    files <pkg_name>");
+    println!("    owns <path>");
+    println!("    verify [pkg_name]");
+    println!("    resolve <recipes_dir> <pkg...>");
+}
+
+fn cmd_pack(args: &[String]) -> Result<(), String> {
+    if args.is_empty() {
+        return Err("usage: seal pack <stage_dir> --name <n> --version <v> [options]".into());
+    }
+    let stage_dir = PathBuf::from(&args[0]);
+    let mut name = String::new();
+    let mut version = String::new();
+    let mut release: u32 = 1;
+    let mut arch = "x86_64".to_string();
+    let mut description = String::new();
+    let mut depends = Vec::new();
+    let mut conflicts = Vec::new();
+    let mut out_path: Option<PathBuf> = None;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--name" => {
+                i += 1;
+                name = args.get(i).ok_or("--name requires a value")?.clone();
+            }
+            "--version" => {
+                i += 1;
+                version = args.get(i).ok_or("--version requires a value")?.clone();
+            }
+            "--release" => {
+                i += 1;
+                let s = args.get(i).ok_or("--release requires a value")?;
+                release = s
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid --release '{}'", s))?;
+            }
+            "--arch" => {
+                i += 1;
+                arch = args.get(i).ok_or("--arch requires a value")?.clone();
+            }
+            "--desc" | "--description" => {
+                i += 1;
+                description = args.get(i).ok_or("--desc requires a value")?.clone();
+            }
+            "--deps" | "--depends" => {
+                i += 1;
+                let s = args.get(i).ok_or("--deps requires a value")?;
+                depends.extend(split_list(s));
+            }
+            "--conflicts" => {
+                i += 1;
+                let s = args.get(i).ok_or("--conflicts requires a value")?;
+                conflicts.extend(split_list(s));
+            }
+            "-o" | "--output" => {
+                i += 1;
+                out_path = Some(PathBuf::from(
+                    args.get(i).ok_or("-o/--output requires a path")?,
+                ));
+            }
+            other => return Err(format!("unknown pack option '{}'", other)),
+        }
+        i += 1;
+    }
+
+    if name.is_empty() || version.is_empty() {
+        return Err("pack requires both --name and --version".into());
+    }
+
+    let meta = PackageMeta {
+        name,
+        version,
+        release,
+        arch,
+        description,
+        depends,
+        conflicts,
+        build_time: 0,
+        installed_size: 0,
+    };
+
+    let target_out = out_path.unwrap_or_else(|| PathBuf::from(meta.archive_filename()));
+    let (final_meta, count) = archive::pack_directory(&stage_dir, meta, &target_out)?;
+    println!(
+        "Packed {} ({} entries, {} bytes)",
+        target_out.display(),
+        count,
+        final_meta.installed_size
+    );
+    Ok(())
+}
+
+fn cmd_build(db: &SealDb, force: bool, args: &[String]) -> Result<(), String> {
+    if args.is_empty() {
+        return Err("usage: seal build <Sealfile> [--out-dir <dir>] [--install]".into());
+    }
+    let recipe_path = PathBuf::from(&args[0]);
+    let mut out_dir = PathBuf::from(".");
+    let mut do_install = false;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out-dir" => {
+                i += 1;
+                out_dir = PathBuf::from(args.get(i).ok_or("--out-dir requires a path")?);
+            }
+            "--install" => do_install = true,
+            other => return Err(format!("unknown build option '{}'", other)),
+        }
+        i += 1;
+    }
+
+    let (_, pkg_file) = recipe::build_recipe(&recipe_path, &out_dir)?;
+    if do_install {
+        archive::install_archive(db, &pkg_file, force)?;
+    }
+    Ok(())
+}
+
+fn cmd_build_tree(db: &SealDb, force: bool, args: &[String]) -> Result<(), String> {
+    if args.len() < 2 {
+        return Err(
+            "usage: seal build-tree <recipes_dir> <pkg...> [--out-dir <dir>] [--install]".into(),
+        );
+    }
+    let recipes_dir = PathBuf::from(&args[0]);
+    let mut targets = Vec::new();
+    let mut out_dir = PathBuf::from(".");
+    let mut do_install = false;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out-dir" => {
+                i += 1;
+                out_dir = PathBuf::from(args.get(i).ok_or("--out-dir requires a path")?);
+            }
+            "--install" => do_install = true,
+            s if s.starts_with('-') => return Err(format!("unknown build-tree option '{}'", s)),
+            pkg => targets.push(pkg.to_string()),
+        }
+        i += 1;
+    }
+
+    if targets.is_empty() {
+        return Err("build-tree requires at least one target package name".into());
+    }
+
+    let order = recipe::resolve_order(&recipes_dir, &targets)?;
+    println!("Build order ({} packages):", order.len());
+    for (idx, r) in order.iter().enumerate() {
+        println!("  {}. {} {}-{}", idx + 1, r.name, r.version, r.release);
+    }
+
+    for r in &order {
+        let (_, pkg_file) = recipe::build_recipe(&r.path, &out_dir)?;
+        if do_install {
+            archive::install_archive(db, &pkg_file, force)?;
+        }
+    }
+    Ok(())
+}
+
+fn cmd_install(db: &SealDb, force: bool, args: &[String]) -> Result<(), String> {
+    if args.is_empty() {
+        return Err("usage: seal install <pkg.seal.tar.xz> [...]".into());
+    }
+    for path_str in args {
+        archive::install_archive(db, Path::new(path_str), force)?;
+    }
+    Ok(())
+}
+
+fn cmd_remove(db: &SealDb, force: bool, args: &[String]) -> Result<(), String> {
+    if args.is_empty() {
+        return Err("usage: seal remove <pkg_name> [...]".into());
+    }
+    for name in args {
+        archive::remove_package(db, name, force)?;
+    }
+    Ok(())
+}
+
+fn cmd_list(db: &SealDb) -> Result<(), String> {
+    let pkgs = db.list_installed()?;
+    if pkgs.is_empty() {
+        println!("(no packages installed in {})", db.root().display());
+        return Ok(());
+    }
+    for (meta, file_count) in pkgs {
+        println!(
+            "{:<24} {:<14} ({} entries)  {}",
+            meta.name,
+            format!("{}-{}", meta.version, meta.release),
+            file_count,
+            meta.description
+        );
+    }
+    Ok(())
+}
+
+fn cmd_info(db: &SealDb, args: &[String]) -> Result<(), String> {
+    if args.len() != 1 {
+        return Err("usage: seal info <pkg_name | pkg.seal.tar.xz>".into());
+    }
+    let target = &args[0];
+    let p = Path::new(target);
+    if p.is_file() && target.ends_with(".tar.xz") {
+        let (meta, files) = archive::inspect_archive(p)?;
+        print!("{}", meta);
+        println!("Entries:        {}", files.len());
+    } else {
+        let (meta, files) = db.read_pkg(target)?;
+        print!("{}", meta);
+        println!("Entries:        {}", files.len());
+    }
+    Ok(())
+}
+
+fn cmd_files(db: &SealDb, args: &[String]) -> Result<(), String> {
+    if args.len() != 1 {
+        return Err("usage: seal files <pkg_name>".into());
+    }
+    let (_, files) = db.read_pkg(&args[0])?;
+    for f in files {
+        println!("{} /{}", f.kind.as_tag(), f.path);
+    }
+    Ok(())
+}
+
+fn cmd_owns(db: &SealDb, args: &[String]) -> Result<(), String> {
+    if args.len() != 1 {
+        return Err("usage: seal owns <path>".into());
+    }
+    let owners = db.find_owner(&args[0])?;
+    if owners.is_empty() {
+        return Err(format!("no installed package owns '{}'", args[0]));
+    }
+    for o in owners {
+        println!("{} owns /{}", o, args[0].trim_start_matches('/'));
+    }
+    Ok(())
+}
+
+fn cmd_verify(db: &SealDb, args: &[String]) -> Result<(), String> {
+    let names: Vec<String> = if args.is_empty() {
+        db.list_installed()?
+            .into_iter()
+            .map(|(m, _)| m.name)
+            .collect()
+    } else {
+        args.to_vec()
+    };
+
+    if names.is_empty() {
+        println!("(no installed packages to verify)");
+        return Ok(());
+    }
+
+    let mut total_bad = 0usize;
+    for name in &names {
+        let (ok, modified, missing) = db.verify_pkg(name)?;
+        if modified == 0 && missing == 0 {
+            println!("OK       {} ({} entries verified)", name, ok);
+        } else {
+            println!(
+                "FAILED   {} ({} ok, {} modified, {} missing)",
+                name, ok, modified, missing
+            );
+            total_bad += modified + missing;
+        }
+    }
+
+    if total_bad > 0 {
+        return Err(format!("verification failed ({} issue(s))", total_bad));
+    }
+    Ok(())
+}
+
+fn cmd_resolve(args: &[String]) -> Result<(), String> {
+    if args.len() < 2 {
+        return Err("usage: seal resolve <recipes_dir> <pkg...>".into());
+    }
+    let recipes_dir = Path::new(&args[0]);
+    let targets = &args[1..];
+    let order = recipe::resolve_order(recipes_dir, targets)?;
+    for (idx, r) in order.iter().enumerate() {
+        println!("{}. {} {}-{}  ({})", idx + 1, r.name, r.version, r.release, r.path.display());
+    }
+    Ok(())
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let mut root = PathBuf::from("/");
+    let mut force = false;
+    let mut idx = 1;
+
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--root" => {
+                idx += 1;
+                if idx >= args.len() {
+                    eprintln!("seal: --root requires a path");
+                    process::exit(2);
+                }
+                root = PathBuf::from(&args[idx]);
+                idx += 1;
+            }
+            "--force" => {
+                force = true;
+                idx += 1;
+            }
+            "-V" | "--version" => {
+                println!("seal {}", VERSION);
+                return;
+            }
+            "-h" | "--help" => {
+                print_usage();
+                return;
+            }
+            _ => break,
+        }
+    }
+
+    if idx >= args.len() {
+        print_usage();
+        process::exit(2);
+    }
+
+    let cmd = args[idx].as_str();
+    let rest = &args[idx + 1..];
+    let db = SealDb::new(root);
+
+    let res = match cmd {
+        "pack" => cmd_pack(rest),
+        "build" => cmd_build(&db, force, rest),
+        "build-tree" => cmd_build_tree(&db, force, rest),
+        "install" => cmd_install(&db, force, rest),
+        "remove" | "rm" => cmd_remove(&db, force, rest),
+        "list" | "ls" => cmd_list(&db),
+        "info" => cmd_info(&db, rest),
+        "files" => cmd_files(&db, rest),
+        "owns" => cmd_owns(&db, rest),
+        "verify" => cmd_verify(&db, rest),
+        "resolve" => cmd_resolve(rest),
+        "version" => {
+            println!("seal {}", VERSION);
+            Ok(())
+        }
+        "help" => {
+            print_usage();
+            Ok(())
+        }
+        other => Err(format!("unknown command '{}' (try 'seal --help')", other)),
+    };
+
+    if let Err(err) = res {
+        eprintln!("seal: {}", err);
+        process::exit(1);
+    }
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/seal/src"
+    cat > "${_ees_dst}/seal/src/meta.rs" << '__LFS_AIO_EOF__'
+//! Package metadata (.SEALINFO) and file manifest (.SEALFILES) serialization.
+
+use std::fmt;
+
+pub const SEALINFO_NAME: &str = ".SEALINFO";
+pub const SEALFILES_NAME: &str = ".SEALFILES";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind {
+    File,
+    Symlink,
+    Dir,
+}
+
+impl FileKind {
+    pub fn as_tag(self) -> &'static str {
+        match self {
+            FileKind::File => "f",
+            FileKind::Symlink => "l",
+            FileKind::Dir => "d",
+        }
+    }
+
+    pub fn from_tag(s: &str) -> Result<Self, String> {
+        match s {
+            "f" => Ok(FileKind::File),
+            "l" => Ok(FileKind::Symlink),
+            "d" => Ok(FileKind::Dir),
+            _ => Err(format!("unknown manifest file kind '{}'", s)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileEntry {
+    pub kind: FileKind,
+    pub sha256: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PackageMeta {
+    pub name: String,
+    pub version: String,
+    pub release: u32,
+    pub arch: String,
+    pub description: String,
+    pub depends: Vec<String>,
+    pub conflicts: Vec<String>,
+    pub build_time: u64,
+    pub installed_size: u64,
+}
+
+impl PackageMeta {
+    pub fn archive_filename(&self) -> String {
+        format!(
+            "{}-{}-{}-{}.seal.tar.xz",
+            self.name, self.version, self.release, self.arch
+        )
+    }
+
+    pub fn to_sealinfo(&self) -> String {
+        let mut out = String::new();
+        out.push_str(&format!("name={}\n", self.name));
+        out.push_str(&format!("version={}\n", self.version));
+        out.push_str(&format!("release={}\n", self.release));
+        out.push_str(&format!("arch={}\n", self.arch));
+        out.push_str(&format!(
+            "description={}\n",
+            self.description.replace('\n', " ")
+        ));
+        out.push_str(&format!("depends={}\n", self.depends.join(",")));
+        out.push_str(&format!("conflicts={}\n", self.conflicts.join(",")));
+        out.push_str(&format!("build_time={}\n", self.build_time));
+        out.push_str(&format!("installed_size={}\n", self.installed_size));
+        out
+    }
+
+    pub fn from_sealinfo(text: &str) -> Result<Self, String> {
+        let mut name = String::new();
+        let mut version = String::new();
+        let mut release: u32 = 1;
+        let mut arch = "x86_64".to_string();
+        let mut description = String::new();
+        let mut depends = Vec::new();
+        let mut conflicts = Vec::new();
+        let mut build_time: u64 = 0;
+        let mut installed_size: u64 = 0;
+
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                let k = k.trim();
+                let v = v.trim();
+                match k {
+                    "name" => name = v.to_string(),
+                    "version" => version = v.to_string(),
+                    "release" => {
+                        release = v
+                            .parse::<u32>()
+                            .map_err(|_| format!("invalid release '{}'", v))?;
+                    }
+                    "arch" => arch = v.to_string(),
+                    "description" => description = v.to_string(),
+                    "depends" => depends = split_list(v),
+                    "conflicts" => conflicts = split_list(v),
+                    "build_time" => {
+                        build_time = v.parse::<u64>().unwrap_or(0);
+                    }
+                    "installed_size" => {
+                        installed_size = v.parse::<u64>().unwrap_or(0);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if name.is_empty() {
+            return Err("missing 'name' in .SEALINFO".into());
+        }
+        if version.is_empty() {
+            return Err("missing 'version' in .SEALINFO".into());
+        }
+
+        Ok(Self {
+            name,
+            version,
+            release,
+            arch,
+            description,
+            depends,
+            conflicts,
+            build_time,
+            installed_size,
+        })
+    }
+}
+
+impl fmt::Display for PackageMeta {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "Name:           {}", self.name)?;
+        writeln!(f, "Version:        {}-{}", self.version, self.release)?;
+        writeln!(f, "Architecture:   {}", self.arch)?;
+        writeln!(f, "Description:    {}", self.description)?;
+        writeln!(
+            f,
+            "Depends:        {}",
+            if self.depends.is_empty() {
+                "(none)".to_string()
+            } else {
+                self.depends.join(", ")
+            }
+        )?;
+        writeln!(
+            f,
+            "Conflicts:      {}",
+            if self.conflicts.is_empty() {
+                "(none)".to_string()
+            } else {
+                self.conflicts.join(", ")
+            }
+        )?;
+        writeln!(f, "Installed Size: {} bytes", self.installed_size)
+    }
+}
+
+pub fn split_list(raw: &str) -> Vec<String> {
+    raw.split(|c: char| c == ',' || c.is_whitespace())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect()
+}
+
+pub fn format_manifest(entries: &[FileEntry]) -> String {
+    let mut out = String::new();
+    for e in entries {
+        out.push_str(&format!("{}\t{}\t{}\n", e.kind.as_tag(), e.sha256, e.path));
+    }
+    out
+}
+
+pub fn parse_manifest(text: &str) -> Result<Vec<FileEntry>, String> {
+    let mut entries = Vec::new();
+    for (idx, raw_line) in text.lines().enumerate() {
+        let line = raw_line.trim_end_matches(&['\r', '\n'][..]);
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(3, '\t');
+        let kind_str = parts
+            .next()
+            .ok_or_else(|| format!("malformed manifest line {}", idx + 1))?;
+        let sha256 = parts
+            .next()
+            .ok_or_else(|| format!("malformed manifest line {}", idx + 1))?
+            .to_string();
+        let path = parts
+            .next()
+            .ok_or_else(|| format!("malformed manifest line {}", idx + 1))?
+            .to_string();
+        let kind = FileKind::from_tag(kind_str)?;
+        entries.push(FileEntry { kind, sha256, path });
+    }
+    Ok(entries)
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/seal/src"
+    cat > "${_ees_dst}/seal/src/db.rs" << '__LFS_AIO_EOF__'
+//! Local package database stored under <root>/var/lib/seal/db/<pkg>/.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use crate::meta::{format_manifest, parse_manifest, FileEntry, FileKind, PackageMeta};
+use crate::sha256;
+
+pub struct DbLock {
+    path: PathBuf,
+}
+
+impl Drop for DbLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+pub struct SealDb {
+    root: PathBuf,
+}
+
+impl SealDb {
+    pub fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn base_dir(&self) -> PathBuf {
+        self.root.join("var/lib/seal")
+    }
+
+    fn db_dir(&self) -> PathBuf {
+        self.base_dir().join("db")
+    }
+
+    fn pkg_dir(&self, name: &str) -> PathBuf {
+        self.db_dir().join(name)
+    }
+
+    pub fn lock(&self) -> Result<DbLock, String> {
+        let base = self.base_dir();
+        fs::create_dir_all(&base)
+            .map_err(|e| format!("failed to create {}: {}", base.display(), e))?;
+        let lock_path = base.join("lock");
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+            .map_err(|_| {
+                format!(
+                    "database is locked ({}); if no other seal process is running, remove it",
+                    lock_path.display()
+                )
+            })?;
+        let _ = writeln!(f, "{}", std::process::id());
+        Ok(DbLock { path: lock_path })
+    }
+
+    pub fn is_installed(&self, name: &str) -> bool {
+        self.pkg_dir(name).join("meta").is_file()
+    }
+
+    pub fn read_pkg(&self, name: &str) -> Result<(PackageMeta, Vec<FileEntry>), String> {
+        let dir = self.pkg_dir(name);
+        let meta_text = fs::read_to_string(dir.join("meta"))
+            .map_err(|_| format!("package '{}' is not installed", name))?;
+        let files_text = fs::read_to_string(dir.join("files"))
+            .map_err(|e| format!("failed reading manifest for '{}': {}", name, e))?;
+        let meta = PackageMeta::from_sealinfo(&meta_text)?;
+        let files = parse_manifest(&files_text)?;
+        Ok((meta, files))
+    }
+
+    pub fn write_pkg(&self, meta: &PackageMeta, files: &[FileEntry]) -> Result<(), String> {
+        let dir = self.pkg_dir(&meta.name);
+        fs::create_dir_all(&dir)
+            .map_err(|e| format!("failed creating db entry {}: {}", dir.display(), e))?;
+        fs::write(dir.join("meta"), meta.to_sealinfo())
+            .map_err(|e| format!("failed writing meta: {}", e))?;
+        fs::write(dir.join("files"), format_manifest(files))
+            .map_err(|e| format!("failed writing files manifest: {}", e))?;
+        Ok(())
+    }
+
+    pub fn delete_pkg(&self, name: &str) -> Result<(), String> {
+        let dir = self.pkg_dir(name);
+        if dir.exists() {
+            fs::remove_dir_all(&dir)
+                .map_err(|e| format!("failed removing db entry {}: {}", dir.display(), e))?;
+        }
+        Ok(())
+    }
+
+    pub fn list_installed(&self) -> Result<Vec<(PackageMeta, usize)>, String> {
+        let dir = self.db_dir();
+        if !dir.exists() {
+            return Ok(Vec::new());
+        }
+        let mut by_name: BTreeMap<String, (PackageMeta, usize)> = BTreeMap::new();
+        let entries = fs::read_dir(&dir)
+            .map_err(|e| format!("failed reading db dir {}: {}", dir.display(), e))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("db dir entry error: {}", e))?;
+            if !entry.path().is_dir() {
+                continue;
+            }
+            if let Some(name) = entry.file_name().to_str() {
+                if let Ok((meta, files)) = self.read_pkg(name) {
+                    by_name.insert(meta.name.clone(), (meta, files.len()));
+                }
+            }
+        }
+        Ok(by_name.into_values().collect())
+    }
+
+    pub fn missing_depends(&self, meta: &PackageMeta) -> Vec<String> {
+        meta.depends
+            .iter()
+            .filter(|dep| !self.is_installed(dep))
+            .cloned()
+            .collect()
+    }
+
+    pub fn installed_conflicts(&self, meta: &PackageMeta) -> Result<Vec<String>, String> {
+        let mut hits = Vec::new();
+        for c in &meta.conflicts {
+            if c != &meta.name && self.is_installed(c) {
+                hits.push(c.clone());
+            }
+        }
+        for (installed, _) in self.list_installed()? {
+            if installed.name != meta.name && installed.conflicts.iter().any(|c| c == &meta.name) {
+                hits.push(installed.name);
+            }
+        }
+        Ok(hits)
+    }
+
+    pub fn reverse_depends(&self, pkg_name: &str) -> Result<Vec<String>, String> {
+        let mut rdeps = Vec::new();
+        for (meta, _) in self.list_installed()? {
+            if meta.name != pkg_name && meta.depends.iter().any(|d| d == pkg_name) {
+                rdeps.push(meta.name);
+            }
+        }
+        Ok(rdeps)
+    }
+
+    /// Returns `(path, owning_package)` for any regular file or symlink already owned
+    /// by a different installed package.
+    pub fn check_file_conflicts(
+        &self,
+        pkg_name: &str,
+        new_files: &[FileEntry],
+    ) -> Result<Vec<(String, String)>, String> {
+        let wanted: HashSet<&str> = new_files
+            .iter()
+            .filter(|e| e.kind != FileKind::Dir)
+            .map(|e| e.path.as_str())
+            .collect();
+
+        let mut conflicts = Vec::new();
+        for (installed, _) in self.list_installed()? {
+            if installed.name == pkg_name {
+                continue;
+            }
+            if let Ok((_, files)) = self.read_pkg(&installed.name) {
+                for f in files {
+                    if f.kind != FileKind::Dir && wanted.contains(f.path.as_str()) {
+                        conflicts.push((f.path, installed.name.clone()));
+                    }
+                }
+            }
+        }
+        Ok(conflicts)
+    }
+
+    pub fn find_owner(&self, query: &str) -> Result<Vec<String>, String> {
+        let norm = query.trim_start_matches('/').trim_end_matches('/');
+        let mut owners = Vec::new();
+        for (meta, _) in self.list_installed()? {
+            if let Ok((_, files)) = self.read_pkg(&meta.name) {
+                if files.iter().any(|f| f.path == norm) {
+                    owners.push(meta.name);
+                }
+            }
+        }
+        Ok(owners)
+    }
+
+    pub fn verify_pkg(&self, name: &str) -> Result<(usize, usize, usize), String> {
+        let (_, files) = self.read_pkg(name)?;
+        let mut ok = 0usize;
+        let mut modified = 0usize;
+        let mut missing = 0usize;
+
+        for entry in &files {
+            let full = self.root.join(&entry.path);
+            match entry.kind {
+                FileKind::Dir => {
+                    if full.is_dir() {
+                        ok += 1;
+                    } else {
+                        println!("MISSING  /{}", entry.path);
+                        missing += 1;
+                    }
+                }
+                FileKind::Symlink => {
+                    if fs::symlink_metadata(&full).is_ok() {
+                        ok += 1;
+                    } else {
+                        println!("MISSING  /{}", entry.path);
+                        missing += 1;
+                    }
+                }
+                FileKind::File => match sha256::hash_file(&full) {
+                    Ok(actual) if actual == entry.sha256 => ok += 1,
+                    Ok(_) => {
+                        println!("MODIFIED /{}", entry.path);
+                        modified += 1;
+                    }
+                    Err(_) => {
+                        println!("MISSING  /{}", entry.path);
+                        missing += 1;
+                    }
+                },
+            }
+        }
+        Ok((ok, modified, missing))
+    }
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/seal/src"
+    cat > "${_ees_dst}/seal/src/archive.rs" << '__LFS_AIO_EOF__'
+//! Archive packing (.seal.tar.xz), inspection, installation, upgrades, and removal.
+
+use std::collections::HashSet;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::db::SealDb;
+use crate::meta::{
+    format_manifest, parse_manifest, FileEntry, FileKind, PackageMeta, SEALFILES_NAME,
+    SEALINFO_NAME,
+};
+use crate::sha256;
+
+pub struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    pub fn new(prefix: &str) -> Result<Self, String> {
+        let pid = std::process::id();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = env::temp_dir().join(format!("{}-{}-{}", prefix, pid, nanos));
+        fs::create_dir_all(&path)
+            .map_err(|e| format!("failed to create temp dir {}: {}", path.display(), e))?;
+        Ok(Self { path })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+struct FileCleanup {
+    paths: Vec<PathBuf>,
+}
+
+impl Drop for FileCleanup {
+    fn drop(&mut self) {
+        for p in &self.paths {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+fn to_abs_path(p: &Path) -> Result<PathBuf, String> {
+    if p.is_absolute() {
+        Ok(p.to_path_buf())
+    } else {
+        env::current_dir()
+            .map(|cwd| cwd.join(p))
+            .map_err(|e| format!("failed to determine current directory: {}", e))
+    }
+}
+
+fn walk_dir_rec(
+    base: &Path,
+    cur: &Path,
+    out: &mut Vec<FileEntry>,
+    total_size: &mut u64,
+) -> Result<(), String> {
+    let mut entries: Vec<PathBuf> = Vec::new();
+    let rd = fs::read_dir(cur)
+        .map_err(|e| format!("failed to read directory {}: {}", cur.display(), e))?;
+    for item in rd {
+        let item = item.map_err(|e| format!("dir entry error: {}", e))?;
+        entries.push(item.path());
+    }
+    entries.sort();
+
+    for path in entries {
+        let rel = path
+            .strip_prefix(base)
+            .map_err(|_| "strip_prefix failed".to_string())?;
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if rel_str == SEALINFO_NAME || rel_str == SEALFILES_NAME {
+            continue;
+        }
+
+        let meta = fs::symlink_metadata(&path)
+            .map_err(|e| format!("failed to stat {}: {}", path.display(), e))?;
+        let ft = meta.file_type();
+
+        if ft.is_symlink() {
+            out.push(FileEntry {
+                kind: FileKind::Symlink,
+                sha256: "-".to_string(),
+                path: rel_str,
+            });
+        } else if ft.is_dir() {
+            out.push(FileEntry {
+                kind: FileKind::Dir,
+                sha256: "-".to_string(),
+                path: rel_str,
+            });
+            walk_dir_rec(base, &path, out, total_size)?;
+        } else if ft.is_file() {
+            let digest = sha256::hash_file(&path)
+                .map_err(|e| format!("failed hashing {}: {}", path.display(), e))?;
+            *total_size = total_size.saturating_add(meta.len());
+            out.push(FileEntry {
+                kind: FileKind::File,
+                sha256: digest,
+                path: rel_str,
+            });
+        }
+    }
+    Ok(())
+}
+
+pub fn pack_directory(
+    stage_dir: &Path,
+    mut meta: PackageMeta,
+    out_path: &Path,
+) -> Result<(PackageMeta, usize), String> {
+    if !stage_dir.is_dir() {
+        return Err(format!(
+            "staging directory does not exist: {}",
+            stage_dir.display()
+        ));
+    }
+
+    let mut files = Vec::new();
+    let mut total_size = 0u64;
+    walk_dir_rec(stage_dir, stage_dir, &mut files, &mut total_size)?;
+
+    meta.installed_size = total_size;
+    meta.build_time = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let info_path = stage_dir.join(SEALINFO_NAME);
+    let files_path = stage_dir.join(SEALFILES_NAME);
+    let _cleanup = FileCleanup {
+        paths: vec![info_path.clone(), files_path.clone()],
+    };
+
+    fs::write(&info_path, meta.to_sealinfo())
+        .map_err(|e| format!("failed writing {}: {}", info_path.display(), e))?;
+    fs::write(&files_path, format_manifest(&files))
+        .map_err(|e| format!("failed writing {}: {}", files_path.display(), e))?;
+
+    let abs_out = to_abs_path(out_path)?;
+    if let Some(parent) = abs_out.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed creating output dir {}: {}", parent.display(), e))?;
+    }
+
+    let status = Command::new("tar")
+        .arg("-C")
+        .arg(stage_dir)
+        .arg("--numeric-owner")
+        .arg("-cJf")
+        .arg(&abs_out)
+        .arg(".")
+        .status()
+        .map_err(|e| format!("failed to run tar: {}", e))?;
+
+    if !status.success() {
+        return Err(format!(
+            "tar failed while creating package archive {}",
+            abs_out.display()
+        ));
+    }
+
+    Ok((meta, files.len()))
+}
+
+pub fn inspect_archive(pkg_path: &Path) -> Result<(PackageMeta, Vec<FileEntry>), String> {
+    if !pkg_path.is_file() {
+        return Err(format!("package archive not found: {}", pkg_path.display()));
+    }
+    let tmp = TempDir::new("seal-inspect")?;
+    let status = Command::new("tar")
+        .arg("-xf")
+        .arg(pkg_path)
+        .arg("-C")
+        .arg(tmp.path())
+        .status()
+        .map_err(|e| format!("failed to execute tar: {}", e))?;
+    if !status.success() {
+        return Err(format!("failed to extract archive {}", pkg_path.display()));
+    }
+
+    let info_text = fs::read_to_string(tmp.path().join(SEALINFO_NAME))
+        .map_err(|_| format!("{} is not a valid seal archive (missing .SEALINFO)", pkg_path.display()))?;
+    let files_text = fs::read_to_string(tmp.path().join(SEALFILES_NAME))
+        .map_err(|_| format!("{} is not a valid seal archive (missing .SEALFILES)", pkg_path.display()))?;
+
+    let meta = PackageMeta::from_sealinfo(&info_text)?;
+    let files = parse_manifest(&files_text)?;
+    Ok((meta, files))
+}
+
+fn has_shared_libs(files: &[FileEntry]) -> bool {
+    files.iter().any(|f| {
+        f.kind != FileKind::Dir
+            && (f.path.ends_with(".so") || f.path.contains(".so."))
+    })
+}
+
+fn has_desktop_files(files: &[FileEntry]) -> bool {
+    files
+        .iter()
+        .any(|f| f.path.starts_with("usr/share/applications/") && f.path.ends_with(".desktop"))
+}
+
+fn run_post_hooks(root: &Path, files: &[FileEntry]) {
+    if root != Path::new("/") {
+        return;
+    }
+    if has_shared_libs(files) {
+        if Path::new("/sbin/ldconfig").exists() {
+            let _ = Command::new("/sbin/ldconfig").status();
+        } else {
+            let _ = Command::new("ldconfig").status();
+        }
+    }
+    if has_desktop_files(files) {
+        let _ = Command::new("update-desktop-database")
+            .arg("/usr/share/applications")
+            .status();
+    }
+}
+
+pub fn install_archive(db: &SealDb, pkg_path: &Path, force: bool) -> Result<(), String> {
+    let _lock = db.lock()?;
+    let (meta, new_files) = inspect_archive(pkg_path)?;
+
+    if !force {
+        let missing = db.missing_depends(&meta);
+        if !missing.is_empty() {
+            return Err(format!(
+                "missing dependencies for '{}': {} (install them first or pass --force)",
+                meta.name,
+                missing.join(", ")
+            ));
+        }
+
+        let pkg_conflicts = db.installed_conflicts(&meta)?;
+        if !pkg_conflicts.is_empty() {
+            return Err(format!(
+                "package '{}' conflicts with installed package(s): {}",
+                meta.name,
+                pkg_conflicts.join(", ")
+            ));
+        }
+
+        let file_conflicts = db.check_file_conflicts(&meta.name, &new_files)?;
+        if !file_conflicts.is_empty() {
+            let preview: Vec<String> = file_conflicts
+                .iter()
+                .take(10)
+                .map(|(p, owner)| format!("  /{} (owned by {})", p, owner))
+                .collect();
+            return Err(format!(
+                "file conflicts detected for '{}':\n{}\n(use --force to overwrite)",
+                meta.name,
+                preview.join("\n")
+            ));
+        }
+    }
+
+    let previous = if db.is_installed(&meta.name) {
+        Some(db.read_pkg(&meta.name)?)
+    } else {
+        None
+    };
+
+    fs::create_dir_all(db.root())
+        .map_err(|e| format!("failed to ensure root {}: {}", db.root().display(), e))?;
+
+    // Extract directly into <root>, preserving merged-/usr directory symlinks on LFS.
+    let status = Command::new("tar")
+        .arg("--exclude=.SEALINFO")
+        .arg("--exclude=./.SEALINFO")
+        .arg("--exclude=.SEALFILES")
+        .arg("--exclude=./.SEALFILES")
+        .arg("--keep-directory-symlink")
+        .arg("-C")
+        .arg(db.root())
+        .arg("-xf")
+        .arg(pkg_path)
+        .status()
+        .map_err(|e| format!("failed to execute tar: {}", e))?;
+
+    if !status.success() {
+        return Err(format!(
+            "tar failed while installing {} into {}",
+            pkg_path.display(),
+            db.root().display()
+        ));
+    }
+
+    // If upgrading, prune obsolete files that no longer belong to the new version.
+    if let Some((old_meta, old_files)) = previous {
+        let new_set: HashSet<&str> = new_files.iter().map(|e| e.path.as_str()).collect();
+        let mut obsolete_dirs: Vec<&str> = Vec::new();
+        for old in &old_files {
+            if new_set.contains(old.path.as_str()) {
+                continue;
+            }
+            let target = db.root().join(&old.path);
+            match old.kind {
+                FileKind::File | FileKind::Symlink => {
+                    let _ = fs::remove_file(&target);
+                }
+                FileKind::Dir => {
+                    obsolete_dirs.push(old.path.as_str());
+                }
+            }
+        }
+        obsolete_dirs.sort_by(|a, b| b.len().cmp(&a.len()));
+        for d in obsolete_dirs {
+            let _ = fs::remove_dir(db.root().join(d));
+        }
+        println!(
+            "Upgraded {} ({}-{} -> {}-{}, {} entries)",
+            meta.name,
+            old_meta.version,
+            old_meta.release,
+            meta.version,
+            meta.release,
+            new_files.len()
+        );
+    } else {
+        println!(
+            "Installed {} {}-{} ({} entries, {} bytes)",
+            meta.name,
+            meta.version,
+            meta.release,
+            new_files.len(),
+            meta.installed_size
+        );
+    }
+
+    db.write_pkg(&meta, &new_files)?;
+    run_post_hooks(db.root(), &new_files);
+    Ok(())
+}
+
+pub fn remove_package(db: &SealDb, pkg_name: &str, force: bool) -> Result<(), String> {
+    let _lock = db.lock()?;
+    let (meta, files) = db.read_pkg(pkg_name)?;
+
+    if !force {
+        let rdeps = db.reverse_depends(pkg_name)?;
+        if !rdeps.is_empty() {
+            return Err(format!(
+                "cannot remove '{}': required by installed package(s): {} (use --force to override)",
+                pkg_name,
+                rdeps.join(", ")
+            ));
+        }
+    }
+
+    // Build set of non-directory paths still owned by other packages.
+    let mut other_owned: HashSet<String> = HashSet::new();
+    for (other, _) in db.list_installed()? {
+        if other.name == pkg_name {
+            continue;
+        }
+        if let Ok((_, ofiles)) = db.read_pkg(&other.name) {
+            for f in ofiles {
+                if f.kind != FileKind::Dir {
+                    other_owned.insert(f.path);
+                }
+            }
+        }
+    }
+
+    let mut dirs: Vec<&str> = Vec::new();
+    for entry in &files {
+        match entry.kind {
+            FileKind::File | FileKind::Symlink => {
+                if !other_owned.contains(&entry.path) {
+                    let target = db.root().join(&entry.path);
+                    let _ = fs::remove_file(&target);
+                }
+            }
+            FileKind::Dir => dirs.push(entry.path.as_str()),
+        }
+    }
+
+    // Prune directories deepest-first; fs::remove_dir safely skips non-empty dirs.
+    dirs.sort_by(|a, b| b.len().cmp(&a.len()));
+    for d in dirs {
+        let _ = fs::remove_dir(db.root().join(d));
+    }
+
+    db.delete_pkg(pkg_name)?;
+    run_post_hooks(db.root(), &files);
+    println!("Removed {} {}-{}", meta.name, meta.version, meta.release);
+    Ok(())
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/seal/src"
+    cat > "${_ees_dst}/seal/src/recipe.rs" << '__LFS_AIO_EOF__'
+//! Sealfile recipe parser, isolated DESTDIR builder, and topological dependency resolver.
+
+use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::archive::{pack_directory, TempDir};
+use crate::meta::{split_list, PackageMeta};
+
+#[derive(Debug, Clone)]
+pub struct Recipe {
+    pub name: String,
+    pub version: String,
+    pub release: u32,
+    pub arch: String,
+    pub description: String,
+    pub depends: Vec<String>,
+    pub conflicts: Vec<String>,
+    pub path: PathBuf,
+}
+
+fn unquote(raw: &str) -> String {
+    let s = raw.trim();
+    if (s.starts_with('"') && s.ends_with('"') && s.len() >= 2)
+        || (s.starts_with('\'') && s.ends_with('\'') && s.len() >= 2)
+    {
+        s[1..s.len() - 1].to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+pub fn parse_recipe(path: &Path) -> Result<Recipe, String> {
+    let text = fs::read_to_string(path)
+        .map_err(|e| format!("failed to read recipe {}: {}", path.display(), e))?;
+
+    let mut name = String::new();
+    let mut version = String::new();
+    let mut release: u32 = 1;
+    let mut arch = "x86_64".to_string();
+    let mut description = String::new();
+    let mut depends = Vec::new();
+    let mut conflicts = Vec::new();
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        // Stop parsing header fields once build() starts
+        if trimmed.starts_with("build()") || trimmed.starts_with("build ()") {
+            break;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let key = k.trim();
+            let val = unquote(v);
+            match key {
+                "name" => name = val,
+                "version" => version = val,
+                "release" => {
+                    release = val
+                        .parse::<u32>()
+                        .map_err(|_| format!("invalid release '{}' in {}", val, path.display()))?;
+                }
+                "arch" => arch = val,
+                "description" => description = val,
+                "depends" => depends = split_list(&val),
+                "conflicts" => conflicts = split_list(&val),
+                _ => {}
+            }
+        }
+    }
+
+    if name.is_empty() {
+        return Err(format!("recipe {} is missing 'name='", path.display()));
+    }
+    if version.is_empty() {
+        return Err(format!("recipe {} is missing 'version='", path.display()));
+    }
+
+    Ok(Recipe {
+        name,
+        version,
+        release,
+        arch,
+        description,
+        depends,
+        conflicts,
+        path: path.to_path_buf(),
+    })
+}
+
+pub fn build_recipe(recipe_path: &Path, out_dir: &Path) -> Result<(PackageMeta, PathBuf), String> {
+    let abs_recipe = if recipe_path.is_absolute() {
+        recipe_path.to_path_buf()
+    } else {
+        env::current_dir()
+            .map_err(|e| format!("cwd error: {}", e))?
+            .join(recipe_path)
+    };
+    let recipe = parse_recipe(&abs_recipe)?;
+    let src_dir = abs_recipe
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+
+    let work = TempDir::new(&format!("seal-build-{}", recipe.name))?;
+    let build_dir = work.path().join("build");
+    let dest_dir = work.path().join("dest");
+    fs::create_dir_all(&build_dir)
+        .map_err(|e| format!("failed creating build dir: {}", e))?;
+    fs::create_dir_all(&dest_dir)
+        .map_err(|e| format!("failed creating dest dir: {}", e))?;
+
+    let jobs = env::var("JOBS").unwrap_or_else(|_| "1".to_string());
+    let prefix = env::var("PREFIX").unwrap_or_else(|_| "/usr".to_string());
+
+    println!(
+        "==> [seal] Building {} {}-{} from {}",
+        recipe.name,
+        recipe.version,
+        recipe.release,
+        abs_recipe.display()
+    );
+
+    let status = Command::new("sh")
+        .arg("-eu")
+        .arg("-c")
+        .arg(". \"$1\" && build")
+        .arg("seal-build")
+        .arg(&abs_recipe)
+        .current_dir(&build_dir)
+        .env("SRCDIR", &src_dir)
+        .env("BUILDDIR", &build_dir)
+        .env("DESTDIR", &dest_dir)
+        .env("PREFIX", &prefix)
+        .env("JOBS", &jobs)
+        .status()
+        .map_err(|e| format!("failed launching sh for recipe: {}", e))?;
+
+    if !status.success() {
+        return Err(format!(
+            "recipe build() failed for {} (exit code {:?})",
+            recipe.name,
+            status.code()
+        ));
+    }
+
+    let meta = PackageMeta {
+        name: recipe.name,
+        version: recipe.version,
+        release: recipe.release,
+        arch: recipe.arch,
+        description: recipe.description,
+        depends: recipe.depends,
+        conflicts: recipe.conflicts,
+        build_time: 0,
+        installed_size: 0,
+    };
+
+    let out_file = out_dir.join(meta.archive_filename());
+    let (final_meta, count) = pack_directory(&dest_dir, meta, &out_file)?;
+    println!(
+        "==> [seal] Packed {} ({} entries, {} bytes)",
+        out_file.display(),
+        count,
+        final_meta.installed_size
+    );
+    Ok((final_meta, out_file))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    Visiting,
+    Done,
+}
+
+fn load_recipe_repo(dir: &Path) -> Result<BTreeMap<String, Recipe>, String> {
+    if !dir.is_dir() {
+        return Err(format!("recipes directory not found: {}", dir.display()));
+    }
+    let mut map = BTreeMap::new();
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("failed reading recipes dir {}: {}", dir.display(), e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("dir entry error: {}", e))?;
+        let p = entry.path();
+        let candidate = if p.is_dir() {
+            let sf = p.join("Sealfile");
+            if sf.is_file() {
+                Some(sf)
+            } else {
+                None
+            }
+        } else if p.extension().and_then(|s| s.to_str()) == Some("sealfile") {
+            Some(p)
+        } else {
+            None
+        };
+
+        if let Some(rf) = candidate {
+            let r = parse_recipe(&rf)?;
+            map.insert(r.name.clone(), r);
+        }
+    }
+    Ok(map)
+}
+
+fn visit(
+    name: &str,
+    repo: &BTreeMap<String, Recipe>,
+    marks: &mut BTreeMap<String, Mark>,
+    stack: &mut Vec<String>,
+    order: &mut Vec<Recipe>,
+) -> Result<(), String> {
+    if let Some(&m) = marks.get(name) {
+        if m == Mark::Done {
+            return Ok(());
+        }
+        let mut cycle = stack.clone();
+        cycle.push(name.to_string());
+        return Err(format!("dependency cycle detected: {}", cycle.join(" -> ")));
+    }
+
+    let recipe = match repo.get(name) {
+        Some(r) => r,
+        None => return Ok(()), // External/base system dependency (e.g., glibc, libX11)
+    };
+
+    marks.insert(name.to_string(), Mark::Visiting);
+    stack.push(name.to_string());
+
+    for dep in &recipe.depends {
+        visit(dep, repo, marks, stack, order)?;
+    }
+
+    stack.pop();
+    marks.insert(name.to_string(), Mark::Done);
+    order.push(recipe.clone());
+    Ok(())
+}
+
+pub fn resolve_order(recipes_dir: &Path, targets: &[String]) -> Result<Vec<Recipe>, String> {
+    let repo = load_recipe_repo(recipes_dir)?;
+    let mut marks = BTreeMap::new();
+    let mut stack = Vec::new();
+    let mut order = Vec::new();
+
+    for t in targets {
+        if !repo.contains_key(t) {
+            return Err(format!(
+                "recipe '{}' not found in {}",
+                t,
+                recipes_dir.display()
+            ));
+        }
+        visit(t, &repo, &mut marks, &mut stack, &mut order)?;
+    }
+
+    Ok(order)
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/seal/src"
+    cat > "${_ees_dst}/seal/src/sha256.rs" << '__LFS_AIO_EOF__'
+//! Pure-Rust FIPS 180-4 SHA-256 implementation (zero external crates).
+
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::Path;
+
+const H0: [u32; 8] = [
+    0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a,
+    0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19,
+];
+
+const K: [u32; 64] = [
+    0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5,
+    0x3956_c25b, 0x59f1_11f1, 0x923f_82a4, 0xab1c_5ed5,
+    0xd807_aa98, 0x1283_5b01, 0x2431_85be, 0x550c_7dc3,
+    0x72be_5d74, 0x80de_b1fe, 0x9bdc_06a7, 0xc19b_f174,
+    0xe49b_69c1, 0xefbe_4786, 0x0fc1_9dc6, 0x240c_a1cc,
+    0x2de9_2c6f, 0x4a74_84aa, 0x5cb0_a9dc, 0x76f9_88da,
+    0x983e_5152, 0xa831_c66d, 0xb003_27c8, 0xbf59_7fc7,
+    0xc6e0_0bf3, 0xd5a7_9147, 0x06ca_6351, 0x1429_2967,
+    0x27b7_0a85, 0x2e1b_2138, 0x4d2c_6dfc, 0x5338_0d13,
+    0x650a_7354, 0x766a_0abb, 0x81c2_c92e, 0x9272_2c85,
+    0xa2bf_e8a1, 0xa81a_664b, 0xc24b_8b70, 0xc76c_51a3,
+    0xd192_e819, 0xd699_0624, 0xf40e_3585, 0x106a_a070,
+    0x19a4_c116, 0x1e37_6c08, 0x2748_774c, 0x34b0_bcb5,
+    0x391c_0cb3, 0x4ed8_aa4a, 0x5b9c_ca4f, 0x682e_6ff3,
+    0x748f_82ee, 0x78a5_636f, 0x84c8_7814, 0x8cc7_0208,
+    0x90be_fffa, 0xa450_6ceb, 0xbef9_a3f7, 0xc671_78f2,
+];
+
+pub struct Sha256 {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+
+impl Sha256 {
+    pub fn new() -> Self {
+        Self {
+            state: H0,
+            buf: [0u8; 64],
+            buf_len: 0,
+            total_len: 0,
+        }
+    }
+
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+
+        if self.buf_len > 0 {
+            let need = 64 - self.buf_len;
+            let take = data.len().min(need);
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let block = self.buf;
+                self.compress(&block);
+                self.buf_len = 0;
+            }
+        }
+
+        while data.len() >= 64 {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(&data[..64]);
+            self.compress(&block);
+            data = &data[64..];
+        }
+
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+
+    fn compress(&mut self, block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[i * 4],
+                block[i * 4 + 1],
+                block[i * 4 + 2],
+                block[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
+
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+
+        self.state[0] = self.state[0].wrapping_add(a);
+        self.state[1] = self.state[1].wrapping_add(b);
+        self.state[2] = self.state[2].wrapping_add(c);
+        self.state[3] = self.state[3].wrapping_add(d);
+        self.state[4] = self.state[4].wrapping_add(e);
+        self.state[5] = self.state[5].wrapping_add(f);
+        self.state[6] = self.state[6].wrapping_add(g);
+        self.state[7] = self.state[7].wrapping_add(h);
+    }
+
+    pub fn finalize_hex(mut self) -> String {
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.update(&[0x80]);
+        if self.buf_len > 56 {
+            let pad = [0u8; 64];
+            let rem = 64 - self.buf_len;
+            self.update(&pad[..rem]);
+        }
+        let pad = [0u8; 56];
+        let rem = 56 - self.buf_len;
+        if rem > 0 {
+            self.update(&pad[..rem]);
+        }
+        self.update(&bit_len.to_be_bytes());
+
+        let mut out = String::with_capacity(64);
+        for word in &self.state {
+            out.push_str(&format!("{:08x}", word));
+        }
+        out
+    }
+}
+
+pub fn hash_file(path: &Path) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 16384];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize_hex())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sha256_vectors() {
+        let h = Sha256::new();
+        assert_eq!(
+            h.finalize_hex(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        let mut h2 = Sha256::new();
+        h2.update(b"abc");
+        assert_eq!(
+            h2.finalize_hex(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/seal/recipes/seal"
+    cat > "${_ees_dst}/seal/recipes/seal/Sealfile" << '__LFS_AIO_EOF__'
+name=seal
+version=0.1.0
+release=1
+arch=x86_64
+description="seal — Zero-dependency Rust package manager for LFS/BLFS"
+depends=""
+
+build() {
+    SRC_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}/seal"
+    mkdir -p "${BUILDDIR}/out"
+    if command -v cargo >/dev/null 2>&1; then
+        (cd "${SRC_ROOT}" && cargo build --release --offline --target-dir "${BUILDDIR}/target")
+        BIN="${BUILDDIR}/target/release/seal"
+    else
+        rustc --edition 2021 -O "${SRC_ROOT}/src/main.rs" -o "${BUILDDIR}/out/seal"
+        BIN="${BUILDDIR}/out/seal"
+    fi
+    install -vdm755 "${DESTDIR}${PREFIX}/bin" "${DESTDIR}/var/lib/seal/db"
+    install -vm755 "${BIN}" "${DESTDIR}${PREFIX}/bin/seal"
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/seal/recipes/peloader"
+    cat > "${_ees_dst}/seal/recipes/peloader/Sealfile" << '__LFS_AIO_EOF__'
+name=peloader
+version=0.1.0
+release=1
+arch=x86_64
+description="Educational x86-64 Windows PE32+ console loader + binfmt_misc for LFS"
+depends=""
+
+build() {
+    REPO_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}"
+    if command -v cargo >/dev/null 2>&1; then
+        (cd "${REPO_ROOT}/peloader" && cargo build --release --offline --target-dir "${BUILDDIR}/target")
+        BIN="${BUILDDIR}/target/release/peloader"
+    else
+        rustc --edition 2021 -O "${REPO_ROOT}/peloader/src/main.rs" -o "${BUILDDIR}/peloader"
+        BIN="${BUILDDIR}/peloader"
+    fi
+    install -vdm755 "${DESTDIR}${PREFIX}/bin" "${DESTDIR}${PREFIX}/lib/binfmt.d" "${DESTDIR}/etc/rc.d/init.d"
+    install -vm755 "${BIN}" "${DESTDIR}${PREFIX}/bin/peloader"
+    install -vm644 "${REPO_ROOT}/lfs-pkg/peloader-binfmt.conf" "${DESTDIR}${PREFIX}/lib/binfmt.d/peloader.conf"
+    install -vm755 "${REPO_ROOT}/lfs-pkg/init.d/peloader-binfmt" "${DESTDIR}/etc/rc.d/init.d/peloader-binfmt"
+    if command -v python3 >/dev/null 2>&1 && [ -f "${REPO_ROOT}/tools/gen_test_pe.py" ]; then
+        install -vdm755 "${DESTDIR}${PREFIX}/share/peloader/examples"
+        python3 "${REPO_ROOT}/tools/gen_test_pe.py" "${DESTDIR}${PREFIX}/share/peloader/examples"
+    fi
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/seal/recipes/peloader-gui"
+    cat > "${_ees_dst}/seal/recipes/peloader-gui/Sealfile" << '__LFS_AIO_EOF__'
+name=peloader-gui
+version=0.1.0
+release=1
+arch=x86_64
+description="X11 graphical Win32 (user32/gdi32) backend plugin for peloader"
+depends="peloader"
+
+build() {
+    REPO_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}"
+    if command -v cargo >/dev/null 2>&1; then
+        (cd "${REPO_ROOT}/peloader-gui" && cargo build --release --offline --target-dir "${BUILDDIR}/target")
+        LIB="${BUILDDIR}/target/release/libpeloader_gui.so"
+    else
+        rustc --edition 2021 --crate-type cdylib -O -l X11 \
+            "${REPO_ROOT}/peloader-gui/src/lib.rs" -o "${BUILDDIR}/libpeloader_gui.so"
+        LIB="${BUILDDIR}/libpeloader_gui.so"
+    fi
+    install -vdm755 "${DESTDIR}${PREFIX}/lib/peloader" "${DESTDIR}${PREFIX}/share/applications"
+    install -vm755 "${LIB}" "${DESTDIR}${PREFIX}/lib/peloader/libpeloader_gui.so"
+    install -vm644 "${REPO_ROOT}/lfs-pkg/peloader.desktop" "${DESTDIR}${PREFIX}/share/applications/peloader.desktop"
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/seal/recipes/uutils-coreutils"
+    cat > "${_ees_dst}/seal/recipes/uutils-coreutils/Sealfile" << '__LFS_AIO_EOF__'
+name=uutils-coreutils
+version=0.0.0-git
+release=1
+arch=x86_64
+description="Rust replacement for GNU Coreutils (MULTICALL=y)"
+depends=""
+
+build() {
+    SRC="${RUST_SRC_DIR:-/sources/rust-lfs}/uutils-coreutils"
+    [ -d "${SRC}" ] || git clone --depth 1 https://github.com/uutils/coreutils.git "${SRC}"
+    (cd "${SRC}" && cargo build --release -j "${JOBS}" --features unix)
+    (cd "${SRC}" && make MULTICALL=y PREFIX="${PREFIX}" DESTDIR="${DESTDIR}" \
+        PROG_PREFIX="${PROG_PREFIX:-}" \
+        SKIP_UTILS="${UUTILS_SKIP_UTILS:-hostname kill uptime groups more}" install)
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/seal/recipes/sudo-rs"
+    cat > "${_ees_dst}/seal/recipes/sudo-rs/Sealfile" << '__LFS_AIO_EOF__'
+name=sudo-rs
+version=0.0.0-git
+release=1
+arch=x86_64
+description="Memory-safe Rust implementation of sudo, su, and visudo"
+depends=""
+
+build() {
+    SRC="${RUST_SRC_DIR:-/sources/rust-lfs}/sudo-rs"
+    [ -d "${SRC}" ] || git clone --depth 1 https://github.com/trifectatechfoundation/sudo-rs.git "${SRC}"
+    (cd "${SRC}" && cargo build --release -j "${JOBS}" --features pam-login)
+    install -vdm755 "${DESTDIR}${PREFIX}/bin"
+    install -vm4755 "${SRC}/target/release/sudo" "${DESTDIR}${PREFIX}/bin/sudo"
+    [ -x "${SRC}/target/release/su" ] && install -vm4755 "${SRC}/target/release/su" "${DESTDIR}${PREFIX}/bin/su"
+    [ -x "${SRC}/target/release/visudo" ] && install -vm755 "${SRC}/target/release/visudo" "${DESTDIR}${PREFIX}/bin/visudo"
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/seal/recipes/ntpd-rs"
+    cat > "${_ees_dst}/seal/recipes/ntpd-rs/Sealfile" << '__LFS_AIO_EOF__'
+name=ntpd-rs
+version=0.0.0-git
+release=1
+arch=x86_64
+description="Memory-safe Rust NTP synchronization daemon (Project Pendulum)"
+depends=""
+
+build() {
+    SRC="${RUST_SRC_DIR:-/sources/rust-lfs}/ntpd-rs"
+    [ -d "${SRC}" ] || git clone --depth 1 https://github.com/pendulum-project/ntpd-rs.git "${SRC}"
+    (cd "${SRC}" && cargo build --release -j "${JOBS}")
+    install -vdm755 "${DESTDIR}${PREFIX}/bin" "${DESTDIR}/etc/ntpd-rs"
+    install -vm755 "${SRC}/target/release/ntp-daemon" "${DESTDIR}${PREFIX}/bin/ntp-daemon"
+    install -vm755 "${SRC}/target/release/ntp-ctl" "${DESTDIR}${PREFIX}/bin/ntp-ctl"
+    [ -x "${SRC}/target/release/ntp-metrics-exporter" ] && \
+        install -vm755 "${SRC}/target/release/ntp-metrics-exporter" "${DESTDIR}${PREFIX}/bin/ntp-metrics-exporter"
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/peloader"
+    cat > "${_ees_dst}/peloader/Cargo.toml" << '__LFS_AIO_EOF__'
+[package]
+name = "peloader"
+version = "0.1.0"
+edition = "2021"
+description = "Educational x86-64 Windows PE32+ loader for Linux From Scratch (LFS)"
+license = "MIT"
+
+[[bin]]
+name = "peloader"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 2
+lto = false
+strip = false
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/peloader/src"
+    cat > "${_ees_dst}/peloader/src/main.rs" << '__LFS_AIO_EOF__'
+mod loader;
+mod pe;
+mod sys;
+mod win32;
+
+use std::env;
+use std::fs;
+use std::process;
+
+const VERSION: &str = "0.1.0";
+
+fn print_usage() {
+    println!("peloader {} — Educational x86-64 Windows PE32+ loader for LFS", VERSION);
+    println!();
+    println!("USAGE:");
+    println!("    peloader [OPTIONS] <file.exe> [args...]");
+    println!();
+    println!("OPTIONS:");
+    println!("    --info       Print PE32+ header & section summary without executing");
+    println!("    --trace      Log memory mapping, relocations, IAT, and Win32 calls");
+    println!("    --headless   Disable X11 GUI plugin (text fallback for MessageBoxA)");
+    println!("    -V, --version  Show version and GUI plugin status");
+    println!("    -h, --help     Show this help message");
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+
+    let mut info_only = false;
+    let mut trace = false;
+    let mut headless = false;
+    let mut exe_index: Option<usize> = None;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--info" => info_only = true,
+            "--trace" => trace = true,
+            "--headless" => headless = true,
+            "-h" | "--help" => {
+                print_usage();
+                return;
+            }
+            "-V" | "--version" => {
+                println!(
+                    "peloader {} (gui plugin: {})",
+                    VERSION,
+                    if win32::has_gui_plugin() {
+                        "installed"
+                    } else {
+                        "not installed"
+                    }
+                );
+                return;
+            }
+            "--" => {
+                if i + 1 < args.len() {
+                    exe_index = Some(i + 1);
+                }
+                break;
+            }
+            s if s.starts_with('-') => {
+                eprintln!("peloader: unknown option '{}'", s);
+                eprintln!("Try 'peloader --help' for more information.");
+                process::exit(2);
+            }
+            _ => {
+                exe_index = Some(i);
+                break;
+            }
+        }
+        i += 1;
+    }
+
+    let exe_idx = match exe_index {
+        Some(idx) => idx,
+        None => {
+            print_usage();
+            process::exit(2);
+        }
+    };
+
+    let exe_path = &args[exe_idx];
+    let pe_args = &args[exe_idx..];
+
+    win32::set_trace(trace);
+    win32::set_headless(headless);
+    win32::set_command_line(pe_args.join(" "));
+
+    let raw = match fs::read(exe_path) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            eprintln!("peloader: failed to read '{}': {}", exe_path, e);
+            process::exit(1);
+        }
+    };
+
+    let pe_file = match pe::PeFile::parse(&raw) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("peloader: invalid PE32+ executable '{}': {}", exe_path, e);
+            process::exit(1);
+        }
+    };
+
+    if info_only {
+        println!("File: {}", exe_path);
+        pe_file.dump_info();
+        println!(
+            "  Graphical Plugin:   {}",
+            if win32::has_gui_plugin() {
+                "detected (libpeloader_gui.so)"
+            } else {
+                "not installed (install peloader-gui for GUI PE executables)"
+            }
+        );
+        return;
+    }
+
+    if pe_file.is_gui() && !headless && !win32::has_gui_plugin() {
+        eprintln!(
+            "peloader: warning: '{}' targets WINDOWS_GUI subsystem, but `peloader-gui` \
+             (libpeloader_gui.so) is not installed.",
+            exe_path
+        );
+    }
+
+    let image = match loader::LoadedImage::load(&pe_file, &raw, trace) {
+        Ok(img) => img,
+        Err(e) => {
+            eprintln!("peloader: load failed: {}", e);
+            process::exit(1);
+        }
+    };
+
+    match image.execute(trace) {
+        Ok(code) => process::exit(code as i32),
+        Err(e) => {
+            eprintln!("peloader: execution error: {}", e);
+            process::exit(1);
+        }
+    }
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/peloader/src"
+    cat > "${_ees_dst}/peloader/src/pe.rs" << '__LFS_AIO_EOF__'
+//! PE32+ (x86-64 Windows Portable Executable) parser.
+
+pub const IMAGE_DOS_SIGNATURE: u16 = 0x5A4D; // "MZ"
+pub const IMAGE_NT_SIGNATURE: u32 = 0x0000_4550; // "PE\0\0"
+pub const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
+pub const IMAGE_NT_OPTIONAL_HDR64_MAGIC: u16 = 0x020B;
+
+pub const IMAGE_SUBSYSTEM_WINDOWS_GUI: u16 = 2;
+pub const IMAGE_SUBSYSTEM_WINDOWS_CUI: u16 = 3;
+
+pub const IMAGE_DIRECTORY_ENTRY_IMPORT: usize = 1;
+pub const IMAGE_DIRECTORY_ENTRY_BASERELOC: usize = 5;
+
+pub const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
+pub const IMAGE_SCN_MEM_READ: u32 = 0x4000_0000;
+pub const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
+
+pub const IMAGE_REL_BASED_ABSOLUTE: u16 = 0;
+pub const IMAGE_REL_BASED_HIGHLOW: u16 = 3;
+pub const IMAGE_REL_BASED_DIR64: u16 = 10;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DataDirectory {
+    pub virtual_address: u32,
+    pub size: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct SectionHeader {
+    pub name: String,
+    pub virtual_size: u32,
+    pub virtual_address: u32,
+    pub size_of_raw_data: u32,
+    pub pointer_to_raw_data: u32,
+    pub characteristics: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct PeFile {
+    pub machine: u16,
+    pub address_of_entry_point: u32,
+    pub image_base: u64,
+    pub section_alignment: u32,
+    pub file_alignment: u32,
+    pub size_of_image: u32,
+    pub size_of_headers: u32,
+    pub subsystem: u16,
+    pub dll_characteristics: u16,
+    pub data_directories: Vec<DataDirectory>,
+    pub sections: Vec<SectionHeader>,
+}
+
+fn read_u16(data: &[u8], off: usize) -> Result<u16, String> {
+    let end = off.checked_add(2).ok_or("offset overflow")?;
+    let bytes: [u8; 2] = data
+        .get(off..end)
+        .ok_or_else(|| format!("unexpected EOF reading u16 at 0x{:x}", off))?
+        .try_into()
+        .map_err(|_| "slice conversion failed")?;
+    Ok(u16::from_le_bytes(bytes))
+}
+
+fn read_u32(data: &[u8], off: usize) -> Result<u32, String> {
+    let end = off.checked_add(4).ok_or("offset overflow")?;
+    let bytes: [u8; 4] = data
+        .get(off..end)
+        .ok_or_else(|| format!("unexpected EOF reading u32 at 0x{:x}", off))?
+        .try_into()
+        .map_err(|_| "slice conversion failed")?;
+    Ok(u32::from_le_bytes(bytes))
+}
+
+fn read_u64(data: &[u8], off: usize) -> Result<u64, String> {
+    let end = off.checked_add(8).ok_or("offset overflow")?;
+    let bytes: [u8; 8] = data
+        .get(off..end)
+        .ok_or_else(|| format!("unexpected EOF reading u64 at 0x{:x}", off))?
+        .try_into()
+        .map_err(|_| "slice conversion failed")?;
+    Ok(u64::from_le_bytes(bytes))
+}
+
+impl PeFile {
+    pub fn parse(data: &[u8]) -> Result<Self, String> {
+        if data.len() < 64 {
+            return Err("file too small to contain DOS header".into());
+        }
+
+        let dos_magic = read_u16(data, 0)?;
+        if dos_magic != IMAGE_DOS_SIGNATURE {
+            return Err(format!(
+                "invalid DOS signature: 0x{:04x} (expected 0x5A4D 'MZ')",
+                dos_magic
+            ));
+        }
+
+        let pe_off = read_u32(data, 0x3C)? as usize;
+        let pe_sig = read_u32(data, pe_off)?;
+        if pe_sig != IMAGE_NT_SIGNATURE {
+            return Err(format!(
+                "invalid PE signature at 0x{:x}: 0x{:08x}",
+                pe_off, pe_sig
+            ));
+        }
+
+        // COFF File Header (20 bytes)
+        let coff_off = pe_off + 4;
+        let machine = read_u16(data, coff_off)?;
+        if machine != IMAGE_FILE_MACHINE_AMD64 {
+            return Err(format!(
+                "unsupported PE machine architecture: 0x{:04x} (only x86-64 / 0x8664 is supported)",
+                machine
+            ));
+        }
+        let number_of_sections = read_u16(data, coff_off + 2)? as usize;
+        let size_of_optional_header = read_u16(data, coff_off + 16)? as usize;
+
+        // Optional Header (PE32+)
+        let opt_off = coff_off + 20;
+        if size_of_optional_header < 112 {
+            return Err(format!(
+                "optional header too small: {} bytes",
+                size_of_optional_header
+            ));
+        }
+
+        let opt_magic = read_u16(data, opt_off)?;
+        if opt_magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC {
+            return Err(format!(
+                "unsupported optional header magic: 0x{:04x} (expected PE32+ 0x020B)",
+                opt_magic
+            ));
+        }
+
+        let address_of_entry_point = read_u32(data, opt_off + 16)?;
+        let image_base = read_u64(data, opt_off + 24)?;
+        let section_alignment = read_u32(data, opt_off + 32)?;
+        let file_alignment = read_u32(data, opt_off + 36)?;
+        let size_of_image = read_u32(data, opt_off + 56)?;
+        let size_of_headers = read_u32(data, opt_off + 60)?;
+        let subsystem = read_u16(data, opt_off + 68)?;
+        let dll_characteristics = read_u16(data, opt_off + 70)?;
+        let number_of_rva_and_sizes = read_u32(data, opt_off + 108)? as usize;
+
+        let dir_count = number_of_rva_and_sizes.min(16);
+        let mut data_directories = Vec::with_capacity(dir_count);
+        for i in 0..dir_count {
+            let dir_off = opt_off + 112 + i * 8;
+            if dir_off + 8 > opt_off + size_of_optional_header {
+                break;
+            }
+            data_directories.push(DataDirectory {
+                virtual_address: read_u32(data, dir_off)?,
+                size: read_u32(data, dir_off + 4)?,
+            });
+        }
+
+        // Section Headers (40 bytes each)
+        let sec_table_off = opt_off + size_of_optional_header;
+        let mut sections = Vec::with_capacity(number_of_sections);
+        for i in 0..number_of_sections {
+            let off = sec_table_off + i * 40;
+            let raw_name = data
+                .get(off..off + 8)
+                .ok_or_else(|| format!("unexpected EOF reading section header {}", i))?;
+            let end = raw_name.iter().position(|&b| b == 0).unwrap_or(8);
+            let name = String::from_utf8_lossy(&raw_name[..end]).into_owned();
+
+            sections.push(SectionHeader {
+                name,
+                virtual_size: read_u32(data, off + 8)?,
+                virtual_address: read_u32(data, off + 12)?,
+                size_of_raw_data: read_u32(data, off + 16)?,
+                pointer_to_raw_data: read_u32(data, off + 20)?,
+                characteristics: read_u32(data, off + 36)?,
+            });
+        }
+
+        Ok(Self {
+            machine,
+            address_of_entry_point,
+            image_base,
+            section_alignment,
+            file_alignment,
+            size_of_image,
+            size_of_headers,
+            subsystem,
+            dll_characteristics,
+            data_directories,
+            sections,
+        })
+    }
+
+    pub fn data_dir(&self, index: usize) -> Option<DataDirectory> {
+        self.data_directories
+            .get(index)
+            .copied()
+            .filter(|d| d.virtual_address != 0 && d.size != 0)
+    }
+
+    pub fn is_gui(&self) -> bool {
+        self.subsystem == IMAGE_SUBSYSTEM_WINDOWS_GUI
+    }
+
+    pub fn subsystem_name(&self) -> &'static str {
+        match self.subsystem {
+            IMAGE_SUBSYSTEM_WINDOWS_GUI => "WINDOWS_GUI (2)",
+            IMAGE_SUBSYSTEM_WINDOWS_CUI => "WINDOWS_CUI (3)",
+            _ => "OTHER",
+        }
+    }
+
+    pub fn dump_info(&self) {
+        println!("PE32+ Header Summary:");
+        println!("  Machine:            0x{:04x} (AMD64)", self.machine);
+        println!("  Subsystem:          {}", self.subsystem_name());
+        println!("  Preferred Base:     0x{:016x}", self.image_base);
+        println!("  Entry Point RVA:    0x{:08x}", self.address_of_entry_point);
+        println!("  Image Size:         0x{:08x} ({} bytes)", self.size_of_image, self.size_of_image);
+        println!("  Headers Size:       0x{:08x}", self.size_of_headers);
+        println!("  Section Alignment:  0x{:x}", self.section_alignment);
+        println!("  File Alignment:     0x{:x}", self.file_alignment);
+        println!("  DLL Characteristics:0x{:04x}", self.dll_characteristics);
+        println!("  Sections ({}):", self.sections.len());
+        for s in &self.sections {
+            let r = if s.characteristics & IMAGE_SCN_MEM_READ != 0 { 'R' } else { '-' };
+            let w = if s.characteristics & IMAGE_SCN_MEM_WRITE != 0 { 'W' } else { '-' };
+            let x = if s.characteristics & IMAGE_SCN_MEM_EXECUTE != 0 { 'X' } else { '-' };
+            println!(
+                "    {:8} VA=0x{:08x} VSize=0x{:08x} RawOff=0x{:08x} RawSize=0x{:08x} {}{}{}",
+                s.name, s.virtual_address, s.virtual_size, s.pointer_to_raw_data, s.size_of_raw_data, r, w, x
+            );
+        }
+    }
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/peloader/src"
+    cat > "${_ees_dst}/peloader/src/loader.rs" << '__LFS_AIO_EOF__'
+//! Maps a parsed PE32+ image into Linux virtual memory, applies base relocations,
+//! resolves the Import Address Table (IAT), sets page permissions, and runs the entry point.
+
+use std::os::raw::{c_int, c_void};
+
+use crate::pe::{
+    PeFile, IMAGE_DIRECTORY_ENTRY_BASERELOC, IMAGE_DIRECTORY_ENTRY_IMPORT,
+    IMAGE_REL_BASED_ABSOLUTE, IMAGE_REL_BASED_DIR64, IMAGE_REL_BASED_HIGHLOW,
+    IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE,
+};
+use crate::sys;
+use crate::win32;
+
+const PAGE_SIZE: usize = 4096;
+
+fn align_up(val: usize, align: usize) -> usize {
+    (val + align - 1) & !(align - 1)
+}
+
+pub struct LoadedImage {
+    base: *mut u8,
+    size: usize,
+    entry_rva: u32,
+}
+
+impl Drop for LoadedImage {
+    fn drop(&mut self) {
+        if !self.base.is_null() && self.size > 0 {
+            unsafe {
+                sys::munmap(self.base as *mut c_void, self.size);
+            }
+        }
+    }
+}
+
+impl LoadedImage {
+    pub fn load(pe: &PeFile, raw: &[u8], trace: bool) -> Result<Self, String> {
+        if pe.size_of_image == 0 {
+            return Err("PE image has SizeOfImage == 0".into());
+        }
+        let image_size = align_up(pe.size_of_image as usize, PAGE_SIZE);
+
+        let mapped = unsafe {
+            sys::mmap(
+                pe.image_base as *mut c_void,
+                image_size,
+                sys::PROT_READ | sys::PROT_WRITE,
+                sys::MAP_PRIVATE | sys::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if mapped == sys::map_failed() {
+            return Err("mmap failed while allocating PE image memory".into());
+        }
+
+        let image = LoadedImage {
+            base: mapped as *mut u8,
+            size: image_size,
+            entry_rva: pe.address_of_entry_point,
+        };
+
+        if trace {
+            eprintln!(
+                "[peloader] mapped {} bytes at 0x{:016x} (preferred 0x{:016x})",
+                image.size, image.base as usize, pe.image_base
+            );
+        }
+
+        // 1. Copy PE headers
+        let hdr_len = (pe.size_of_headers as usize).min(raw.len()).min(image.size);
+        unsafe {
+            core::ptr::copy_nonoverlapping(raw.as_ptr(), image.base, hdr_len);
+        }
+
+        // 2. Copy sections into their virtual addresses
+        for sec in &pe.sections {
+            let va = sec.virtual_address as usize;
+            let raw_off = sec.pointer_to_raw_data as usize;
+            let raw_size = sec.size_of_raw_data as usize;
+
+            if va >= image.size {
+                return Err(format!(
+                    "section '{}' VirtualAddress 0x{:x} outside image size 0x{:x}",
+                    sec.name, va, image.size
+                ));
+            }
+            if raw_size == 0 {
+                continue;
+            }
+            let copy_len = raw_size.min(image.size - va);
+            if raw_off.checked_add(copy_len).map_or(true, |end| end > raw.len()) {
+                return Err(format!(
+                    "section '{}' raw data [0x{:x}..0x{:x}] exceeds file length 0x{:x}",
+                    sec.name,
+                    raw_off,
+                    raw_off.saturating_add(copy_len),
+                    raw.len()
+                ));
+            }
+
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    raw.as_ptr().add(raw_off),
+                    image.base.add(va),
+                    copy_len,
+                );
+            }
+            if trace {
+                eprintln!(
+                    "[peloader] section {:8} -> 0x{:016x} ({} raw bytes)",
+                    sec.name,
+                    image.base as usize + va,
+                    copy_len
+                );
+            }
+        }
+
+        // 3. Apply base relocations if loaded at a different address than preferred ImageBase
+        image.apply_relocations(pe, trace)?;
+
+        // 4. Resolve Import Address Table (IAT)
+        image.resolve_imports(pe, trace)?;
+
+        // 5. Apply per-page memory protections (R/W/X)
+        image.apply_protections(pe)?;
+
+        Ok(image)
+    }
+
+    fn read_u16(&self, rva: usize) -> Result<u16, String> {
+        if rva.checked_add(2).map_or(true, |end| end > self.size) {
+            return Err(format!("RVA 0x{:x} out of bounds for u16", rva));
+        }
+        unsafe { Ok(core::ptr::read_unaligned(self.base.add(rva) as *const u16)) }
+    }
+
+    fn read_u32(&self, rva: usize) -> Result<u32, String> {
+        if rva.checked_add(4).map_or(true, |end| end > self.size) {
+            return Err(format!("RVA 0x{:x} out of bounds for u32", rva));
+        }
+        unsafe { Ok(core::ptr::read_unaligned(self.base.add(rva) as *const u32)) }
+    }
+
+    fn read_u64(&self, rva: usize) -> Result<u64, String> {
+        if rva.checked_add(8).map_or(true, |end| end > self.size) {
+            return Err(format!("RVA 0x{:x} out of bounds for u64", rva));
+        }
+        unsafe { Ok(core::ptr::read_unaligned(self.base.add(rva) as *const u64)) }
+    }
+
+    fn write_u32(&self, rva: usize, val: u32) -> Result<(), String> {
+        if rva.checked_add(4).map_or(true, |end| end > self.size) {
+            return Err(format!("RVA 0x{:x} out of bounds for u32 write", rva));
+        }
+        unsafe {
+            core::ptr::write_unaligned(self.base.add(rva) as *mut u32, val);
+        }
+        Ok(())
+    }
+
+    fn write_u64(&self, rva: usize, val: u64) -> Result<(), String> {
+        if rva.checked_add(8).map_or(true, |end| end > self.size) {
+            return Err(format!("RVA 0x{:x} out of bounds for u64 write", rva));
+        }
+        unsafe {
+            core::ptr::write_unaligned(self.base.add(rva) as *mut u64, val);
+        }
+        Ok(())
+    }
+
+    fn read_cstr(&self, rva: usize) -> Result<String, String> {
+        if rva >= self.size {
+            return Err(format!("string RVA 0x{:x} out of image bounds", rva));
+        }
+        let mut bytes = Vec::new();
+        let mut cur = rva;
+        while cur < self.size {
+            let b = unsafe { *self.base.add(cur) };
+            if b == 0 {
+                return Ok(String::from_utf8_lossy(&bytes).into_owned());
+            }
+            bytes.push(b);
+            cur += 1;
+        }
+        Err(format!("unterminated string at RVA 0x{:x}", rva))
+    }
+
+    fn apply_relocations(&self, pe: &PeFile, trace: bool) -> Result<(), String> {
+        let delta = (self.base as u64).wrapping_sub(pe.image_base);
+        if delta == 0 {
+            return Ok(());
+        }
+
+        let dir = match pe.data_dir(IMAGE_DIRECTORY_ENTRY_BASERELOC) {
+            Some(d) => d,
+            None => {
+                if trace {
+                    eprintln!(
+                        "[peloader] warning: relocated by 0x{:016x} but PE has no .reloc directory",
+                        delta
+                    );
+                }
+                return Ok(());
+            }
+        };
+
+        let mut offset = dir.virtual_address as usize;
+        let end = offset
+            .checked_add(dir.size as usize)
+            .ok_or("relocation directory overflow")?;
+        if end > self.size {
+            return Err("relocation directory extends past image end".into());
+        }
+
+        let mut applied = 0usize;
+        while offset + 8 <= end {
+            let page_rva = self.read_u32(offset)? as usize;
+            let block_size = self.read_u32(offset + 4)? as usize;
+            if block_size < 8 {
+                break;
+            }
+            let block_end = (offset + block_size).min(end);
+            let mut entry_off = offset + 8;
+
+            while entry_off + 2 <= block_end {
+                let entry = self.read_u16(entry_off)?;
+                let rel_type = entry >> 12;
+                let rel_off = (entry & 0x0FFF) as usize;
+                let target_rva = page_rva + rel_off;
+
+                match rel_type {
+                    IMAGE_REL_BASED_ABSOLUTE => {}
+                    IMAGE_REL_BASED_HIGHLOW => {
+                        let old = self.read_u32(target_rva)?;
+                        self.write_u32(target_rva, old.wrapping_add(delta as u32))?;
+                        applied += 1;
+                    }
+                    IMAGE_REL_BASED_DIR64 => {
+                        let old = self.read_u64(target_rva)?;
+                        self.write_u64(target_rva, old.wrapping_add(delta))?;
+                        applied += 1;
+                    }
+                    other => {
+                        return Err(format!("unsupported base relocation type: {}", other));
+                    }
+                }
+                entry_off += 2;
+            }
+            offset += block_size;
+        }
+
+        if trace {
+            eprintln!(
+                "[peloader] applied {} base relocations (delta=0x{:016x})",
+                applied, delta
+            );
+        }
+        Ok(())
+    }
+
+    fn resolve_imports(&self, pe: &PeFile, trace: bool) -> Result<(), String> {
+        let dir = match pe.data_dir(IMAGE_DIRECTORY_ENTRY_IMPORT) {
+            Some(d) => d,
+            None => return Ok(()),
+        };
+
+        let mut desc_rva = dir.virtual_address as usize;
+        loop {
+            let orig_first_thunk = self.read_u32(desc_rva)?;
+            let name_rva = self.read_u32(desc_rva + 12)?;
+            let first_thunk = self.read_u32(desc_rva + 16)?;
+
+            if orig_first_thunk == 0 && name_rva == 0 && first_thunk == 0 {
+                break;
+            }
+
+            let dll_name = self.read_cstr(name_rva as usize)?;
+            let mut ilt_rva = if orig_first_thunk != 0 {
+                orig_first_thunk as usize
+            } else {
+                first_thunk as usize
+            };
+            let mut iat_rva = first_thunk as usize;
+
+            loop {
+                let entry = self.read_u64(ilt_rva)?;
+                if entry == 0 {
+                    break;
+                }
+                if entry & (1u64 << 63) != 0 {
+                    let ordinal = entry & 0xFFFF;
+                    return Err(format!(
+                        "import by ordinal is not supported ({}!#{})",
+                        dll_name, ordinal
+                    ));
+                }
+                let hint_name_rva = (entry & 0x7FFF_FFFF) as usize;
+                let func_name = self.read_cstr(hint_name_rva + 2)?;
+                let addr = win32::resolve_import(&dll_name, &func_name)?;
+                self.write_u64(iat_rva, addr as u64)?;
+
+                if trace {
+                    eprintln!(
+                        "[peloader] IAT[0x{:06x}] {}!{} -> 0x{:016x}",
+                        iat_rva, dll_name, func_name, addr
+                    );
+                }
+
+                ilt_rva += 8;
+                iat_rva += 8;
+            }
+
+            desc_rva += 20;
+        }
+        Ok(())
+    }
+
+    fn apply_protections(&self, pe: &PeFile) -> Result<(), String> {
+        let num_pages = self.size / PAGE_SIZE;
+        let mut page_prots: Vec<c_int> = vec![sys::PROT_NONE; num_pages];
+
+        // Headers are read-only
+        let hdr_pages = align_up(pe.size_of_headers as usize, PAGE_SIZE) / PAGE_SIZE;
+        for p in 0..hdr_pages.min(num_pages) {
+            page_prots[p] |= sys::PROT_READ;
+        }
+
+        // Union permissions for all sections covering each page
+        for sec in &pe.sections {
+            let mut prot: c_int = sys::PROT_NONE;
+            if sec.characteristics & IMAGE_SCN_MEM_READ != 0 {
+                prot |= sys::PROT_READ;
+            }
+            if sec.characteristics & IMAGE_SCN_MEM_WRITE != 0 {
+                prot |= sys::PROT_WRITE;
+            }
+            if sec.characteristics & IMAGE_SCN_MEM_EXECUTE != 0 {
+                prot |= sys::PROT_EXEC;
+            }
+
+            let start = sec.virtual_address as usize;
+            let span = (sec.virtual_size as usize).max(sec.size_of_raw_data as usize);
+            if span == 0 {
+                continue;
+            }
+            let first_page = start / PAGE_SIZE;
+            let last_page = align_up(start + span, PAGE_SIZE) / PAGE_SIZE;
+            for p in first_page..last_page.min(num_pages) {
+                page_prots[p] |= prot;
+            }
+        }
+
+        for (p, &prot) in page_prots.iter().enumerate() {
+            let rc = unsafe {
+                sys::mprotect(
+                    self.base.add(p * PAGE_SIZE) as *mut c_void,
+                    PAGE_SIZE,
+                    prot,
+                )
+            };
+            if rc != 0 {
+                return Err(format!(
+                    "mprotect failed for page {} (prot=0x{:x})",
+                    p, prot
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn execute(&self, trace: bool) -> Result<u32, String> {
+        let entry_off = self.entry_rva as usize;
+        if entry_off == 0 || entry_off >= self.size {
+            return Err(format!("invalid entry point RVA: 0x{:x}", self.entry_rva));
+        }
+
+        win32::set_image_base(self.base as usize);
+        let entry_addr = self.base as usize + entry_off;
+        if trace {
+            eprintln!("[peloader] jumping to entry point 0x{:016x}", entry_addr);
+        }
+
+        let entry: extern "win64" fn() -> u32 = unsafe { core::mem::transmute(entry_addr) };
+        Ok(entry())
+    }
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/peloader/src"
+    cat > "${_ees_dst}/peloader/src/win32.rs" << '__LFS_AIO_EOF__'
+//! Minimal Win32 API compatibility layer (kernel32.dll, msvcrt.dll)
+//! plus dynamic plugin loader for the optional graphical package (`libpeloader_gui.so`).
+
+use std::collections::HashMap;
+use std::ffi::{CStr, CString};
+use std::os::raw::{c_char, c_int, c_void};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use crate::sys;
+
+static TRACE: AtomicBool = AtomicBool::new(false);
+static HEADLESS: AtomicBool = AtomicBool::new(false);
+static LAST_ERROR: AtomicU32 = AtomicU32::new(0);
+static IMAGE_BASE: AtomicUsize = AtomicUsize::new(0);
+
+static START_TIME: OnceLock<Instant> = OnceLock::new();
+static CMD_LINE: OnceLock<CString> = OnceLock::new();
+static VALLOC_MAP: OnceLock<Mutex<HashMap<usize, usize>>> = OnceLock::new();
+static GUI_PLUGIN: OnceLock<Option<GuiPlugin>> = OnceLock::new();
+
+type GuiResolveFn = extern "C" fn(*const c_char, *const c_char) -> usize;
+type GuiSetTraceFn = extern "C" fn(c_int);
+
+#[derive(Clone, Copy)]
+struct GuiPlugin {
+    resolve: GuiResolveFn,
+}
+
+pub fn set_trace(enabled: bool) {
+    TRACE.store(enabled, Ordering::Relaxed);
+}
+
+pub fn set_headless(enabled: bool) {
+    HEADLESS.store(enabled, Ordering::Relaxed);
+}
+
+pub fn set_image_base(base: usize) {
+    IMAGE_BASE.store(base, Ordering::Relaxed);
+}
+
+pub fn set_command_line(cmdline: String) {
+    let sanitized = cmdline.replace('\0', " ");
+    if let Ok(cstr) = CString::new(sanitized) {
+        let _ = CMD_LINE.set(cstr);
+    }
+    let _ = START_TIME.set(Instant::now());
+}
+
+fn trace_enabled() -> bool {
+    TRACE.load(Ordering::Relaxed)
+}
+
+fn elapsed() -> Duration {
+    START_TIME.get_or_init(Instant::now).elapsed()
+}
+
+fn valloc_map() -> &'static Mutex<HashMap<usize, usize>> {
+    VALLOC_MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+unsafe fn read_cstr(ptr: *const c_char) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    CStr::from_ptr(ptr).to_string_lossy().into_owned()
+}
+
+fn load_gui_plugin() -> Option<GuiPlugin> {
+    *GUI_PLUGIN.get_or_init(|| {
+        let mut candidates: Vec<String> = Vec::new();
+        if let Ok(custom) = std::env::var("PELOADER_GUI_LIB") {
+            if !custom.is_empty() {
+                candidates.push(custom);
+            }
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join("libpeloader_gui.so").to_string_lossy().into_owned());
+                candidates.push(
+                    dir.join("../lib/peloader/libpeloader_gui.so")
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+        candidates.push("/usr/lib/peloader/libpeloader_gui.so".to_string());
+        candidates.push("/usr/local/lib/peloader/libpeloader_gui.so".to_string());
+        candidates.push("./libpeloader_gui.so".to_string());
+
+        for path in candidates {
+            let cpath = match CString::new(path.as_str()) {
+                Ok(c) => c,
+                Err(_) => continue,
+            };
+            unsafe {
+                let handle = sys::dlopen(cpath.as_ptr(), sys::RTLD_NOW | sys::RTLD_LOCAL);
+                if handle.is_null() {
+                    continue;
+                }
+                let sym_name = CString::new("peloader_gui_resolve").unwrap();
+                let sym = sys::dlsym(handle, sym_name.as_ptr());
+                if sym.is_null() {
+                    continue;
+                }
+                let resolve: GuiResolveFn = core::mem::transmute(sym);
+
+                let trace_sym_name = CString::new("peloader_gui_set_trace").unwrap();
+                let trace_sym = sys::dlsym(handle, trace_sym_name.as_ptr());
+                if !trace_sym.is_null() {
+                    let set_gui_trace: GuiSetTraceFn = core::mem::transmute(trace_sym);
+                    set_gui_trace(if trace_enabled() { 1 } else { 0 });
+                }
+
+                if trace_enabled() {
+                    eprintln!("[peloader] loaded graphical plugin: {}", path);
+                }
+                return Some(GuiPlugin { resolve });
+            }
+        }
+        None
+    })
+}
+
+pub fn has_gui_plugin() -> bool {
+    load_gui_plugin().is_some()
+}
+
+pub fn resolve_import(dll_name: &str, func_name: &str) -> Result<usize, String> {
+    let dll = dll_name.to_ascii_lowercase();
+    let dll_stem = dll.strip_suffix(".dll").unwrap_or(&dll);
+
+    match dll_stem {
+        "kernel32" => resolve_kernel32(func_name),
+        "msvcrt" | "ucrtbase" => resolve_msvcrt(func_name),
+        "user32" | "gdi32" => resolve_gui_dll(dll_stem, func_name),
+        _ => Err(format!(
+            "unsupported DLL import: {}!{}",
+            dll_name, func_name
+        )),
+    }
+}
+
+fn resolve_kernel32(func: &str) -> Result<usize, String> {
+    let addr = match func {
+        "GetStdHandle" => k32_get_std_handle as usize,
+        "WriteFile" => k32_write_file as usize,
+        "WriteConsoleA" => k32_write_console_a as usize,
+        "ReadFile" => k32_read_file as usize,
+        "ExitProcess" => k32_exit_process as usize,
+        "GetLastError" => k32_get_last_error as usize,
+        "SetLastError" => k32_set_last_error as usize,
+        "GetProcessHeap" => k32_get_process_heap as usize,
+        "HeapAlloc" => k32_heap_alloc as usize,
+        "HeapFree" => k32_heap_free as usize,
+        "VirtualAlloc" => k32_virtual_alloc as usize,
+        "VirtualFree" => k32_virtual_free as usize,
+        "Sleep" => k32_sleep as usize,
+        "GetTickCount" => k32_get_tick_count as usize,
+        "GetTickCount64" => k32_get_tick_count64 as usize,
+        "QueryPerformanceCounter" => k32_query_performance_counter as usize,
+        "QueryPerformanceFrequency" => k32_query_performance_frequency as usize,
+        "GetCommandLineA" => k32_get_command_line_a as usize,
+        "GetModuleHandleA" => k32_get_module_handle_a as usize,
+        "lstrlenA" => k32_lstrlen_a as usize,
+        _ => return Err(format!("unimplemented kernel32.dll function: {}", func)),
+    };
+    Ok(addr)
+}
+
+fn resolve_msvcrt(func: &str) -> Result<usize, String> {
+    let addr = match func {
+        "puts" => crt_puts as usize,
+        "putchar" => crt_putchar as usize,
+        "exit" | "_exit" => crt_exit as usize,
+        "malloc" => crt_malloc as usize,
+        "calloc" => crt_calloc as usize,
+        "free" => crt_free as usize,
+        "strlen" => crt_strlen as usize,
+        "memcpy" => crt_memcpy as usize,
+        "memset" => crt_memset as usize,
+        _ => return Err(format!("unimplemented msvcrt.dll function: {}", func)),
+    };
+    Ok(addr)
+}
+
+fn resolve_gui_dll(dll_stem: &str, func: &str) -> Result<usize, String> {
+    if !HEADLESS.load(Ordering::Relaxed) {
+        if let Some(plugin) = load_gui_plugin() {
+            let c_dll = CString::new(dll_stem).map_err(|_| "invalid dll name")?;
+            let c_func = CString::new(func).map_err(|_| "invalid func name")?;
+            let addr = (plugin.resolve)(c_dll.as_ptr(), c_func.as_ptr());
+            if addr != 0 {
+                return Ok(addr);
+            }
+            return Err(format!(
+                "unimplemented {}.dll function in peloader-gui: {}",
+                dll_stem, func
+            ));
+        }
+    }
+
+    if HEADLESS.load(Ordering::Relaxed) && dll_stem == "user32" && func == "MessageBoxA" {
+        return Ok(headless_message_box_a as usize);
+    }
+
+    Err(format!(
+        "PE imports {}.dll!{}, which requires the graphical BLFS add-on package `peloader-gui` \
+         (install /usr/lib/peloader/libpeloader_gui.so or pass --headless for text-only MessageBoxA)",
+        dll_stem, func
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// kernel32.dll implementations (Windows x64 ABI: extern "win64")
+// ---------------------------------------------------------------------------
+
+const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
+const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
+const INVALID_HANDLE_VALUE: isize = -1;
+
+const HEAP_ZERO_MEMORY: u32 = 0x0000_0008;
+
+const PAGE_NOACCESS: u32 = 0x01;
+const PAGE_READONLY: u32 = 0x02;
+const PAGE_READWRITE: u32 = 0x04;
+const PAGE_EXECUTE: u32 = 0x10;
+const PAGE_EXECUTE_READ: u32 = 0x20;
+const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+
+extern "win64" fn k32_get_std_handle(n_std_handle: u32) -> isize {
+    if trace_enabled() {
+        eprintln!("[win32] GetStdHandle(0x{:x})", n_std_handle);
+    }
+    match n_std_handle {
+        STD_INPUT_HANDLE => 0,
+        STD_OUTPUT_HANDLE => 1,
+        STD_ERROR_HANDLE => 2,
+        _ => INVALID_HANDLE_VALUE,
+    }
+}
+
+extern "win64" fn k32_write_file(
+    handle: isize,
+    buf: *const u8,
+    len: u32,
+    written: *mut u32,
+    _overlapped: *mut c_void,
+) -> i32 {
+    if trace_enabled() {
+        eprintln!("[win32] WriteFile(handle={}, len={})", handle, len);
+    }
+    if handle < 0 || buf.is_null() {
+        LAST_ERROR.store(6, Ordering::Relaxed); // ERROR_INVALID_HANDLE
+        return 0;
+    }
+    let n = unsafe { sys::write(handle as c_int, buf as *const c_void, len as usize) };
+    if n < 0 {
+        LAST_ERROR.store(29, Ordering::Relaxed); // ERROR_WRITE_FAULT
+        return 0;
+    }
+    if !written.is_null() {
+        unsafe {
+            *written = n as u32;
+        }
+    }
+    1
+}
+
+extern "win64" fn k32_write_console_a(
+    handle: isize,
+    buf: *const u8,
+    len: u32,
+    written: *mut u32,
+    reserved: *mut c_void,
+) -> i32 {
+    k32_write_file(handle, buf, len, written, reserved)
+}
+
+extern "win64" fn k32_read_file(
+    handle: isize,
+    buf: *mut u8,
+    len: u32,
+    read_out: *mut u32,
+    _overlapped: *mut c_void,
+) -> i32 {
+    if trace_enabled() {
+        eprintln!("[win32] ReadFile(handle={}, len={})", handle, len);
+    }
+    if handle < 0 || buf.is_null() {
+        LAST_ERROR.store(6, Ordering::Relaxed);
+        return 0;
+    }
+    let n = unsafe { sys::read(handle as c_int, buf as *mut c_void, len as usize) };
+    if n < 0 {
+        LAST_ERROR.store(30, Ordering::Relaxed); // ERROR_READ_FAULT
+        return 0;
+    }
+    if !read_out.is_null() {
+        unsafe {
+            *read_out = n as u32;
+        }
+    }
+    1
+}
+
+extern "win64" fn k32_exit_process(exit_code: u32) -> ! {
+    if trace_enabled() {
+        eprintln!("[win32] ExitProcess({})", exit_code);
+    }
+    std::process::exit(exit_code as i32);
+}
+
+extern "win64" fn k32_get_last_error() -> u32 {
+    LAST_ERROR.load(Ordering::Relaxed)
+}
+
+extern "win64" fn k32_set_last_error(err: u32) {
+    LAST_ERROR.store(err, Ordering::Relaxed);
+}
+
+extern "win64" fn k32_get_process_heap() -> usize {
+    1
+}
+
+extern "win64" fn k32_heap_alloc(_heap: usize, flags: u32, bytes: usize) -> *mut c_void {
+    let size = bytes.max(1);
+    unsafe {
+        if flags & HEAP_ZERO_MEMORY != 0 {
+            sys::calloc(1, size)
+        } else {
+            sys::malloc(size)
+        }
+    }
+}
+
+extern "win64" fn k32_heap_free(_heap: usize, _flags: u32, mem: *mut c_void) -> i32 {
+    if !mem.is_null() {
+        unsafe { sys::free(mem) };
+    }
+    1
+}
+
+extern "win64" fn k32_virtual_alloc(
+    addr: *mut c_void,
+    size: usize,
+    _alloc_type: u32,
+    protect: u32,
+) -> *mut c_void {
+    if size == 0 {
+        return core::ptr::null_mut();
+    }
+    let aligned = (size + 4095) & !4095;
+    let prot = match protect & 0xFF {
+        PAGE_NOACCESS => sys::PROT_NONE,
+        PAGE_READONLY => sys::PROT_READ,
+        PAGE_READWRITE => sys::PROT_READ | sys::PROT_WRITE,
+        PAGE_EXECUTE => sys::PROT_EXEC,
+        PAGE_EXECUTE_READ => sys::PROT_READ | sys::PROT_EXEC,
+        PAGE_EXECUTE_READWRITE => sys::PROT_READ | sys::PROT_WRITE | sys::PROT_EXEC,
+        _ => sys::PROT_READ | sys::PROT_WRITE,
+    };
+
+    let ptr = unsafe {
+        sys::mmap(
+            addr,
+            aligned,
+            prot,
+            sys::MAP_PRIVATE | sys::MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+    };
+    if ptr == sys::map_failed() {
+        LAST_ERROR.store(8, Ordering::Relaxed); // ERROR_NOT_ENOUGH_MEMORY
+        return core::ptr::null_mut();
+    }
+    if let Ok(mut map) = valloc_map().lock() {
+        map.insert(ptr as usize, aligned);
+    }
+    ptr
+}
+
+extern "win64" fn k32_virtual_free(addr: *mut c_void, size: usize, _free_type: u32) -> i32 {
+    if addr.is_null() {
+        return 0;
+    }
+    let len = valloc_map()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(&(addr as usize)))
+        .unwrap_or(size);
+    if len == 0 {
+        return 0;
+    }
+    unsafe { if sys::munmap(addr, len) == 0 { 1 } else { 0 } }
+}
+
+extern "win64" fn k32_sleep(ms: u32) {
+    if trace_enabled() {
+        eprintln!("[win32] Sleep({}ms)", ms);
+    }
+    std::thread::sleep(Duration::from_millis(ms as u64));
+}
+
+extern "win64" fn k32_get_tick_count() -> u32 {
+    elapsed().as_millis() as u32
+}
+
+extern "win64" fn k32_get_tick_count64() -> u64 {
+    elapsed().as_millis() as u64
+}
+
+extern "win64" fn k32_query_performance_counter(out: *mut i64) -> i32 {
+    if out.is_null() {
+        return 0;
+    }
+    unsafe {
+        *out = elapsed().as_nanos() as i64;
+    }
+    1
+}
+
+extern "win64" fn k32_query_performance_frequency(out: *mut i64) -> i32 {
+    if out.is_null() {
+        return 0;
+    }
+    unsafe {
+        *out = 1_000_000_000;
+    }
+    1
+}
+
+extern "win64" fn k32_get_command_line_a() -> *const c_char {
+    CMD_LINE
+        .get_or_init(|| CString::new("program.exe").unwrap())
+        .as_ptr()
+}
+
+extern "win64" fn k32_get_module_handle_a(module_name: *const c_char) -> usize {
+    if module_name.is_null() {
+        return IMAGE_BASE.load(Ordering::Relaxed);
+    }
+    0
+}
+
+extern "win64" fn k32_lstrlen_a(s: *const c_char) -> i32 {
+    if s.is_null() {
+        return 0;
+    }
+    unsafe { CStr::from_ptr(s).to_bytes().len() as i32 }
+}
+
+// ---------------------------------------------------------------------------
+// msvcrt.dll implementations (Windows x64 ABI: extern "win64")
+// ---------------------------------------------------------------------------
+
+extern "win64" fn crt_puts(s: *const c_char) -> i32 {
+    if s.is_null() {
+        return -1;
+    }
+    let text = unsafe { read_cstr(s) };
+    println!("{}", text);
+    0
+}
+
+extern "win64" fn crt_putchar(c: i32) -> i32 {
+    let b = c as u8;
+    unsafe {
+        sys::write(1, &b as *const u8 as *const c_void, 1);
+    }
+    c
+}
+
+extern "win64" fn crt_exit(code: i32) -> ! {
+    std::process::exit(code);
+}
+
+extern "win64" fn crt_malloc(size: usize) -> *mut c_void {
+    unsafe { sys::malloc(size.max(1)) }
+}
+
+extern "win64" fn crt_calloc(n: usize, size: usize) -> *mut c_void {
+    unsafe { sys::calloc(n.max(1), size.max(1)) }
+}
+
+extern "win64" fn crt_free(ptr: *mut c_void) {
+    if !ptr.is_null() {
+        unsafe { sys::free(ptr) };
+    }
+}
+
+extern "win64" fn crt_strlen(s: *const c_char) -> usize {
+    if s.is_null() {
+        return 0;
+    }
+    unsafe { CStr::from_ptr(s).to_bytes().len() }
+}
+
+extern "win64" fn crt_memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+    if !dst.is_null() && !src.is_null() && n > 0 {
+        unsafe { core::ptr::copy_nonoverlapping(src, dst, n) };
+    }
+    dst
+}
+
+extern "win64" fn crt_memset(dst: *mut u8, val: i32, n: usize) -> *mut u8 {
+    if !dst.is_null() && n > 0 {
+        unsafe { core::ptr::write_bytes(dst, val as u8, n) };
+    }
+    dst
+}
+
+// ---------------------------------------------------------------------------
+// Headless fallback for MessageBoxA when --headless is passed
+// ---------------------------------------------------------------------------
+
+extern "win64" fn headless_message_box_a(
+    _hwnd: usize,
+    text: *const c_char,
+    caption: *const c_char,
+    _u_type: u32,
+) -> i32 {
+    let title = unsafe { read_cstr(caption) };
+    let body = unsafe { read_cstr(text) };
+    println!("+--------------------------------------------------+");
+    println!("| [MessageBoxA] {}", title);
+    println!("+--------------------------------------------------+");
+    println!("| {}", body);
+    println!("+--------------------------------------------------+");
+    1 // IDOK
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/peloader/src"
+    cat > "${_ees_dst}/peloader/src/sys.rs" << '__LFS_AIO_EOF__'
+//! Minimal Linux x86-64 libc / libdl FFI bindings (zero external crates).
+#![allow(dead_code)]
+
+use std::os::raw::{c_char, c_int, c_void};
+
+pub const PROT_NONE: c_int = 0x0;
+pub const PROT_READ: c_int = 0x1;
+pub const PROT_WRITE: c_int = 0x2;
+pub const PROT_EXEC: c_int = 0x4;
+
+pub const MAP_PRIVATE: c_int = 0x02;
+pub const MAP_ANONYMOUS: c_int = 0x20;
+
+pub const RTLD_NOW: c_int = 2;
+pub const RTLD_LOCAL: c_int = 0;
+
+pub fn map_failed() -> *mut c_void {
+    (!0usize) as *mut c_void
+}
+
+extern "C" {
+    pub fn mmap(
+        addr: *mut c_void,
+        length: usize,
+        prot: c_int,
+        flags: c_int,
+        fd: c_int,
+        offset: isize,
+    ) -> *mut c_void;
+
+    pub fn munmap(addr: *mut c_void, length: usize) -> c_int;
+
+    pub fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
+
+    pub fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
+    pub fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
+
+    pub fn malloc(size: usize) -> *mut c_void;
+    pub fn calloc(nmemb: usize, size: usize) -> *mut c_void;
+    pub fn free(ptr: *mut c_void);
+}
+
+#[link(name = "dl")]
+extern "C" {
+    pub fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
+    pub fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    pub fn dlerror() -> *const c_char;
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/peloader-gui"
+    cat > "${_ees_dst}/peloader-gui/Cargo.toml" << '__LFS_AIO_EOF__'
+[package]
+name = "peloader-gui"
+version = "0.1.0"
+edition = "2021"
+description = "BLFS X11 graphical Win32 (user32/gdi32) backend plugin for peloader"
+license = "MIT"
+
+[lib]
+name = "peloader_gui"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = 2
+lto = false
+strip = false
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/peloader-gui/src"
+    cat > "${_ees_dst}/peloader-gui/src/lib.rs" << '__LFS_AIO_EOF__'
+//! X11 graphical Win32 (`user32.dll` / `gdi32.dll`) backend plugin for `peloader`.
+//!
+//! Built as a separate BLFS graphical package (`libpeloader_gui.so`) so the base LFS
+//! `peloader` package remains free of X11 dependencies.
+
+mod x11;
+
+use std::collections::{HashMap, VecDeque};
+use std::ffi::{CStr, CString};
+use std::os::raw::{c_char, c_int, c_uint, c_ulong, c_void};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+static TRACE: AtomicBool = AtomicBool::new(false);
+static GUI_STATE: OnceLock<Mutex<GuiState>> = OnceLock::new();
+
+// Win32 message constants
+const WM_CREATE: u32 = 0x0001;
+const WM_DESTROY: u32 = 0x0002;
+const WM_SIZE: u32 = 0x0005;
+const WM_PAINT: u32 = 0x000F;
+const WM_CLOSE: u32 = 0x0010;
+const WM_QUIT: u32 = 0x0012;
+const WM_KEYDOWN: u32 = 0x0100;
+const WM_LBUTTONDOWN: u32 = 0x0201;
+
+const SW_HIDE: i32 = 0;
+const CW_USEDEFAULT: i32 = i32::MIN;
+const IDOK: i32 = 1;
+
+// Stock GDI objects
+const WHITE_BRUSH: usize = 0;
+const LTGRAY_BRUSH: usize = 1;
+const GRAY_BRUSH: usize = 2;
+const DKGRAY_BRUSH: usize = 3;
+const BLACK_BRUSH: usize = 4;
+const STOCK_BASE: usize = 0x8000_0000;
+
+pub type WndProc = extern "win64" fn(hwnd: usize, msg: u32, wparam: usize, lparam: isize) -> isize;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Point {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Msg {
+    pub hwnd: usize,
+    pub message: u32,
+    pub wparam: usize,
+    pub lparam: isize,
+    pub time: u32,
+    pub pt: Point,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PaintStruct {
+    pub hdc: usize,
+    pub f_erase: i32,
+    pub rc_paint: Rect,
+    pub f_restore: i32,
+    pub f_inc_update: i32,
+    pub rgb_reserved: [u8; 32],
+}
+
+#[repr(C)]
+pub struct WndClassExA {
+    pub cb_size: u32,
+    pub style: u32,
+    pub lpfn_wnd_proc: usize,
+    pub cb_cls_extra: i32,
+    pub cb_wnd_extra: i32,
+    pub h_instance: usize,
+    pub h_icon: usize,
+    pub h_cursor: usize,
+    pub hbr_background: usize,
+    pub lpsz_menu_name: *const c_char,
+    pub lpsz_class_name: *const c_char,
+    pub h_icon_sm: usize,
+}
+
+#[repr(C)]
+pub struct WndClassA {
+    pub style: u32,
+    pub lpfn_wnd_proc: usize,
+    pub cb_cls_extra: i32,
+    pub cb_wnd_extra: i32,
+    pub h_instance: usize,
+    pub h_icon: usize,
+    pub h_cursor: usize,
+    pub hbr_background: usize,
+    pub lpsz_menu_name: *const c_char,
+    pub lpsz_class_name: *const c_char,
+}
+
+#[derive(Clone)]
+struct WindowClass {
+    wnd_proc: usize,
+    bg_brush: usize,
+}
+
+#[derive(Clone)]
+struct WindowInfo {
+    xwin: x11::Window,
+    wnd_proc: usize,
+    bg_color: c_ulong,
+    width: i32,
+    height: i32,
+}
+
+#[derive(Clone)]
+struct DeviceContext {
+    xwin: x11::Window,
+    gc: usize,
+    text_color: c_ulong,
+    bk_color: c_ulong,
+    bk_mode: i32,
+    pen_x: i32,
+    pen_y: i32,
+}
+
+struct GuiState {
+    display: usize,
+    screen: c_int,
+    wm_delete_window: x11::Atom,
+    next_hwnd: usize,
+    next_gdi: usize,
+    next_hdc: usize,
+    classes: HashMap<String, WindowClass>,
+    windows: HashMap<usize, WindowInfo>,
+    xwin_to_hwnd: HashMap<x11::Window, usize>,
+    brushes: HashMap<usize, c_ulong>,
+    dcs: HashMap<usize, DeviceContext>,
+    queue: VecDeque<Msg>,
+}
+
+impl GuiState {
+    fn new() -> Self {
+        Self {
+            display: 0,
+            screen: 0,
+            wm_delete_window: 0,
+            next_hwnd: 0x1000,
+            next_gdi: 0x2000,
+            next_hdc: 0x3000,
+            classes: HashMap::new(),
+            windows: HashMap::new(),
+            xwin_to_hwnd: HashMap::new(),
+            brushes: HashMap::new(),
+            dcs: HashMap::new(),
+            queue: VecDeque::new(),
+        }
+    }
+
+    fn ensure_display(&mut self) -> Result<*mut x11::Display, &'static str> {
+        if self.display != 0 {
+            return Ok(self.display as *mut x11::Display);
+        }
+        unsafe {
+            let dpy = x11::XOpenDisplay(core::ptr::null());
+            if dpy.is_null() {
+                return Err("failed to open X11 display (is $DISPLAY set?)");
+            }
+            let screen = x11::XDefaultScreen(dpy);
+            let atom_name = CString::new("WM_DELETE_WINDOW").unwrap();
+            let wm_del = x11::XInternAtom(dpy, atom_name.as_ptr(), 0);
+            self.display = dpy as usize;
+            self.screen = screen;
+            self.wm_delete_window = wm_del;
+            Ok(dpy)
+        }
+    }
+
+    fn resolve_brush_color(&self, hbrush: usize) -> c_ulong {
+        if let Some(&color) = self.brushes.get(&hbrush) {
+            return color;
+        }
+        if hbrush >= STOCK_BASE {
+            return match hbrush - STOCK_BASE {
+                WHITE_BRUSH => 0x00FF_FFFF,
+                LTGRAY_BRUSH => 0x00C0_C0C0,
+                GRAY_BRUSH => 0x0080_8080,
+                DKGRAY_BRUSH => 0x0040_4040,
+                BLACK_BRUSH => 0x0000_0000,
+                _ => 0x00FF_FFFF,
+            };
+        }
+        // Standard Win32 (HBRUSH)(COLOR_* + 1) values
+        match hbrush {
+            6 => 0x00FF_FFFF,  // COLOR_WINDOW + 1
+            16 => 0x00F0_F0F0, // COLOR_BTNFACE + 1
+            _ => 0x00FF_FFFF,
+        }
+    }
+}
+
+fn state() -> &'static Mutex<GuiState> {
+    GUI_STATE.get_or_init(|| Mutex::new(GuiState::new()))
+}
+
+fn trace_enabled() -> bool {
+    TRACE.load(Ordering::Relaxed)
+}
+
+fn colorref_to_x11(colorref: u32) -> c_ulong {
+    let r = (colorref & 0xFF) as c_ulong;
+    let g = ((colorref >> 8) & 0xFF) as c_ulong;
+    let b = ((colorref >> 16) & 0xFF) as c_ulong;
+    (r << 16) | (g << 8) | b
+}
+
+unsafe fn read_cstr(ptr: *const c_char) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    CStr::from_ptr(ptr).to_string_lossy().into_owned()
+}
+
+fn call_wnd_proc(proc_addr: usize, hwnd: usize, msg: u32, wparam: usize, lparam: isize) -> isize {
+    if proc_addr == 0 {
+        return u32_def_window_proc_a(hwnd, msg, wparam, lparam);
+    }
+    let f: WndProc = unsafe { core::mem::transmute(proc_addr) };
+    f(hwnd, msg, wparam, lparam)
+}
+
+// ---------------------------------------------------------------------------
+// Plugin entry points exported to `peloader`
+// ---------------------------------------------------------------------------
+
+#[no_mangle]
+pub extern "C" fn peloader_gui_set_trace(enabled: c_int) {
+    TRACE.store(enabled != 0, Ordering::Relaxed);
+}
+
+#[no_mangle]
+pub extern "C" fn peloader_gui_resolve(
+    dll_name: *const c_char,
+    func_name: *const c_char,
+) -> usize {
+    if dll_name.is_null() || func_name.is_null() {
+        return 0;
+    }
+    let dll = unsafe { read_cstr(dll_name) }.to_ascii_lowercase();
+    let func = unsafe { read_cstr(func_name) };
+
+    match dll.as_str() {
+        "user32" => match func.as_str() {
+            "MessageBoxA" => u32_message_box_a as usize,
+            "RegisterClassExA" => u32_register_class_ex_a as usize,
+            "RegisterClassA" => u32_register_class_a as usize,
+            "CreateWindowExA" => u32_create_window_ex_a as usize,
+            "ShowWindow" => u32_show_window as usize,
+            "UpdateWindow" => u32_update_window as usize,
+            "GetMessageA" => u32_get_message_a as usize,
+            "TranslateMessage" => u32_translate_message as usize,
+            "DispatchMessageA" => u32_dispatch_message_a as usize,
+            "DefWindowProcA" => u32_def_window_proc_a as usize,
+            "DestroyWindow" => u32_destroy_window as usize,
+            "PostQuitMessage" => u32_post_quit_message as usize,
+            "BeginPaint" => u32_begin_paint as usize,
+            "EndPaint" => u32_end_paint as usize,
+            "FillRect" => u32_fill_rect as usize,
+            "InvalidateRect" => u32_invalidate_rect as usize,
+            "GetClientRect" => u32_get_client_rect as usize,
+            "LoadCursorA" => u32_load_cursor_a as usize,
+            "LoadIconA" => u32_load_icon_a as usize,
+            _ => 0,
+        },
+        "gdi32" => match func.as_str() {
+            "CreateSolidBrush" => gdi_create_solid_brush as usize,
+            "DeleteObject" => gdi_delete_object as usize,
+            "GetStockObject" => gdi_get_stock_object as usize,
+            "SetTextColor" => gdi_set_text_color as usize,
+            "SetBkColor" => gdi_set_bk_color as usize,
+            "SetBkMode" => gdi_set_bk_mode as usize,
+            "TextOutA" => gdi_text_out_a as usize,
+            "Rectangle" => gdi_rectangle as usize,
+            "MoveToEx" => gdi_move_to_ex as usize,
+            "LineTo" => gdi_line_to as usize,
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// user32.dll implementations (Windows x64 ABI: extern "win64")
+// ---------------------------------------------------------------------------
+
+extern "win64" fn u32_message_box_a(
+    _hwnd: usize,
+    text: *const c_char,
+    caption: *const c_char,
+    _u_type: u32,
+) -> i32 {
+    let body = unsafe { read_cstr(text) };
+    let title = {
+        let t = unsafe { read_cstr(caption) };
+        if t.is_empty() {
+            "Message".to_string()
+        } else {
+            t
+        }
+    };
+
+    if trace_enabled() {
+        eprintln!("[peloader-gui] MessageBoxA(title={:?}, body={:?})", title, body);
+    }
+
+    let (dpy, screen, wm_del) = {
+        let mut st = state().lock().unwrap();
+        match st.ensure_display() {
+            Ok(d) => (d, st.screen, st.wm_delete_window),
+            Err(err) => {
+                eprintln!("[peloader-gui] {}: falling back to stdout", err);
+                println!("[MessageBoxA: {}] {}", title, body);
+                return IDOK;
+            }
+        }
+    };
+
+    let lines: Vec<&str> = body.lines().collect();
+    let max_chars = lines.iter().map(|l| l.len()).max().unwrap_or(10);
+    let win_w: c_uint = ((max_chars * 7 + 60).clamp(320, 760)) as c_uint;
+    let win_h: c_uint = ((lines.len().max(1) * 20 + 100).clamp(130, 480)) as c_uint;
+
+    let btn_w: c_int = 84;
+    let btn_h: c_int = 28;
+    let btn_x: c_int = (win_w as c_int - btn_w) / 2;
+    let btn_y: c_int = win_h as c_int - 46;
+
+    unsafe {
+        let root = x11::XRootWindow(dpy, screen);
+        let black = x11::XBlackPixel(dpy, screen);
+        let xwin = x11::XCreateSimpleWindow(dpy, root, 200, 200, win_w, win_h, 1, black, 0x00F0_F0F0);
+
+        if let Ok(ctitle) = CString::new(title.as_str()) {
+            x11::XStoreName(dpy, xwin, ctitle.as_ptr());
+        }
+        let mut del_atom = wm_del;
+        x11::XSetWMProtocols(dpy, xwin, &mut del_atom, 1);
+        x11::XSelectInput(
+            dpy,
+            xwin,
+            x11::EXPOSURE_MASK | x11::KEY_PRESS_MASK | x11::BUTTON_PRESS_MASK,
+        );
+        x11::XMapWindow(dpy, xwin);
+
+        let gc = x11::XCreateGC(dpy, xwin, 0, core::ptr::null());
+        let ok_label = CString::new("OK").unwrap();
+
+        let mut ev = x11::XEvent::default();
+        loop {
+            x11::XNextEvent(dpy, &mut ev);
+            match ev.event_type() {
+                x11::EXPOSE => {
+                    // Dialog background
+                    x11::XSetForeground(dpy, gc, 0x00F0_F0F0);
+                    x11::XFillRectangle(dpy, xwin, gc, 0, 0, win_w, win_h);
+
+                    // Message text
+                    x11::XSetForeground(dpy, gc, 0x0018_1818);
+                    for (idx, line) in lines.iter().enumerate() {
+                        if let Ok(cline) = CString::new(*line) {
+                            x11::XDrawString(
+                                dpy,
+                                xwin,
+                                gc,
+                                24,
+                                36 + (idx as c_int) * 20,
+                                cline.as_ptr(),
+                                line.len() as c_int,
+                            );
+                        }
+                    }
+
+                    // OK button
+                    x11::XSetForeground(dpy, gc, 0x00E1_E1E1);
+                    x11::XFillRectangle(dpy, xwin, gc, btn_x, btn_y, btn_w as c_uint, btn_h as c_uint);
+                    x11::XSetForeground(dpy, gc, 0x0060_6060);
+                    x11::XDrawRectangle(dpy, xwin, gc, btn_x, btn_y, btn_w as c_uint, btn_h as c_uint);
+                    x11::XSetForeground(dpy, gc, 0x0000_0000);
+                    x11::XDrawString(dpy, xwin, gc, btn_x + 34, btn_y + 18, ok_label.as_ptr(), 2);
+                    x11::XFlush(dpy);
+                }
+                x11::BUTTON_PRESS => {
+                    let bev = &*(&ev as *const x11::XEvent as *const x11::XButtonEvent);
+                    if bev.window == xwin
+                        && bev.x >= btn_x
+                        && bev.x <= btn_x + btn_w
+                        && bev.y >= btn_y
+                        && bev.y <= btn_y + btn_h
+                    {
+                        break;
+                    }
+                }
+                x11::KEY_PRESS => {
+                    let kev = &*(&ev as *const x11::XEvent as *const x11::XKeyEvent);
+                    if kev.window == xwin {
+                        break;
+                    }
+                }
+                x11::CLIENT_MESSAGE => {
+                    let cev = &*(&ev as *const x11::XEvent as *const x11::XClientMessageEvent);
+                    if cev.window == xwin && (cev.data_l[0] as x11::Atom) == wm_del {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        x11::XFreeGC(dpy, gc);
+        x11::XDestroyWindow(dpy, xwin);
+        x11::XFlush(dpy);
+    }
+
+    IDOK
+}
+
+extern "win64" fn u32_register_class_ex_a(wc: *const WndClassExA) -> u16 {
+    if wc.is_null() {
+        return 0;
+    }
+    let (name, proc_addr, bg_brush) = unsafe {
+        let w = &*wc;
+        (
+            read_cstr(w.lpsz_class_name).to_ascii_lowercase(),
+            w.lpfn_wnd_proc,
+            w.hbr_background,
+        )
+    };
+    if trace_enabled() {
+        eprintln!(
+            "[peloader-gui] RegisterClassExA(class={:?}, wndproc=0x{:x})",
+            name, proc_addr
+        );
+    }
+    let mut st = state().lock().unwrap();
+    st.classes.insert(
+        name,
+        WindowClass {
+            wnd_proc: proc_addr,
+            bg_brush,
+        },
+    );
+    1
+}
+
+extern "win64" fn u32_register_class_a(wc: *const WndClassA) -> u16 {
+    if wc.is_null() {
+        return 0;
+    }
+    let (name, proc_addr, bg_brush) = unsafe {
+        let w = &*wc;
+        (
+            read_cstr(w.lpsz_class_name).to_ascii_lowercase(),
+            w.lpfn_wnd_proc,
+            w.hbr_background,
+        )
+    };
+    if trace_enabled() {
+        eprintln!(
+            "[peloader-gui] RegisterClassA(class={:?}, wndproc=0x{:x})",
+            name, proc_addr
+        );
+    }
+    let mut st = state().lock().unwrap();
+    st.classes.insert(
+        name,
+        WindowClass {
+            wnd_proc: proc_addr,
+            bg_brush,
+        },
+    );
+    1
+}
+
+extern "win64" fn u32_create_window_ex_a(
+    _ex_style: u32,
+    class_name: *const c_char,
+    window_name: *const c_char,
+    _style: u32,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    _parent: usize,
+    _menu: usize,
+    _instance: usize,
+    _param: *mut c_void,
+) -> usize {
+    let cls = unsafe { read_cstr(class_name) }.to_ascii_lowercase();
+    let title = unsafe { read_cstr(window_name) };
+    let wx = if x == CW_USEDEFAULT { 120 } else { x };
+    let wy = if y == CW_USEDEFAULT { 120 } else { y };
+    let ww = if width == CW_USEDEFAULT || width <= 0 {
+        640
+    } else {
+        width
+    };
+    let wh = if height == CW_USEDEFAULT || height <= 0 {
+        480
+    } else {
+        height
+    };
+
+    if trace_enabled() {
+        eprintln!(
+            "[peloader-gui] CreateWindowExA(class={:?}, title={:?}, {}x{})",
+            cls, title, ww, wh
+        );
+    }
+
+    let (hwnd, wnd_proc) = {
+        let mut st = state().lock().unwrap();
+        let dpy = match st.ensure_display() {
+            Ok(d) => d,
+            Err(err) => {
+                eprintln!("[peloader-gui] {}", err);
+                return 0;
+            }
+        };
+        let screen = st.screen;
+        let wm_del = st.wm_delete_window;
+
+        let (wnd_proc, bg_color) = match st.classes.get(&cls).cloned() {
+            Some(c) => (c.wnd_proc, st.resolve_brush_color(c.bg_brush)),
+            None => (0, 0x00FF_FFFF),
+        };
+
+        let xwin = unsafe {
+            let root = x11::XRootWindow(dpy, screen);
+            let black = x11::XBlackPixel(dpy, screen);
+            let w = x11::XCreateSimpleWindow(
+                dpy,
+                root,
+                wx as c_int,
+                wy as c_int,
+                ww as c_uint,
+                wh as c_uint,
+                1,
+                black,
+                bg_color,
+            );
+            if let Ok(ctitle) = CString::new(title.as_str()) {
+                x11::XStoreName(dpy, w, ctitle.as_ptr());
+            }
+            let mut del_atom = wm_del;
+            x11::XSetWMProtocols(dpy, w, &mut del_atom, 1);
+            x11::XSelectInput(
+                dpy,
+                w,
+                x11::EXPOSURE_MASK
+                    | x11::KEY_PRESS_MASK
+                    | x11::BUTTON_PRESS_MASK
+                    | x11::STRUCTURE_NOTIFY_MASK,
+            );
+            x11::XFlush(dpy);
+            w
+        };
+
+        let hwnd = st.next_hwnd;
+        st.next_hwnd += 1;
+        st.windows.insert(
+            hwnd,
+            WindowInfo {
+                xwin,
+                wnd_proc,
+                bg_color,
+                width: ww,
+                height: wh,
+            },
+        );
+        st.xwin_to_hwnd.insert(xwin, hwnd);
+        (hwnd, wnd_proc)
+    };
+
+    // Deliver WM_CREATE outside the GuiState lock to avoid recursive deadlock.
+    call_wnd_proc(wnd_proc, hwnd, WM_CREATE, 0, 0);
+    hwnd
+}
+
+extern "win64" fn u32_show_window(hwnd: usize, cmd_show: i32) -> i32 {
+    if trace_enabled() {
+        eprintln!("[peloader-gui] ShowWindow(hwnd=0x{:x}, cmd={})", hwnd, cmd_show);
+    }
+    let st = state().lock().unwrap();
+    if st.display == 0 {
+        return 0;
+    }
+    if let Some(win) = st.windows.get(&hwnd) {
+        let dpy = st.display as *mut x11::Display;
+        unsafe {
+            if cmd_show == SW_HIDE {
+                x11::XUnmapWindow(dpy, win.xwin);
+            } else {
+                x11::XMapWindow(dpy, win.xwin);
+            }
+            x11::XFlush(dpy);
+        }
+        1
+    } else {
+        0
+    }
+}
+
+extern "win64" fn u32_update_window(hwnd: usize) -> i32 {
+    let mut st = state().lock().unwrap();
+    if st.windows.contains_key(&hwnd) {
+        st.queue.push_back(Msg {
+            hwnd,
+            message: WM_PAINT,
+            wparam: 0,
+            lparam: 0,
+            time: 0,
+            pt: Point::default(),
+        });
+        1
+    } else {
+        0
+    }
+}
+
+extern "win64" fn u32_get_message_a(
+    msg_out: *mut Msg,
+    _hwnd: usize,
+    _filter_min: u32,
+    _filter_max: u32,
+) -> i32 {
+    if msg_out.is_null() {
+        return -1;
+    }
+
+    loop {
+        let (dpy, wm_del) = {
+            let mut st = state().lock().unwrap();
+            if let Some(m) = st.queue.pop_front() {
+                unsafe {
+                    *msg_out = m;
+                }
+                return if m.message == WM_QUIT { 0 } else { 1 };
+            }
+            if st.display == 0 {
+                return 0;
+            }
+            (st.display as *mut x11::Display, st.wm_delete_window)
+        };
+
+        let mut xev = x11::XEvent::default();
+        unsafe {
+            x11::XNextEvent(dpy, &mut xev);
+        }
+
+        let maybe_msg = match xev.event_type() {
+            x11::EXPOSE => {
+                let e = unsafe { &*(&xev as *const x11::XEvent as *const x11::XExposeEvent) };
+                if e.count == 0 {
+                    let st = state().lock().unwrap();
+                    st.xwin_to_hwnd.get(&e.window).copied().map(|hwnd| Msg {
+                        hwnd,
+                        message: WM_PAINT,
+                        ..Default::default()
+                    })
+                } else {
+                    None
+                }
+            }
+            x11::CLIENT_MESSAGE => {
+                let e =
+                    unsafe { &*(&xev as *const x11::XEvent as *const x11::XClientMessageEvent) };
+                if (e.data_l[0] as x11::Atom) == wm_del {
+                    let st = state().lock().unwrap();
+                    st.xwin_to_hwnd.get(&e.window).copied().map(|hwnd| Msg {
+                        hwnd,
+                        message: WM_CLOSE,
+                        ..Default::default()
+                    })
+                } else {
+                    None
+                }
+            }
+            x11::KEY_PRESS => {
+                let e = unsafe { &*(&xev as *const x11::XEvent as *const x11::XKeyEvent) };
+                let st = state().lock().unwrap();
+                st.xwin_to_hwnd.get(&e.window).copied().map(|hwnd| Msg {
+                    hwnd,
+                    message: WM_KEYDOWN,
+                    wparam: e.keycode as usize,
+                    ..Default::default()
+                })
+            }
+            x11::BUTTON_PRESS => {
+                let e = unsafe { &*(&xev as *const x11::XEvent as *const x11::XButtonEvent) };
+                let st = state().lock().unwrap();
+                st.xwin_to_hwnd.get(&e.window).copied().map(|hwnd| Msg {
+                    hwnd,
+                    message: WM_LBUTTONDOWN,
+                    wparam: 1,
+                    lparam: (((e.y as isize) & 0xFFFF) << 16) | ((e.x as isize) & 0xFFFF),
+                    pt: Point { x: e.x, y: e.y },
+                    ..Default::default()
+                })
+            }
+            x11::CONFIGURE_NOTIFY => {
+                let e = unsafe { &*(&xev as *const x11::XEvent as *const x11::XConfigureEvent) };
+                let mut st = state().lock().unwrap();
+                if let Some(&hwnd) = st.xwin_to_hwnd.get(&e.window) {
+                    if let Some(win) = st.windows.get_mut(&hwnd) {
+                        win.width = e.width;
+                        win.height = e.height;
+                    }
+                    Some(Msg {
+                        hwnd,
+                        message: WM_SIZE,
+                        lparam: (((e.height as isize) & 0xFFFF) << 16)
+                            | ((e.width as isize) & 0xFFFF),
+                        ..Default::default()
+                    })
+                } else {
+                    None
+                }
+            }
+            x11::DESTROY_NOTIFY => None,
+            _ => None,
+        };
+
+        if let Some(m) = maybe_msg {
+            unsafe {
+                *msg_out = m;
+            }
+            return if m.message == WM_QUIT { 0 } else { 1 };
+        }
+    }
+}
+
+extern "win64" fn u32_translate_message(_msg: *const Msg) -> i32 {
+    1
+}
+
+extern "win64" fn u32_dispatch_message_a(msg: *const Msg) -> isize {
+    if msg.is_null() {
+        return 0;
+    }
+    let m = unsafe { *msg };
+    let proc_addr = {
+        let st = state().lock().unwrap();
+        st.windows.get(&m.hwnd).map(|w| w.wnd_proc).unwrap_or(0)
+    };
+    call_wnd_proc(proc_addr, m.hwnd, m.message, m.wparam, m.lparam)
+}
+
+extern "win64" fn u32_def_window_proc_a(
+    hwnd: usize,
+    msg: u32,
+    _wparam: usize,
+    _lparam: isize,
+) -> isize {
+    if msg == WM_CLOSE {
+        u32_destroy_window(hwnd);
+        return 0;
+    }
+    0
+}
+
+extern "win64" fn u32_destroy_window(hwnd: usize) -> i32 {
+    if trace_enabled() {
+        eprintln!("[peloader-gui] DestroyWindow(hwnd=0x{:x})", hwnd);
+    }
+    let info = {
+        let st = state().lock().unwrap();
+        st.windows.get(&hwnd).cloned()
+    };
+    let win = match info {
+        Some(w) => w,
+        None => return 0,
+    };
+
+    // Invoke WM_DESTROY outside the lock so WndProc can call PostQuitMessage.
+    call_wnd_proc(win.wnd_proc, hwnd, WM_DESTROY, 0, 0);
+
+    let mut st = state().lock().unwrap();
+    st.windows.remove(&hwnd);
+    st.xwin_to_hwnd.remove(&win.xwin);
+    if st.display != 0 {
+        let dpy = st.display as *mut x11::Display;
+        unsafe {
+            x11::XDestroyWindow(dpy, win.xwin);
+            x11::XFlush(dpy);
+        }
+    }
+    1
+}
+
+extern "win64" fn u32_post_quit_message(exit_code: i32) {
+    if trace_enabled() {
+        eprintln!("[peloader-gui] PostQuitMessage({})", exit_code);
+    }
+    let mut st = state().lock().unwrap();
+    st.queue.push_back(Msg {
+        hwnd: 0,
+        message: WM_QUIT,
+        wparam: exit_code as usize,
+        lparam: 0,
+        time: 0,
+        pt: Point::default(),
+    });
+}
+
+extern "win64" fn u32_begin_paint(hwnd: usize, ps: *mut PaintStruct) -> usize {
+    let mut st = state().lock().unwrap();
+    if st.display == 0 {
+        return 0;
+    }
+    let win = match st.windows.get(&hwnd).cloned() {
+        Some(w) => w,
+        None => return 0,
+    };
+    let dpy = st.display as *mut x11::Display;
+    let gc = unsafe {
+        let gc = x11::XCreateGC(dpy, win.xwin, 0, core::ptr::null());
+        x11::XSetForeground(dpy, gc, win.bg_color);
+        x11::XFillRectangle(
+            dpy,
+            win.xwin,
+            gc,
+            0,
+            0,
+            win.width.max(1) as c_uint,
+            win.height.max(1) as c_uint,
+        );
+        x11::XSetForeground(dpy, gc, 0x0000_0000);
+        gc
+    };
+
+    let hdc = st.next_hdc;
+    st.next_hdc += 1;
+    st.dcs.insert(
+        hdc,
+        DeviceContext {
+            xwin: win.xwin,
+            gc: gc as usize,
+            text_color: 0x0000_0000,
+            bk_color: win.bg_color,
+            bk_mode: 1,
+            pen_x: 0,
+            pen_y: 0,
+        },
+    );
+
+    if !ps.is_null() {
+        unsafe {
+            (*ps).hdc = hdc;
+            (*ps).f_erase = 1;
+            (*ps).rc_paint = Rect {
+                left: 0,
+                top: 0,
+                right: win.width,
+                bottom: win.height,
+            };
+            (*ps).f_restore = 0;
+            (*ps).f_inc_update = 0;
+            (*ps).rgb_reserved = [0; 32];
+        }
+    }
+    hdc
+}
+
+extern "win64" fn u32_end_paint(_hwnd: usize, ps: *const PaintStruct) -> i32 {
+    if ps.is_null() {
+        return 0;
+    }
+    let hdc = unsafe { (*ps).hdc };
+    let mut st = state().lock().unwrap();
+    if st.display == 0 {
+        return 0;
+    }
+    let dpy = st.display as *mut x11::Display;
+    if let Some(dc) = st.dcs.remove(&hdc) {
+        unsafe {
+            x11::XFreeGC(dpy, dc.gc as x11::GC);
+            x11::XFlush(dpy);
+        }
+        1
+    } else {
+        0
+    }
+}
+
+extern "win64" fn u32_fill_rect(hdc: usize, rect: *const Rect, hbrush: usize) -> i32 {
+    if rect.is_null() {
+        return 0;
+    }
+    let r = unsafe { *rect };
+    let st = state().lock().unwrap();
+    if st.display == 0 {
+        return 0;
+    }
+    let dc = match st.dcs.get(&hdc) {
+        Some(d) => d,
+        None => return 0,
+    };
+    let color = st.resolve_brush_color(hbrush);
+    let w = (r.right - r.left).max(0) as c_uint;
+    let h = (r.bottom - r.top).max(0) as c_uint;
+    let dpy = st.display as *mut x11::Display;
+    unsafe {
+        x11::XSetForeground(dpy, dc.gc as x11::GC, color);
+        x11::XFillRectangle(dpy, dc.xwin, dc.gc as x11::GC, r.left, r.top, w, h);
+    }
+    1
+}
+
+extern "win64" fn u32_invalidate_rect(hwnd: usize, _rect: *const Rect, erase: i32) -> i32 {
+    let mut st = state().lock().unwrap();
+    if let Some(win) = st.windows.get(&hwnd).cloned() {
+        if erase != 0 && st.display != 0 {
+            let dpy = st.display as *mut x11::Display;
+            unsafe {
+                x11::XClearWindow(dpy, win.xwin);
+            }
+        }
+        st.queue.push_back(Msg {
+            hwnd,
+            message: WM_PAINT,
+            ..Default::default()
+        });
+        1
+    } else {
+        0
+    }
+}
+
+extern "win64" fn u32_get_client_rect(hwnd: usize, rect: *mut Rect) -> i32 {
+    if rect.is_null() {
+        return 0;
+    }
+    let st = state().lock().unwrap();
+    if let Some(win) = st.windows.get(&hwnd) {
+        unsafe {
+            *rect = Rect {
+                left: 0,
+                top: 0,
+                right: win.width,
+                bottom: win.height,
+            };
+        }
+        1
+    } else {
+        0
+    }
+}
+
+extern "win64" fn u32_load_cursor_a(_instance: usize, _name: *const c_char) -> usize {
+    1
+}
+
+extern "win64" fn u32_load_icon_a(_instance: usize, _name: *const c_char) -> usize {
+    1
+}
+
+// ---------------------------------------------------------------------------
+// gdi32.dll implementations (Windows x64 ABI: extern "win64")
+// ---------------------------------------------------------------------------
+
+extern "win64" fn gdi_create_solid_brush(color: u32) -> usize {
+    let mut st = state().lock().unwrap();
+    let handle = st.next_gdi;
+    st.next_gdi += 1;
+    st.brushes.insert(handle, colorref_to_x11(color));
+    handle
+}
+
+extern "win64" fn gdi_delete_object(obj: usize) -> i32 {
+    let mut st = state().lock().unwrap();
+    st.brushes.remove(&obj);
+    1
+}
+
+extern "win64" fn gdi_get_stock_object(index: i32) -> usize {
+    STOCK_BASE + (index.max(0) as usize)
+}
+
+extern "win64" fn gdi_set_text_color(hdc: usize, color: u32) -> u32 {
+    let mut st = state().lock().unwrap();
+    if let Some(dc) = st.dcs.get_mut(&hdc) {
+        let prev = dc.text_color as u32;
+        dc.text_color = colorref_to_x11(color);
+        prev
+    } else {
+        0
+    }
+}
+
+extern "win64" fn gdi_set_bk_color(hdc: usize, color: u32) -> u32 {
+    let mut st = state().lock().unwrap();
+    if let Some(dc) = st.dcs.get_mut(&hdc) {
+        let prev = dc.bk_color as u32;
+        dc.bk_color = colorref_to_x11(color);
+        prev
+    } else {
+        0
+    }
+}
+
+extern "win64" fn gdi_set_bk_mode(hdc: usize, mode: i32) -> i32 {
+    let mut st = state().lock().unwrap();
+    if let Some(dc) = st.dcs.get_mut(&hdc) {
+        let prev = dc.bk_mode;
+        dc.bk_mode = mode;
+        prev
+    } else {
+        0
+    }
+}
+
+extern "win64" fn gdi_text_out_a(
+    hdc: usize,
+    x: i32,
+    y: i32,
+    text: *const c_char,
+    len: i32,
+) -> i32 {
+    if text.is_null() || len <= 0 {
+        return 0;
+    }
+    let st = state().lock().unwrap();
+    if st.display == 0 {
+        return 0;
+    }
+    let dc = match st.dcs.get(&hdc) {
+        Some(d) => d,
+        None => return 0,
+    };
+    let dpy = st.display as *mut x11::Display;
+    unsafe {
+        x11::XSetForeground(dpy, dc.gc as x11::GC, dc.text_color);
+        x11::XSetBackground(dpy, dc.gc as x11::GC, dc.bk_color);
+        // XDrawString uses the font baseline; shift down ~14px to match Win32 top-left origin.
+        x11::XDrawString(dpy, dc.xwin, dc.gc as x11::GC, x, y + 14, text, len as c_int);
+    }
+    1
+}
+
+extern "win64" fn gdi_rectangle(
+    hdc: usize,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+) -> i32 {
+    let st = state().lock().unwrap();
+    if st.display == 0 {
+        return 0;
+    }
+    let dc = match st.dcs.get(&hdc) {
+        Some(d) => d,
+        None => return 0,
+    };
+    let dpy = st.display as *mut x11::Display;
+    let w = (right - left).max(0) as c_uint;
+    let h = (bottom - top).max(0) as c_uint;
+    unsafe {
+        x11::XSetForeground(dpy, dc.gc as x11::GC, dc.text_color);
+        x11::XDrawRectangle(dpy, dc.xwin, dc.gc as x11::GC, left, top, w, h);
+    }
+    1
+}
+
+extern "win64" fn gdi_move_to_ex(hdc: usize, x: i32, y: i32, prev: *mut Point) -> i32 {
+    let mut st = state().lock().unwrap();
+    if let Some(dc) = st.dcs.get_mut(&hdc) {
+        if !prev.is_null() {
+            unsafe {
+                *prev = Point {
+                    x: dc.pen_x,
+                    y: dc.pen_y,
+                };
+            }
+        }
+        dc.pen_x = x;
+        dc.pen_y = y;
+        1
+    } else {
+        0
+    }
+}
+
+extern "win64" fn gdi_line_to(hdc: usize, x: i32, y: i32) -> i32 {
+    let mut st = state().lock().unwrap();
+    if st.display == 0 {
+        return 0;
+    }
+    let dpy = st.display as *mut x11::Display;
+    if let Some(dc) = st.dcs.get_mut(&hdc) {
+        unsafe {
+            x11::XSetForeground(dpy, dc.gc as x11::GC, dc.text_color);
+            x11::XDrawLine(dpy, dc.xwin, dc.gc as x11::GC, dc.pen_x, dc.pen_y, x, y);
+        }
+        dc.pen_x = x;
+        dc.pen_y = y;
+        1
+    } else {
+        0
+    }
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/peloader-gui/src"
+    cat > "${_ees_dst}/peloader-gui/src/x11.rs" << '__LFS_AIO_EOF__'
+//! Minimal Xlib (libX11) FFI bindings for Linux x86-64 (zero external crates).
+#![allow(dead_code)]
+
+use std::os::raw::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
+
+pub type Display = c_void;
+pub type Window = c_ulong;
+pub type Drawable = c_ulong;
+pub type Atom = c_ulong;
+pub type GC = *mut c_void;
+
+pub const KEY_PRESS: c_int = 2;
+pub const BUTTON_PRESS: c_int = 4;
+pub const EXPOSE: c_int = 12;
+pub const DESTROY_NOTIFY: c_int = 17;
+pub const CONFIGURE_NOTIFY: c_int = 22;
+pub const CLIENT_MESSAGE: c_int = 33;
+
+pub const KEY_PRESS_MASK: c_long = 1 << 0;
+pub const BUTTON_PRESS_MASK: c_long = 1 << 2;
+pub const EXPOSURE_MASK: c_long = 1 << 15;
+pub const STRUCTURE_NOTIFY_MASK: c_long = 1 << 17;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct XEvent {
+    pub raw: [c_long; 24],
+}
+
+impl Default for XEvent {
+    fn default() -> Self {
+        Self { raw: [0; 24] }
+    }
+}
+
+impl XEvent {
+    pub fn event_type(&self) -> c_int {
+        self.raw[0] as c_int
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct XExposeEvent {
+    pub type_: c_int,
+    pub serial: c_ulong,
+    pub send_event: c_int,
+    pub display: *mut Display,
+    pub window: Window,
+    pub x: c_int,
+    pub y: c_int,
+    pub width: c_int,
+    pub height: c_int,
+    pub count: c_int,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct XButtonEvent {
+    pub type_: c_int,
+    pub serial: c_ulong,
+    pub send_event: c_int,
+    pub display: *mut Display,
+    pub window: Window,
+    pub root: Window,
+    pub subwindow: Window,
+    pub time: c_ulong,
+    pub x: c_int,
+    pub y: c_int,
+    pub x_root: c_int,
+    pub y_root: c_int,
+    pub state: c_uint,
+    pub button: c_uint,
+    pub same_screen: c_int,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct XKeyEvent {
+    pub type_: c_int,
+    pub serial: c_ulong,
+    pub send_event: c_int,
+    pub display: *mut Display,
+    pub window: Window,
+    pub root: Window,
+    pub subwindow: Window,
+    pub time: c_ulong,
+    pub x: c_int,
+    pub y: c_int,
+    pub x_root: c_int,
+    pub y_root: c_int,
+    pub state: c_uint,
+    pub keycode: c_uint,
+    pub same_screen: c_int,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct XConfigureEvent {
+    pub type_: c_int,
+    pub serial: c_ulong,
+    pub send_event: c_int,
+    pub display: *mut Display,
+    pub event: Window,
+    pub window: Window,
+    pub x: c_int,
+    pub y: c_int,
+    pub width: c_int,
+    pub height: c_int,
+    pub border_width: c_int,
+    pub above: Window,
+    pub override_redirect: c_int,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct XClientMessageEvent {
+    pub type_: c_int,
+    pub serial: c_ulong,
+    pub send_event: c_int,
+    pub display: *mut Display,
+    pub window: Window,
+    pub message_type: Atom,
+    pub format: c_int,
+    pub data_l: [c_long; 5],
+}
+
+#[link(name = "X11")]
+extern "C" {
+    pub fn XOpenDisplay(display_name: *const c_char) -> *mut Display;
+    pub fn XDefaultScreen(display: *mut Display) -> c_int;
+    pub fn XRootWindow(display: *mut Display, screen: c_int) -> Window;
+    pub fn XBlackPixel(display: *mut Display, screen: c_int) -> c_ulong;
+    pub fn XWhitePixel(display: *mut Display, screen: c_int) -> c_ulong;
+
+    pub fn XCreateSimpleWindow(
+        display: *mut Display,
+        parent: Window,
+        x: c_int,
+        y: c_int,
+        width: c_uint,
+        height: c_uint,
+        border_width: c_uint,
+        border: c_ulong,
+        background: c_ulong,
+    ) -> Window;
+
+    pub fn XStoreName(display: *mut Display, window: Window, window_name: *const c_char) -> c_int;
+    pub fn XSelectInput(display: *mut Display, window: Window, event_mask: c_long) -> c_int;
+    pub fn XMapWindow(display: *mut Display, window: Window) -> c_int;
+    pub fn XUnmapWindow(display: *mut Display, window: Window) -> c_int;
+    pub fn XDestroyWindow(display: *mut Display, window: Window) -> c_int;
+    pub fn XClearWindow(display: *mut Display, window: Window) -> c_int;
+    pub fn XFlush(display: *mut Display) -> c_int;
+    pub fn XNextEvent(display: *mut Display, event_return: *mut XEvent) -> c_int;
+
+    pub fn XCreateGC(
+        display: *mut Display,
+        drawable: Drawable,
+        valuemask: c_ulong,
+        values: *const c_void,
+    ) -> GC;
+    pub fn XFreeGC(display: *mut Display, gc: GC) -> c_int;
+    pub fn XSetForeground(display: *mut Display, gc: GC, foreground: c_ulong) -> c_int;
+    pub fn XSetBackground(display: *mut Display, gc: GC, background: c_ulong) -> c_int;
+
+    pub fn XFillRectangle(
+        display: *mut Display,
+        drawable: Drawable,
+        gc: GC,
+        x: c_int,
+        y: c_int,
+        width: c_uint,
+        height: c_uint,
+    ) -> c_int;
+
+    pub fn XDrawRectangle(
+        display: *mut Display,
+        drawable: Drawable,
+        gc: GC,
+        x: c_int,
+        y: c_int,
+        width: c_uint,
+        height: c_uint,
+    ) -> c_int;
+
+    pub fn XDrawLine(
+        display: *mut Display,
+        drawable: Drawable,
+        gc: GC,
+        x1: c_int,
+        y1: c_int,
+        x2: c_int,
+        y2: c_int,
+    ) -> c_int;
+
+    pub fn XDrawString(
+        display: *mut Display,
+        drawable: Drawable,
+        gc: GC,
+        x: c_int,
+        y: c_int,
+        string: *const c_char,
+        length: c_int,
+    ) -> c_int;
+
+    pub fn XInternAtom(
+        display: *mut Display,
+        atom_name: *const c_char,
+        only_if_exists: c_int,
+    ) -> Atom;
+
+    pub fn XSetWMProtocols(
+        display: *mut Display,
+        window: Window,
+        protocols: *mut Atom,
+        count: c_int,
+    ) -> c_int;
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/lfs-pkg"
+    cat > "${_ees_dst}/lfs-pkg/peloader-binfmt.conf" << '__LFS_AIO_EOF__'
+# Register x86-64 Windows PE executables (magic "MZ") with peloader.
+# Install to /usr/lib/binfmt.d/peloader.conf (systemd) or load via /etc/rc.d/init.d/peloader-binfmt (SysVinit).
+:PE64:M::MZ::/usr/bin/peloader:
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/lfs-pkg/init.d"
+    cat > "${_ees_dst}/lfs-pkg/init.d/peloader-binfmt" << '__LFS_AIO_EOF__'
+#!/bin/sh
+########################################################################
+# Begin /etc/rc.d/init.d/peloader-binfmt
+#
+# Description : Register Windows PE ("MZ") binfmt_misc handler for LFS
+#
+########################################################################
+
+### BEGIN INIT INFO
+# Provides:            peloader-binfmt
+# Required-Start:      $local_fs
+# Required-Stop:       $local_fs
+# Default-Start:       3 4 5
+# Default-Stop:        0 1 2 6
+# Short-Description:   Register peloader in kernel binfmt_misc
+### END INIT INFO
+
+BINFMT_DIR="/proc/sys/fs/binfmt_misc"
+ENTRY_NAME="PE64"
+REGISTER_RULE=":${ENTRY_NAME}:M::MZ::/usr/bin/peloader:"
+
+case "${1}" in
+    start)
+        if [ ! -d "${BINFMT_DIR}" ]; then
+            echo "peloader-binfmt: kernel CONFIG_BINFMT_MISC is not enabled" >&2
+            exit 1
+        fi
+        if [ ! -f "${BINFMT_DIR}/register" ]; then
+            mount -t binfmt_misc binfmt_misc "${BINFMT_DIR}" || exit 1
+        fi
+        if [ -f "${BINFMT_DIR}/${ENTRY_NAME}" ]; then
+            echo -1 > "${BINFMT_DIR}/${ENTRY_NAME}"
+        fi
+        echo "${REGISTER_RULE}" > "${BINFMT_DIR}/register"
+        echo "Registered binfmt_misc handler '${ENTRY_NAME}' -> /usr/bin/peloader"
+        ;;
+
+    stop)
+        if [ -f "${BINFMT_DIR}/${ENTRY_NAME}" ]; then
+            echo -1 > "${BINFMT_DIR}/${ENTRY_NAME}"
+            echo "Unregistered binfmt_misc handler '${ENTRY_NAME}'"
+        fi
+        ;;
+
+    status)
+        if [ -f "${BINFMT_DIR}/${ENTRY_NAME}" ]; then
+            cat "${BINFMT_DIR}/${ENTRY_NAME}"
+        else
+            echo "peloader-binfmt is not registered"
+            exit 3
+        fi
+        ;;
+
+    restart)
+        "${0}" stop
+        "${0}" start
+        ;;
+
+    *)
+        echo "Usage: ${0} {start|stop|restart|status}"
+        exit 1
+        ;;
+esac
+__LFS_AIO_EOF__
+    chmod 755 "${_ees_dst}/lfs-pkg/init.d/peloader-binfmt"
+    mkdir -p "${_ees_dst}/lfs-pkg"
+    cat > "${_ees_dst}/lfs-pkg/peloader.desktop" << '__LFS_AIO_EOF__'
+[Desktop Entry]
+Type=Application
+Name=LFS PE Loader (GUI)
+Comment=Run minimal x86-64 Windows PE32+ graphical executables on LFS/BLFS
+Exec=/usr/bin/peloader %f
+Terminal=false
+Categories=System;Emulator;Utility;
+MimeType=application/x-ms-dos-executable;application/vnd.microsoft.portable-executable;
+NoDisplay=true
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/tools"
+    cat > "${_ees_dst}/tools/gen_test_pe.py" << '__LFS_AIO_EOF__'
+#!/usr/bin/env python3
+"""
+Generates standards-compliant x86-64 Windows PE32+ test executables (console & GUI)
+with proper DOS/NT headers, sections (.text, .rdata, .data, .reloc), Import Directory,
+IAT, and Base Relocation Table.
+"""
+
+import os
+import struct
+import sys
+
+FILE_ALIGN = 0x200
+SECT_ALIGN = 0x1000
+IMAGE_BASE = 0x0000000140000000
+
+
+def align(val: int, a: int) -> int:
+    return (val + a - 1) & ~(a - 1)
+
+
+class CodeBuf:
+    """Minimal x86-64 assembler helper with RIP-relative and branch fixups."""
+
+    def __init__(self, base_rva: int):
+        self.base_rva = base_rva
+        self.buf = bytearray()
+        self.labels = {}
+        self.rip_fixups = []   # (pos_of_disp32, target_rva)
+        self.lbl_fixups = []   # (pos_of_rel32, label_name)
+
+    @property
+    def rva(self) -> int:
+        return self.base_rva + len(self.buf)
+
+    def emit(self, b: bytes):
+        self.buf.extend(b)
+
+    def label(self, name: str):
+        self.labels[name] = self.rva
+
+    def sub_rsp(self, n: int):
+        if n <= 0x7F:
+            self.emit(bytes([0x48, 0x83, 0xEC, n]))
+        else:
+            self.emit(b"\x48\x81\xEC" + struct.pack("<I", n))
+
+    def add_rsp(self, n: int):
+        if n <= 0x7F:
+            self.emit(bytes([0x48, 0x83, 0xC4, n]))
+        else:
+            self.emit(b"\x48\x81\xC4" + struct.pack("<I", n))
+
+    def lea_rip(self, reg: str, target_rva: int):
+        prefix = {
+            "rcx": b"\x48\x8D\x0D",
+            "rdx": b"\x48\x8D\x15",
+            "r8":  b"\x4C\x8D\x05",
+            "r9":  b"\x4C\x8D\x0D",
+        }[reg]
+        self.emit(prefix)
+        self.rip_fixups.append((len(self.buf), target_rva))
+        self.emit(b"\x00\x00\x00\x00")
+
+    def mov_rdx_rip_mem(self, target_rva: int):
+        self.emit(b"\x48\x8B\x15")
+        self.rip_fixups.append((len(self.buf), target_rva))
+        self.emit(b"\x00\x00\x00\x00")
+
+    def call_iat(self, iat_rva: int):
+        self.emit(b"\xFF\x15")
+        self.rip_fixups.append((len(self.buf), iat_rva))
+        self.emit(b"\x00\x00\x00\x00")
+
+    def jmp_iat(self, iat_rva: int):
+        self.emit(b"\xFF\x25")
+        self.rip_fixups.append((len(self.buf), iat_rva))
+        self.emit(b"\x00\x00\x00\x00")
+
+    def je(self, label: str):
+        self.emit(b"\x0F\x84")
+        self.lbl_fixups.append((len(self.buf), label))
+        self.emit(b"\x00\x00\x00\x00")
+
+    def jle(self, label: str):
+        self.emit(b"\x0F\x8E")
+        self.lbl_fixups.append((len(self.buf), label))
+        self.emit(b"\x00\x00\x00\x00")
+
+    def jmp(self, label: str):
+        self.emit(b"\xE9")
+        self.lbl_fixups.append((len(self.buf), label))
+        self.emit(b"\x00\x00\x00\x00")
+
+    def mov_rsp_qword_imm32(self, disp8: int, imm32: int):
+        assert 0 <= disp8 <= 0x7F
+        self.emit(bytes([0x48, 0xC7, 0x44, 0x24, disp8]) + struct.pack("<i", imm32))
+
+    def mov_rsp_dword_imm32(self, disp8: int, imm32: int):
+        assert 0 <= disp8 <= 0x7F
+        self.emit(bytes([0xC7, 0x44, 0x24, disp8]) + struct.pack("<i", imm32))
+
+    def finalize(self) -> bytes:
+        for pos, target_rva in self.rip_fixups:
+            insn_end = self.base_rva + pos + 4
+            disp = target_rva - insn_end
+            struct.pack_into("<i", self.buf, pos, disp)
+        for pos, label in self.lbl_fixups:
+            insn_end = self.base_rva + pos + 4
+            disp = self.labels[label] - insn_end
+            struct.pack_into("<i", self.buf, pos, disp)
+        return bytes(self.buf)
+
+
+def build_rdata(rdata_rva: int, imports: list, strings: dict):
+    """
+    Build .rdata containing:
+      - Import Directory Table (IMAGE_IMPORT_DESCRIPTOR[])
+      - ILT arrays
+      - IAT arrays
+      - DLL name strings + IMAGE_IMPORT_BY_NAME entries
+      - User strings (returned as name -> rva map)
+    """
+    buf = bytearray()
+    num_dlls = len(imports)
+    desc_table_off = 0
+    buf.extend(b"\x00" * ((num_dlls + 1) * 20))
+
+    # Align to 8 bytes
+    while len(buf) % 8:
+        buf.append(0)
+
+    iat_rvas = {}
+    dll_ilt_offs = []
+    dll_iat_offs = []
+
+    for dll_name, funcs in imports:
+        ilt_off = len(buf)
+        dll_ilt_offs.append(ilt_off)
+        buf.extend(b"\x00" * ((len(funcs) + 1) * 8))
+
+        iat_off = len(buf)
+        dll_iat_offs.append(iat_off)
+        for idx, fn in enumerate(funcs):
+            iat_rvas[(dll_name, fn)] = rdata_rva + iat_off + idx * 8
+        buf.extend(b"\x00" * ((len(funcs) + 1) * 8))
+
+    # Strings for DLL names and Hint/Name entries
+    for i, (dll_name, funcs) in enumerate(imports):
+        dll_name_off = len(buf)
+        buf.extend(dll_name.encode("ascii") + b"\x00")
+        if len(buf) % 2:
+            buf.append(0)
+
+        ilt_off = dll_ilt_offs[i]
+        iat_off = dll_iat_offs[i]
+
+        for j, fn in enumerate(funcs):
+            hn_off = len(buf)
+            buf.extend(struct.pack("<H", 0))  # Hint = 0
+            buf.extend(fn.encode("ascii") + b"\x00")
+            if len(buf) % 2:
+                buf.append(0)
+            hn_rva = rdata_rva + hn_off
+            struct.pack_into("<Q", buf, ilt_off + j * 8, hn_rva)
+            struct.pack_into("<Q", buf, iat_off + j * 8, hn_rva)
+
+        # Fill IMAGE_IMPORT_DESCRIPTOR
+        struct.pack_into(
+            "<IIIII",
+            buf,
+            desc_table_off + i * 20,
+            rdata_rva + ilt_off,      # OriginalFirstThunk
+            0,                        # TimeDateStamp
+            0,                        # ForwarderChain
+            rdata_rva + dll_name_off, # Name
+            rdata_rva + iat_off,      # FirstThunk
+        )
+
+    str_rvas = {}
+    for key, val in strings.items():
+        str_rvas[key] = rdata_rva + len(buf)
+        buf.extend(val)
+        if not val.endswith(b"\x00"):
+            buf.append(0)
+
+    import_dir_size = (num_dlls + 1) * 20
+    return bytes(buf), iat_rvas, str_rvas, import_dir_size
+
+
+def build_reloc(reloc_rvas: list) -> bytes:
+    """Build .reloc section from list of RVAs requiring IMAGE_REL_BASED_DIR64."""
+    pages = {}
+    for rva in reloc_rvas:
+        page = rva & ~0xFFF
+        off = rva & 0xFFF
+        pages.setdefault(page, []).append(off)
+
+    buf = bytearray()
+    for page in sorted(pages.keys()):
+        entries = [(10 << 12) | off for off in sorted(pages[page])]
+        if len(entries) % 2 == 1:
+            entries.append(0)  # IMAGE_REL_BASED_ABSOLUTE padding for 4-byte alignment
+        block_size = 8 + len(entries) * 2
+        buf.extend(struct.pack("<II", page, block_size))
+        for e in entries:
+            buf.extend(struct.pack("<H", e))
+    return bytes(buf)
+
+
+def assemble_pe(
+    subsystem: int,
+    entry_rva: int,
+    sections: list,
+    import_dir: tuple,
+    reloc_dir: tuple,
+) -> bytes:
+    """
+    sections: list of (name, virtual_address, raw_bytes, characteristics)
+    """
+    dos_hdr = bytearray(0x80)
+    struct.pack_into("<H", dos_hdr, 0, 0x5A4D)    # MZ
+    struct.pack_into("<I", dos_hdr, 0x3C, 0x80)   # e_lfanew
+
+    num_sections = len(sections)
+    opt_hdr_size = 0xF0  # Standard PE32+ Optional Header (112 + 16*8 = 240)
+    headers_raw_end = 0x80 + 4 + 20 + opt_hdr_size + num_sections * 40
+    size_of_headers = align(headers_raw_end, FILE_ALIGN)
+
+    # Compute raw offsets and size_of_image
+    sec_meta = []
+    cur_raw = size_of_headers
+    max_va_end = SECT_ALIGN
+    for name, va, data, chars in sections:
+        vsize = len(data)
+        rsize = align(len(data), FILE_ALIGN)
+        sec_meta.append((name, va, vsize, cur_raw, rsize, data, chars))
+        cur_raw += rsize
+        max_va_end = max(max_va_end, align(va + max(vsize, 1), SECT_ALIGN))
+
+    size_of_image = max_va_end
+
+    # COFF File Header (20 bytes)
+    coff = struct.pack(
+        "<HHIIIHH",
+        0x8664,           # Machine: AMD64
+        num_sections,     # NumberOfSections
+        0,                # TimeDateStamp
+        0,                # PointerToSymbolTable
+        0,                # NumberOfSymbols
+        opt_hdr_size,     # SizeOfOptionalHeader
+        0x0022,           # Characteristics: EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
+    )
+
+    # Optional Header PE32+ (240 bytes)
+    opt = bytearray(opt_hdr_size)
+    struct.pack_into("<H", opt, 0, 0x020B)            # Magic: PE32+
+    opt[2] = 14                                        # MajorLinkerVersion
+    struct.pack_into("<I", opt, 16, entry_rva)        # AddressOfEntryPoint
+    struct.pack_into("<Q", opt, 24, IMAGE_BASE)       # ImageBase
+    struct.pack_into("<I", opt, 32, SECT_ALIGN)       # SectionAlignment
+    struct.pack_into("<I", opt, 36, FILE_ALIGN)       # FileAlignment
+    struct.pack_into("<H", opt, 40, 6)                # MajorOperatingSystemVersion
+    struct.pack_into("<H", opt, 48, 6)                # MajorSubsystemVersion
+    struct.pack_into("<I", opt, 56, size_of_image)    # SizeOfImage
+    struct.pack_into("<I", opt, 60, size_of_headers)  # SizeOfHeaders
+    struct.pack_into("<H", opt, 68, subsystem)        # Subsystem
+    struct.pack_into("<H", opt, 70, 0x0160)           # DllCharacteristics: HIGH_ENTROPY_VA | DYNAMIC_BASE | NX_COMPAT
+    struct.pack_into("<Q", opt, 72, 0x100000)         # SizeOfStackReserve
+    struct.pack_into("<Q", opt, 80, 0x1000)           # SizeOfStackCommit
+    struct.pack_into("<Q", opt, 88, 0x100000)         # SizeOfHeapReserve
+    struct.pack_into("<Q", opt, 96, 0x1000)           # SizeOfHeapCommit
+    struct.pack_into("<I", opt, 108, 16)              # NumberOfRvaAndSizes
+
+    # Data Directory[1] = Import Table
+    struct.pack_into("<II", opt, 112 + 1 * 8, import_dir[0], import_dir[1])
+    # Data Directory[5] = Base Relocation Table
+    struct.pack_into("<II", opt, 112 + 5 * 8, reloc_dir[0], reloc_dir[1])
+
+    # Section Headers
+    sec_hdrs = bytearray()
+    for name, va, vsize, roff, rsize, _data, chars in sec_meta:
+        raw_name = name.encode("ascii")[:8].ljust(8, b"\x00")
+        sec_hdrs.extend(
+            raw_name
+            + struct.pack("<IIIIIIHHI", vsize, va, rsize, roff, 0, 0, 0, 0, chars)
+        )
+
+    out = bytearray()
+    out.extend(dos_hdr)
+    out.extend(b"PE\x00\x00")
+    out.extend(coff)
+    out.extend(opt)
+    out.extend(sec_hdrs)
+    out.extend(b"\x00" * (size_of_headers - len(out)))
+
+    for _name, _va, _vsize, roff, rsize, data, _chars in sec_meta:
+        assert len(out) == roff
+        out.extend(data)
+        out.extend(b"\x00" * (rsize - len(data)))
+
+    return bytes(out)
+
+
+def generate_hello_console(path: str):
+    text_rva = 0x1000
+    rdata_rva = 0x2000
+    data_rva = 0x3000
+    reloc_rva = 0x4000
+
+    msg = b"Hello from a real x86-64 Windows PE executable running on LFS!\r\n"
+    imports = [("KERNEL32.dll", ["GetStdHandle", "WriteFile", "ExitProcess"])]
+    rdata, iat, strs, imp_size = build_rdata(rdata_rva, imports, {"msg": msg})
+
+    # .data holds an absolute 64-bit pointer to `msg` (relocated via .reloc!)
+    data = struct.pack("<Q", IMAGE_BASE + strs["msg"])
+    reloc = build_reloc([data_rva])
+
+    c = CodeBuf(text_rva)
+    c.sub_rsp(0x38)                                          # align + shadow + 5th arg + local written
+    c.emit(b"\xB9" + struct.pack("<i", -11))                 # mov ecx, STD_OUTPUT_HANDLE (-11)
+    c.call_iat(iat[("KERNEL32.dll", "GetStdHandle")])
+    c.emit(b"\x48\x89\xC1")                                  # mov rcx, rax
+    c.mov_rdx_rip_mem(data_rva)                              # mov rdx, [rip + msg_ptr] (tests .reloc!)
+    c.emit(b"\x41\xB8" + struct.pack("<I", len(msg)))        # mov r8d, len(msg)
+    c.emit(b"\x4C\x8D\x4C\x24\x28")                          # lea r9, [rsp + 0x28]
+    c.mov_rsp_qword_imm32(0x20, 0)                           # mov qword ptr [rsp+0x20], 0
+    c.call_iat(iat[("KERNEL32.dll", "WriteFile")])
+    c.emit(b"\x31\xC9")                                      # xor ecx, ecx
+    c.call_iat(iat[("KERNEL32.dll", "ExitProcess")])
+    c.add_rsp(0x38)
+    c.emit(b"\x31\xC0\xC3")                                  # xor eax, eax; ret
+    text = c.finalize()
+
+    pe = assemble_pe(
+        subsystem=3,  # WINDOWS_CUI
+        entry_rva=text_rva,
+        sections=[
+            (".text",  text_rva,  text,  0x60000020),  # R-X | CODE
+            (".rdata", rdata_rva, rdata, 0x40000040),  # R-- | IDATA
+            (".data",  data_rva,  data,  0xC0000040),  # RW- | IDATA
+            (".reloc", reloc_rva, reloc, 0x42000040),  # R-- | DISCARDABLE
+        ],
+        import_dir=(rdata_rva, imp_size),
+        reloc_dir=(reloc_rva, len(reloc)),
+    )
+    with open(path, "wb") as f:
+        f.write(pe)
+
+
+def generate_hello_msgbox(path: str):
+    text_rva = 0x1000
+    rdata_rva = 0x2000
+    data_rva = 0x3000
+    reloc_rva = 0x4000
+
+    body = b"Hello from a Windows GUI PE32+ binary!\nRendered natively via peloader-gui (X11) on LFS.\x00"
+    caption = b"LFS PE Loader - MessageBoxA\x00"
+
+    imports = [
+        ("USER32.dll", ["MessageBoxA"]),
+        ("KERNEL32.dll", ["ExitProcess"]),
+    ]
+    rdata, iat, strs, imp_size = build_rdata(
+        rdata_rva, imports, {"body": body, "caption": caption}
+    )
+
+    data = struct.pack("<Q", IMAGE_BASE + strs["body"])
+    reloc = build_reloc([data_rva])
+
+    c = CodeBuf(text_rva)
+    c.sub_rsp(0x28)
+    c.emit(b"\x31\xC9")                                      # xor ecx, ecx (hWnd=NULL)
+    c.mov_rdx_rip_mem(data_rva)                              # mov rdx, [rip + body_ptr]
+    c.lea_rip("r8", strs["caption"])                         # lea r8, [rip + caption]
+    c.emit(b"\x45\x31\xC9")                                  # xor r9d, r9d (MB_OK)
+    c.call_iat(iat[("USER32.dll", "MessageBoxA")])
+    c.emit(b"\x31\xC9")                                      # xor ecx, ecx
+    c.call_iat(iat[("KERNEL32.dll", "ExitProcess")])
+    c.add_rsp(0x28)
+    c.emit(b"\x31\xC0\xC3")
+    text = c.finalize()
+
+    pe = assemble_pe(
+        subsystem=2,  # WINDOWS_GUI
+        entry_rva=text_rva,
+        sections=[
+            (".text",  text_rva,  text,  0x60000020),
+            (".rdata", rdata_rva, rdata, 0x40000040),
+            (".data",  data_rva,  data,  0xC0000040),
+            (".reloc", reloc_rva, reloc, 0x42000040),
+        ],
+        import_dir=(rdata_rva, imp_size),
+        reloc_dir=(reloc_rva, len(reloc)),
+    )
+    with open(path, "wb") as f:
+        f.write(pe)
+
+
+def generate_hello_gui(path: str):
+    text_rva = 0x1000
+    rdata_rva = 0x2000
+    data_rva = 0x3000
+    reloc_rva = 0x4000
+
+    cls_name = b"LfsPeGuiClass\x00"
+    win_title = b"LFS PE Loader - Native Win32 Window\x00"
+    hdr_text = b"Windows PE32+ GUI running on Linux From Scratch!"
+    body_text = b"Loaded by peloader (Rust) + peloader-gui (X11). Close window to exit."
+
+    imports = [
+        ("USER32.dll", [
+            "RegisterClassExA",
+            "CreateWindowExA",
+            "ShowWindow",
+            "GetMessageA",
+            "TranslateMessage",
+            "DispatchMessageA",
+            "DefWindowProcA",
+            "BeginPaint",
+            "EndPaint",
+            "FillRect",
+            "PostQuitMessage",
+        ]),
+        ("GDI32.dll", [
+            "CreateSolidBrush",
+            "DeleteObject",
+            "SetTextColor",
+            "TextOutA",
+        ]),
+        ("KERNEL32.dll", ["ExitProcess"]),
+    ]
+    rdata, iat, strs, imp_size = build_rdata(
+        rdata_rva,
+        imports,
+        {
+            "cls": cls_name,
+            "title": win_title,
+            "hdr": hdr_text + b"\x00",
+            "body": body_text + b"\x00",
+        },
+    )
+
+    c = CodeBuf(text_rva)
+
+    # --- WndProc(rcx=hwnd, edx=msg, r8=wparam, r9=lparam) at text_rva ---
+    wndproc_rva = c.rva
+    c.emit(b"\x83\xFA\x0F")                                  # cmp edx, WM_PAINT (0x0F)
+    c.je("on_paint")
+    c.emit(b"\x83\xFA\x02")                                  # cmp edx, WM_DESTROY (0x02)
+    c.je("on_destroy")
+    c.jmp_iat(iat[("USER32.dll", "DefWindowProcA")])         # tail-call DefWindowProcA
+
+    c.label("on_destroy")
+    c.sub_rsp(0x28)
+    c.emit(b"\x31\xC9")                                      # xor ecx, ecx
+    c.call_iat(iat[("USER32.dll", "PostQuitMessage")])
+    c.emit(b"\x31\xC0")                                      # xor eax, eax
+    c.add_rsp(0x28)
+    c.emit(b"\xC3")                                          # ret
+
+    c.label("on_paint")
+    c.emit(b"\x53\x56")                                      # push rbx; push rsi
+    c.sub_rsp(0x88)                                          # 0x00..0x20 shadow, 0x20 arg5, 0x28..0x38 RECT, 0x38..0x80 PAINTSTRUCT
+    c.emit(b"\x48\x89\xCB")                                  # mov rbx, rcx (hwnd)
+    c.emit(b"\x48\x8D\x54\x24\x38")                          # lea rdx, [rsp+0x38] (&ps)
+    c.call_iat(iat[("USER32.dll", "BeginPaint")])
+    c.emit(b"\x48\x89\xC6")                                  # mov rsi, rax (hdc)
+
+    # Header bar brush RGB(0x11, 0x44, 0xAA) -> COLORREF 0x00AA4411
+    c.emit(b"\xB9" + struct.pack("<I", 0x00AA4411))          # mov ecx, 0x00AA4411
+    c.call_iat(iat[("GDI32.dll", "CreateSolidBrush")])
+    c.emit(b"\x49\x89\xC0")                                  # mov r8, rax (hbrush)
+    c.mov_rsp_dword_imm32(0x28, 0)                           # rc.left = 0
+    c.mov_rsp_dword_imm32(0x2C, 0)                           # rc.top = 0
+    c.mov_rsp_dword_imm32(0x30, 520)                         # rc.right = 520
+    c.mov_rsp_dword_imm32(0x34, 56)                          # rc.bottom = 56
+    c.emit(b"\x48\x89\xF1")                                  # mov rcx, rsi (hdc)
+    c.emit(b"\x48\x8D\x54\x24\x28")                          # lea rdx, [rsp+0x28] (&rc)
+    c.call_iat(iat[("USER32.dll", "FillRect")])
+
+    # White header text
+    c.emit(b"\x48\x89\xF1")                                  # mov rcx, rsi
+    c.emit(b"\xBA" + struct.pack("<I", 0x00FFFFFF))          # mov edx, white
+    c.call_iat(iat[("GDI32.dll", "SetTextColor")])
+    c.emit(b"\x48\x89\xF1")                                  # mov rcx, rsi
+    c.emit(b"\xBA" + struct.pack("<I", 20))                  # x = 20
+    c.emit(b"\x41\xB8" + struct.pack("<I", 20))              # y = 20
+    c.lea_rip("r9", strs["hdr"])                             # text
+    c.mov_rsp_qword_imm32(0x20, len(hdr_text))               # len
+    c.call_iat(iat[("GDI32.dll", "TextOutA")])
+
+    # Dark body text
+    c.emit(b"\x48\x89\xF1")                                  # mov rcx, rsi
+    c.emit(b"\xBA" + struct.pack("<I", 0x00202020))          # mov edx, dark gray
+    c.call_iat(iat[("GDI32.dll", "SetTextColor")])
+    c.emit(b"\x48\x89\xF1")                                  # mov rcx, rsi
+    c.emit(b"\xBA" + struct.pack("<I", 20))                  # x = 20
+    c.emit(b"\x41\xB8" + struct.pack("<I", 90))              # y = 90
+    c.lea_rip("r9", strs["body"])                            # text
+    c.mov_rsp_qword_imm32(0x20, len(body_text))              # len
+    c.call_iat(iat[("GDI32.dll", "TextOutA")])
+
+    # EndPaint(hwnd, &ps)
+    c.emit(b"\x48\x89\xD9")                                  # mov rcx, rbx (hwnd)
+    c.emit(b"\x48\x8D\x54\x24\x38")                          # lea rdx, [rsp+0x38]
+    c.call_iat(iat[("USER32.dll", "EndPaint")])
+    c.emit(b"\x31\xC0")                                      # xor eax, eax
+    c.add_rsp(0x88)
+    c.emit(b"\x5E\x5B\xC3")                                  # pop rsi; pop rbx; ret
+
+    # --- Entry point (WinMain) ---
+    entry_rva = c.rva
+    c.sub_rsp(0x98)                                          # 0x00..0x60 args, 0x60..0x90 MSG (48 bytes)
+
+    # RegisterClassExA(&wc) where wc lives in .data (with .reloc DIR64 fixups!)
+    c.lea_rip("rcx", data_rva)
+    c.call_iat(iat[("USER32.dll", "RegisterClassExA")])
+
+    # CreateWindowExA(0, cls, title, WS_OVERLAPPEDWINDOW, 120, 120, 520, 240, 0, 0, 0, 0)
+    c.emit(b"\x31\xC9")                                      # ex_style = 0
+    c.lea_rip("rdx", strs["cls"])
+    c.lea_rip("r8", strs["title"])
+    c.emit(b"\x41\xB9" + struct.pack("<I", 0x00CF0000))      # WS_OVERLAPPEDWINDOW
+    c.mov_rsp_qword_imm32(0x20, 120)                         # x
+    c.mov_rsp_qword_imm32(0x28, 120)                         # y
+    c.mov_rsp_qword_imm32(0x30, 520)                         # width
+    c.mov_rsp_qword_imm32(0x38, 240)                         # height
+    c.mov_rsp_qword_imm32(0x40, 0)                           # parent
+    c.mov_rsp_qword_imm32(0x48, 0)                           # menu
+    c.mov_rsp_qword_imm32(0x50, 0)                           # instance
+    c.mov_rsp_qword_imm32(0x58, 0)                           # param
+    c.call_iat(iat[("USER32.dll", "CreateWindowExA")])
+
+    # ShowWindow(hwnd, SW_SHOW=5)
+    c.emit(b"\x48\x89\xC1")                                  # mov rcx, rax
+    c.emit(b"\xBA" + struct.pack("<I", 5))                   # SW_SHOW
+    c.call_iat(iat[("USER32.dll", "ShowWindow")])
+
+    # Message loop
+    c.label("msg_loop")
+    c.emit(b"\x48\x8D\x4C\x24\x60")                          # lea rcx, [rsp+0x60] (&msg)
+    c.emit(b"\x31\xD2")                                      # xor edx, edx
+    c.emit(b"\x45\x31\xC0")                                  # xor r8d, r8d
+    c.emit(b"\x45\x31\xC9")                                  # xor r9d, r9d
+    c.call_iat(iat[("USER32.dll", "GetMessageA")])
+    c.emit(b"\x85\xC0")                                      # test eax, eax
+    c.jle("msg_done")
+    c.emit(b"\x48\x8D\x4C\x24\x60")                          # lea rcx, [rsp+0x60]
+    c.call_iat(iat[("USER32.dll", "TranslateMessage")])
+    c.emit(b"\x48\x8D\x4C\x24\x60")                          # lea rcx, [rsp+0x60]
+    c.call_iat(iat[("USER32.dll", "DispatchMessageA")])
+    c.jmp("msg_loop")
+
+    c.label("msg_done")
+    c.emit(b"\x31\xC9")                                      # xor ecx, ecx
+    c.call_iat(iat[("KERNEL32.dll", "ExitProcess")])
+    c.add_rsp(0x98)
+    c.emit(b"\x31\xC0\xC3")
+    text = c.finalize()
+
+    # Pre-populated WNDCLASSEXA (80 bytes) in .data:
+    #   +0:  cbSize = 80
+    #   +8:  lpfnWndProc = IMAGE_BASE + wndproc_rva (relocated!)
+    #   +48: hbrBackground = COLOR_WINDOW + 1 = 6
+    #   +64: lpszClassName = IMAGE_BASE + strs["cls"] (relocated!)
+    wc = bytearray(80)
+    struct.pack_into("<I", wc, 0, 80)
+    struct.pack_into("<Q", wc, 8, IMAGE_BASE + wndproc_rva)
+    struct.pack_into("<Q", wc, 48, 6)
+    struct.pack_into("<Q", wc, 64, IMAGE_BASE + strs["cls"])
+    reloc = build_reloc([data_rva + 8, data_rva + 64])
+
+    pe = assemble_pe(
+        subsystem=2,  # WINDOWS_GUI
+        entry_rva=entry_rva,
+        sections=[
+            (".text",  text_rva,  text,  0x60000020),
+            (".rdata", rdata_rva, rdata, 0x40000040),
+            (".data",  data_rva,  bytes(wc), 0xC0000040),
+            (".reloc", reloc_rva, reloc, 0x42000040),
+        ],
+        import_dir=(rdata_rva, imp_size),
+        reloc_dir=(reloc_rva, len(reloc)),
+    )
+    with open(path, "wb") as f:
+        f.write(pe)
+
+
+def validate_pe(path: str):
+    """Independent PE32+ parser check to verify headers, imports, and relocations."""
+    with open(path, "rb") as f:
+        raw = f.read()
+
+    assert struct.unpack_from("<H", raw, 0)[0] == 0x5A4D, "bad MZ"
+    pe_off = struct.unpack_from("<I", raw, 0x3C)[0]
+    assert raw[pe_off:pe_off + 4] == b"PE\x00\x00", "bad PE sig"
+    machine, nsec = struct.unpack_from("<HH", raw, pe_off + 4)
+    assert machine == 0x8664, "bad machine"
+    opt_off = pe_off + 24
+    opt_magic = struct.unpack_from("<H", raw, opt_off)[0]
+    assert opt_magic == 0x020B, "bad PE32+ magic"
+    entry_rva = struct.unpack_from("<I", raw, opt_off + 16)[0]
+    img_size = struct.unpack_from("<I", raw, opt_off + 56)[0]
+    subsystem = struct.unpack_from("<H", raw, opt_off + 68)[0]
+    imp_rva, imp_sz = struct.unpack_from("<II", raw, opt_off + 112 + 8)
+    rel_rva, rel_sz = struct.unpack_from("<II", raw, opt_off + 112 + 40)
+
+    # Simulate virtual image mapping
+    img = bytearray(img_size)
+    sec_off = opt_off + struct.unpack_from("<H", raw, pe_off + 20)[0]
+    for i in range(nsec):
+        o = sec_off + i * 40
+        vsize, va, rsize, roff = struct.unpack_from("<IIII", raw, o + 8)
+        img[va:va + vsize] = raw[roff:roff + vsize]
+
+    # Verify imports
+    def cstr(rva):
+        end = img.index(0, rva)
+        return img[rva:end].decode("ascii")
+
+    imp_count = 0
+    d = imp_rva
+    while True:
+        ilt, _, _, name_rva, iat = struct.unpack_from("<IIIII", img, d)
+        if ilt == 0 and name_rva == 0 and iat == 0:
+            break
+        dll = cstr(name_rva)
+        p = ilt
+        while True:
+            ent = struct.unpack_from("<Q", img, p)[0]
+            if ent == 0:
+                break
+            _fn = cstr(ent + 2)
+            imp_count += 1
+            p += 8
+        d += 20
+
+    # Verify relocations
+    rel_count = 0
+    off = rel_rva
+    while off + 8 <= rel_rva + rel_sz:
+        page_rva, bsz = struct.unpack_from("<II", img, off)
+        for pos in range(off + 8, off + bsz, 2):
+            val = struct.unpack_from("<H", img, pos)[0]
+            if (val >> 12) == 10:
+                rel_count += 1
+        off += bsz
+
+    sub_name = "WINDOWS_GUI" if subsystem == 2 else "WINDOWS_CUI"
+    print(
+        f"OK  {os.path.basename(path):20s}  {len(raw):5d}B  {sub_name:11s}  "
+        f"entry=0x{entry_rva:04x}  imports={imp_count:2d}  relocs={rel_count}"
+    )
+
+
+def main():
+    out_dir = sys.argv[1] if len(sys.argv) > 1 else "tests"
+    os.makedirs(out_dir, exist_ok=True)
+    targets = [
+        (os.path.join(out_dir, "hello_console.exe"), generate_hello_console),
+        (os.path.join(out_dir, "hello_msgbox.exe"), generate_hello_msgbox),
+        (os.path.join(out_dir, "hello_gui.exe"), generate_hello_gui),
+    ]
+    for path, fn in targets:
+        fn(path)
+        validate_pe(path)
+
+
+if __name__ == "__main__":
+    main()
+__LFS_AIO_EOF__
+    chmod 755 "${_ees_dst}/tools/gen_test_pe.py"
+    mkdir -p "${_ees_dst}/kernel"
+    cat > "${_ees_dst}/kernel/rust-lfs.config" << '__LFS_AIO_EOF__'
+# Linux kernel configuration fragment for a Rust-heavy LFS system.
+# Apply with: scripts/kconfig/merge_config.sh .config rust-lfs.config
+
+# Enable Rust language support in the Linux kernel (requires LLVM=1 & make rustavailable)
+CONFIG_RUST=y
+CONFIG_SAMPLES=y
+CONFIG_SAMPLES_RUST=y
+CONFIG_SAMPLE_RUST_MINIMAL=m
+
+# Transparent execution of Windows PE binaries via peloader (or Wine)
+CONFIG_BINFMT_MISC=y
+
+# Native NT synchronization primitives (Linux 6.14+, helpful if running Wine WoW64 too)
+CONFIG_NTSYNC=y
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/kernel"
+    cat > "${_ees_dst}/kernel/rust-kernel-lfs.sh" << '__LFS_AIO_EOF__'
+#!/bin/sh
+# Helper script to check `make LLVM=1 rustavailable` and merge rust-lfs.config
+# into an LFS Linux kernel source tree (e.g. /usr/src/linux).
+#
+# Usage:
+#   KERNEL_SRC=/usr/src/linux ./rust-kernel-lfs.sh
+#   KERNEL_SRC=/usr/src/linux BUILD_KERNEL=1 ./rust-kernel-lfs.sh
+
+set -eu
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+KERNEL_SRC="${KERNEL_SRC:-/usr/src/linux}"
+FRAGMENT="${SCRIPT_DIR}/rust-lfs.config"
+BUILD_KERNEL="${BUILD_KERNEL:-0}"
+JOBS="${JOBS:-$(nproc 2>/dev/null || echo 1)}"
+
+[ -d "${KERNEL_SRC}" ] || {
+    echo "error: kernel source directory not found: ${KERNEL_SRC}" >&2
+    exit 1
+}
+
+echo "==> Checking Rust-for-Linux toolchain availability in ${KERNEL_SRC}"
+if ! make -C "${KERNEL_SRC}" LLVM=1 rustavailable; then
+    echo "" >&2
+    echo "Rust-for-Linux prerequisites not met. On LFS/BLFS ensure:" >&2
+    echo "  1. LLVM/Clang + libclang installed" >&2
+    echo "  2. rustc matches: \$(\"${KERNEL_SRC}/scripts/min-tool-version.sh\" rustc)" >&2
+    echo "  3. rust-src component installed: rustup component add rust-src" >&2
+    echo "  4. bindgen-cli matches: \$(\"${KERNEL_SRC}/scripts/min-tool-version.sh\" bindgen)" >&2
+    exit 1
+fi
+
+if [ ! -f "${KERNEL_SRC}/.config" ]; then
+    echo "==> No .config found; generating defconfig with LLVM=1"
+    make -C "${KERNEL_SRC}" LLVM=1 defconfig
+fi
+
+echo "==> Merging ${FRAGMENT} into ${KERNEL_SRC}/.config"
+(
+    cd "${KERNEL_SRC}"
+    LLVM=1 ./scripts/kconfig/merge_config.sh -m .config "${FRAGMENT}"
+    make LLVM=1 olddefconfig
+)
+
+if [ "${BUILD_KERNEL}" = "1" ]; then
+    echo "==> Building kernel and modules with LLVM=1 -j${JOBS}"
+    make -C "${KERNEL_SRC}" LLVM=1 -j"${JOBS}"
+else
+    echo "==> Kernel config updated. Build with:"
+    echo "    cd ${KERNEL_SRC} && make LLVM=1 -j${JOBS}"
+fi
+__LFS_AIO_EOF__
+    chmod 755 "${_ees_dst}/kernel/rust-kernel-lfs.sh"
+}
+
+# =============================================================================
+# MAIN PIPELINE DISPATCH
+# =============================================================================
+trap unmount_vkfs EXIT INT TERM
+
+log "LFS=${LFS} INIT=${LFS_INIT} JOBS=${JOBS} SEAL=${WITH_SEAL} RUST_LFS=${WITH_RUST_LFS} PELOADER=${WITH_PELOADER} GUI=${WITH_PELOADER_GUI} LIVE=${LIVE_HOST} DRY_RUN=${DRY_RUN}"
+
+run_stage() {
+    case "$1" in
+        host)     stage_host ;;
+        fetch)    stage_fetch ;;
+        lfs)      stage_lfs ;;
+        deps)     stage_deps ;;
+        plasma)   stage_plasma ;;
+        seal)     stage_seal ;;
+        rust)     stage_rust ;;
+        peloader) stage_peloader ;;
+        *)        die "unknown stage '$1' (expected host, fetch, lfs, deps, plasma, seal, rust, or peloader)" ;;
+    esac
+}
+
+if [ -n "${ONLY_STAGE}" ]; then
+    run_stage "${ONLY_STAGE}"
+else
+    for _st in host fetch lfs deps plasma seal rust peloader; do
+        run_stage "${_st}"
+    done
+fi
+
+log "All requested stages finished."

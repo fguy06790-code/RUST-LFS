@@ -1,0 +1,64 @@
+# Strict topological dependency layers before building KDE Frameworks 6 & Plasma 6.
+# Lines are: <layer>:<package-id>:<purpose>
+#
+# Layer 1 — Core Security, D-Bus & Session Management
+1:linux-pam:Pluggable Authentication Modules (required by shadow, polkit, sddm, sudo-rs)
+1:shadow-pam:Rebuild shadow with PAM support
+1:dbus:Desktop message bus
+1:elogind:Login/seat manager for SysVinit builds (skipped when LFS_INIT=systemd)
+1:polkit:Privilege escalation & authorization daemon
+1:libseat:Seat management library (seatd)
+
+# Layer 2 — Build Tools, Graphics Stack, Wayland & Xorg
+2:cmake:CMake build system (required by Qt6, KF6, Plasma 6)
+2:meson:Meson build system
+2:ninja:Ninja build tool
+2:llvm:LLVM/Clang compiler & libclang (required by Mesa & CONFIG_RUST)
+2:libdrm:Direct Rendering Manager library
+2:wayland:Wayland core protocol & libraries
+2:wayland-protocols:Wayland XML protocol definitions
+2:xorg-libs:Foundational X11 client libraries
+2:libxkbcommon:Keyboard handling for Wayland & X11
+2:libinput:Input device handling
+2:libdisplay-info:EDID/DisplayID parser (required by KWin)
+2:libxcvt:VESA CVT timing library (required by Xwayland/KWin)
+2:mesa:OpenGL/Vulkan/EGL/GBM drivers with Wayland & X11 support
+2:xorg-server:Xorg server & Xwayland (required for X11 fallback + XWayland apps)
+
+# Layer 3 — Multimedia, Crypto, Networking & Hardware Plumbing
+3:boost:C++ libraries (required by Plasma/KWin/libqalculate)
+3:ffmpeg:Audio/video codecs (required by Plasma & Phonon)
+3:pipewire:Modern Linux audio/video routing (required by KWin screen sharing & Plasma PA)
+3:wireplumber:PipeWire session manager
+3:gstreamer:Multimedia framework
+3:libpwquality:Password quality checking (required by Plasma user KCM)
+3:libqalculate:Calculator library (required by KRunner/Plasma Workspace)
+3:taglib:Audio metadata library
+3:libnl:Netlink library (required by NetworkManager/Plasma NM)
+3:networkmanager:Network management daemon
+3:upower:Power management D-Bus daemon
+3:udisks2:Disk/removable media D-Bus daemon
+3:gtk3:GTK3 (required by breeze-gtk & xdg-desktop-portal-gtk)
+3:sassc:SCSS compiler (required by breeze-gtk)
+3:xdotool:X11 automation tool (BLFS Plasma dependency)
+
+# Layer 4 — Qt 6 & KDE Build Foundations
+4:qt6:Qt 6 modules (qtbase, qtdeclarative, qtwayland, qtsvg, qt5compat, qttools, qtmultimedia, qtshadertools)
+4:extra-cmake-modules:KDE CMake modules (ECM)
+4:phonon:Qt6 multimedia abstraction
+4:polkit-qt-1:Qt6 bindings for Polkit
+4:qca:Qt Cryptographic Architecture
+4:qcoro:C++20 coroutine bindings for Qt
+4:plasma-wayland-protocols:KDE Plasma Wayland protocol extensions
+4:kirigami-addons:QML components required by Plasma
+4:pulseaudio-qt:Qt bindings for PipeWire/PulseAudio
+
+# Layer 5 — KDE Frameworks 6 (KF6)
+5:kde-frameworks-6:Ordered build via BLFS frameworks-*.md5
+
+# Layer 6 — KDE Plasma 6, Display Manager & Core Apps
+6:kde-plasma-6:Ordered build via BLFS plasma-*.md5
+6:sddm:Simple Desktop Display Manager (Wayland/X11 greeter)
+6:konsole:KDE terminal emulator
+6:dolphin:KDE file manager
+6:kate:KDE text editor

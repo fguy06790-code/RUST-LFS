@@ -1,0 +1,17 @@
+name=ntpd-rs
+version=0.0.0-git
+release=1
+arch=x86_64
+description="Memory-safe Rust NTP synchronization daemon (Project Pendulum)"
+depends=""
+
+build() {
+    SRC="${RUST_SRC_DIR:-/sources/rust-lfs}/ntpd-rs"
+    [ -d "${SRC}" ] || git clone --depth 1 https://github.com/pendulum-project/ntpd-rs.git "${SRC}"
+    (cd "${SRC}" && cargo build --release -j "${JOBS}")
+    install -vdm755 "${DESTDIR}${PREFIX}/bin" "${DESTDIR}/etc/ntpd-rs"
+    install -vm755 "${SRC}/target/release/ntp-daemon" "${DESTDIR}${PREFIX}/bin/ntp-daemon"
+    install -vm755 "${SRC}/target/release/ntp-ctl" "${DESTDIR}${PREFIX}/bin/ntp-ctl"
+    [ -x "${SRC}/target/release/ntp-metrics-exporter" ] && \
+        install -vm755 "${SRC}/target/release/ntp-metrics-exporter" "${DESTDIR}${PREFIX}/bin/ntp-metrics-exporter"
+}

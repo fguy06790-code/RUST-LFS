@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=LFS PE Loader (GUI)
+Comment=Run minimal x86-64 Windows PE32+ graphical executables on LFS/BLFS
+Exec=/usr/bin/peloader %f
+Terminal=false
+Categories=System;Emulator;Utility;
+MimeType=application/x-ms-dos-executable;application/vnd.microsoft.portable-executable;
+NoDisplay=true

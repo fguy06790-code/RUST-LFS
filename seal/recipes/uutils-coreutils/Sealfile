@@ -1,0 +1,15 @@
+name=uutils-coreutils
+version=0.0.0-git
+release=1
+arch=x86_64
+description="Rust replacement for GNU Coreutils (MULTICALL=y)"
+depends=""
+
+build() {
+    SRC="${RUST_SRC_DIR:-/sources/rust-lfs}/uutils-coreutils"
+    [ -d "${SRC}" ] || git clone --depth 1 https://github.com/uutils/coreutils.git "${SRC}"
+    (cd "${SRC}" && cargo build --release -j "${JOBS}" --features unix)
+    (cd "${SRC}" && make MULTICALL=y PREFIX="${PREFIX}" DESTDIR="${DESTDIR}" \
+        PROG_PREFIX="${PROG_PREFIX:-}" \
+        SKIP_UTILS="${UUTILS_SKIP_UTILS:-hostname kill uptime groups more}" install)
+}
