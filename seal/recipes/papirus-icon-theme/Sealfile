@@ -7,9 +7,11 @@ PKGDESC="Papirus and Papirus-Dark icon themes for Seal Linux KDE Plasma"
 DEPENDS=""
 
 build() {
-    sh "${SRC_ROOT}/lfs-pkg/papirus-icons.sh" --dry-run
+    REPO_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}"
+    sh "${REPO_ROOT}/lfs-pkg/papirus-icons.sh" --dry-run
 }
 
 package() {
-    DESTDIR="${PKGDIR}" PREFIX="/usr" sh "${SRC_ROOT}/lfs-pkg/papirus-icons.sh"
+    REPO_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}"
+    DESTDIR="${PKGDIR}" PREFIX="/usr" sh "${REPO_ROOT}/lfs-pkg/papirus-icons.sh"
 }

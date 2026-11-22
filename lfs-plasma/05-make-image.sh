@@ -198,37 +198,109 @@ EOF
     IMG_MNT=""
 }
 
+build_live_initrd() {
+    _out_initrd="$1"
+    log "Generating minimal Live ISO initramfs (SquashFS + OverlayFS) -> ${_out_initrd}"
+    _ir="$(mktemp -d /tmp/seal-initrd.XXXXXX)"
+    mkdir -p "${_ir}/bin" "${_ir}/sbin" "${_ir}/lib" "${_ir}/lib64" "${_ir}/proc" "${_ir}/sys" "${_ir}/dev" "${_ir}/run" "${_ir}/mnt/cdrom" "${_ir}/mnt/ro" "${_ir}/mnt/rw" "${_ir}/mnt/newroot"
+
+    _copy_bin_and_libs() {
+        _bpath="$1"
+        [ -e "${LFS}${_bpath}" ] || return 0
+        _real="$(readlink -f "${LFS}${_bpath}")"
+        cp -a "${_real}" "${_ir}/bin/$(basename "${_bpath}")"
+        ldd "${_real}" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^\//) print $i}' | while read -r _lib; do
+            if [ -f "${LFS}${_lib}" ]; then
+                _dst="${_ir}${_lib}"
+                mkdir -p "$(dirname "${_dst}")"
+                [ -e "${_dst}" ] || cp -a "$(readlink -f "${LFS}${_lib}")" "${_dst}"
+            fi
+        done
+    }
+
+    for _bin in /usr/bin/bash /usr/bin/mount /usr/bin/umount /usr/bin/mkdir /usr/bin/sleep /usr/bin/cat /usr/bin/ls /usr/sbin/blkid /usr/sbin/losetup /usr/sbin/switch_root /usr/bin/blkid /usr/bin/losetup /usr/bin/switch_root; do
+        _copy_bin_and_libs "${_bin}"
+    done
+    ln -sf bash "${_ir}/bin/sh"
+    [ -e "${LFS}/lib64/ld-linux-x86-64.so.2" ] && cp -a "$(readlink -f "${LFS}/lib64/ld-linux-x86-64.so.2")" "${_ir}/lib64/ld-linux-x86-64.so.2"
+
+    cat > "${_ir}/init" << 'INIT_EOF'
+#!/bin/sh
+export PATH=/bin:/sbin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+
+echo "==> Seal Linux Live Initramfs: locating SEAL_LINUX boot media..."
+DEV=""
+for _i in 1 2 3 4 5 6 7 8 9 10; do
+    DEV="$(blkid -L SEAL_LINUX 2>/dev/null || true)"
+    [ -n "${DEV}" ] && break
+    sleep 1
+done
+
+if [ -z "${DEV}" ]; then
+    echo "ERROR: Could not find SEAL_LINUX live media! Dropping to emergency shell."
+    exec /bin/sh
+fi
+
+mount -o ro "${DEV}" /mnt/cdrom
+mount -t squashfs -o loop,ro /mnt/cdrom/live/filesystem.squashfs /mnt/ro
+mount -t tmpfs tmpfs /mnt/rw
+mkdir -p /mnt/rw/upper /mnt/rw/work
+mount -t overlay overlay -o lowerdir=/mnt/ro,upperdir=/mnt/rw/upper,workdir=/mnt/rw/work /mnt/newroot
+
+mkdir -p /mnt/newroot/dev /mnt/newroot/proc /mnt/newroot/sys /mnt/newroot/run
+mount --move /dev /mnt/newroot/dev
+mount --move /proc /mnt/newroot/proc
+mount --move /sys /mnt/newroot/sys
+exec switch_root /mnt/newroot /sbin/init
+INIT_EOF
+    chmod 755 "${_ir}/init"
+    (cd "${_ir}" && find . -print0 | cpio --null -ov --format=newc 2>/dev/null | gzip -9 > "${_out_initrd}")
+    rm -rf "${_ir}"
+}
+
 make_live_iso() {
     log "Building bootable UEFI Live ISO -> ${IMG_OUT}"
     if [ "${DRY_RUN}" = "1" ]; then
-        printf '[dry-run] mksquashfs %s <iso_stage>/live/filesystem.squashfs -comp xz -e sources blfs_root dev proc sys run tmp\n' "${LFS}"
-        printf '[dry-run] copy /boot/vmlinuz* & initrd* -> <iso_stage>/boot/ and write grub.cfg\n'
+        printf '[dry-run] mksquashfs %s <iso_stage>/live/filesystem.squashfs -comp zstd -Xcompression-level 19 -e sources blfs_root jhalfs dev proc sys run tmp\n' "${LFS}"
+        printf '[dry-run] copy /boot/vmlinuz* & generate live initrd.img -> <iso_stage>/boot/ and write grub.cfg\n'
         printf '[dry-run] grub-mkrescue -o %s <iso_stage>\n' "${IMG_OUT}"
         return 0
     fi
 
-    for _cmd in mksquashfs grub-mkrescue xorriso; do
-        command -v "${_cmd}" >/dev/null 2>&1 || die "required ISO tool '${_cmd}' not found (install squashfs-tools, grub-pc-bin/grub-efi-amd64-bin, xorriso)"
+    for _cmd in mksquashfs grub-mkrescue xorriso cpio gzip; do
+        command -v "${_cmd}" >/dev/null 2>&1 || die "required ISO tool '${_cmd}' not found (install squashfs-tools, grub-pc-bin/grub-efi-amd64-bin, xorriso, cpio)"
     done
 
     _iso_dir="$(mktemp -d /tmp/seal-iso.XXXXXX)"
     mkdir -p "${_iso_dir}/live" "${_iso_dir}/boot/grub"
     mksquashfs "${LFS}" "${_iso_dir}/live/filesystem.squashfs" \
-        -comp xz -noappend \
-        -e sources blfs_root dev proc sys run tmp var/tmp
+        -comp zstd -Xcompression-level 19 -noappend \
+        -e sources blfs_root jhalfs dev proc sys run tmp var/tmp
 
     _vmlinuz="$(ls -1 "${LFS}"/boot/vmlinuz* 2>/dev/null | head -n1 || true)"
     [ -n "${_vmlinuz}" ] || die "No kernel /boot/vmlinuz* found in ${LFS}/boot; build the kernel first."
     cp -v "${_vmlinuz}" "${_iso_dir}/boot/vmlinuz"
     _initrd="$(ls -1 "${LFS}"/boot/initr* 2>/dev/null | head -n1 || true)"
-    [ -n "${_initrd}" ] && cp -v "${_initrd}" "${_iso_dir}/boot/initrd.img"
+    if [ -n "${_initrd}" ]; then
+        cp -v "${_initrd}" "${_iso_dir}/boot/initrd.img"
+    else
+        build_live_initrd "${_iso_dir}/boot/initrd.img"
+    fi
 
     cat > "${_iso_dir}/boot/grub/grub.cfg" << 'EOF'
 set default=0
 set timeout=5
 
-menuentry "Seal Linux 0.1.0 Live (KDE Plasma 6)" {
-    linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rd.live.image rw quiet
+menuentry "Seal Linux 1.0 Live (KDE Plasma 6 + Papirus-Dark)" {
+    linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rw quiet splash
+    initrd /boot/initrd.img
+}
+
+menuentry "Seal Linux 1.0 Live (Verbose Console)" {
+    linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rw
     initrd /boot/initrd.img
 }
 EOF

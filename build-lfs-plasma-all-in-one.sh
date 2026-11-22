@@ -189,6 +189,9 @@ unmount_vkfs() {
         losetup -d "${BUILD_LOOP_DEV}" 2>/dev/null || true
         BUILD_LOOP_DEV=""
     fi
+    if [ -e /etc/resolv.conf ] && [ -d "${LFS}/etc" ]; then
+        cp -L /etc/resolv.conf "${LFS}/etc/resolv.conf" 2>/dev/null || true
+    fi
 }
 
 setup_loop_build_disk() {
@@ -221,7 +224,8 @@ lfs_chroot() {
         HOME=/root \
         TERM="${TERM:-xterm-256color}" \
         PS1='(lfs chroot) \u:\w\$ ' \
-        PATH="/usr/bin:/usr/sbin:${QT6DIR}/bin:/usr/local/bin:/root/.cargo/bin" \
+        PATH="/usr/bin:/usr/sbin:/opt/rustc/bin:${QT6DIR}/bin:${KF6_PREFIX}/bin:/usr/local/bin:/root/.cargo/bin" \
+        CARGO_NET_GIT_FETCH_WITH_CLI=true \
         KF6_PREFIX="${KF6_PREFIX}" \
         QT6DIR="${QT6DIR}" \
         PREFIX="${PREFIX}" \
@@ -518,6 +522,13 @@ EOF
         su - "${_jhalfs_user}" -c "cd '${LFS_WORK}/jhalfs' && printf 'yes\n' | ./jhalfs run" || _jh_rc=$?
     fi
     if [ "${_jh_rc}" -eq 0 ]; then
+        # Pre-download BLFS tool tarballs (icu, libxml2, curl, cmake, llvm, rust, wget, git, sudo)
+        # on the host while host `wget` is available, before entering chroot mk_BLFS_TOOL.
+        if [ -x "${LFS}/sources/download_script" ]; then
+            log "Stage 02: Pre-fetching BLFS bootstrap tarballs (icu, curl, cmake, llvm, rust, git, wget, sudo)..."
+            (cd "${LFS}/sources" && JH_SRC_ARCHIVE="${LFS}/sources" bash ./download_script) || \
+                die "Failed downloading BLFS bootstrap tarballs via ${LFS}/sources/download_script"
+        fi
         # If Chapter 4 SETUP has not completed yet, ensure no stale lfs user/group or bin/lib/sbin symlinks block 401/402
         if [ ! -f "${LFS}/jhalfs/mk_SETUP" ]; then
             if id lfs >/dev/null 2>&1; then
@@ -528,7 +539,7 @@ EOF
             fi
             rm -f "${LFS}/bin" "${LFS}/lib" "${LFS}/sbin"
         fi
-        log "Stage 02: Compiling base LFS Chapters 5-8 via jhalfs (this takes ~1-1.5h on i7-12700K)..."
+        log "Stage 02: Compiling base LFS Chapters 5-8 + BLFS bootstrap tools via jhalfs (~1.5h on i7-12700K)..."
         su - "${_jhalfs_user}" -c "make -C '${LFS}/jhalfs'" || _jh_rc=$?
     fi
     rm -f "${_tmp_sudoers}"
@@ -567,37 +578,83 @@ EOF
     log "Stage 02 complete."
 }
 
+# Helper: drive jhalfs's /blfs_root cleanly via /blfs_root/configuration -> gen_pkg_book.sh -> gen-makefile.sh -> make
+blfs_build_targets() {
+    _stage_name="$1"
+    shift
+    _blfs_pkgs="$*"
+
+    if [ "${DRY_RUN}" = "1" ]; then
+        printf '[dry-run] %s: configure /blfs_root/configuration (%s) && gen_pkg_book.sh && gen-makefile.sh && make -C /blfs_root/work\n' \
+            "${_stage_name}" "${_blfs_pkgs}"
+        return 0
+    fi
+
+    [ -d "${LFS}/blfs_root" ] || die "${_stage_name}: ${LFS}/blfs_root missing (Stage 02 jhalfs must complete first)"
+
+    {
+        for _pkg in ${_blfs_pkgs}; do
+            printf 'CONFIG_%s=y\n' "${_pkg}"
+        done
+        cat << EOF
+MAIL_SERVER=sendmail
+optDependency=2
+SUDO=n
+LANGUAGE=en_US.UTF-8
+WRAP_INSTALL=n
+PACK_INSTALL=/blfs_root/packInstall.sh
+DEL_LA_FILES=y
+STATS=n
+SRC_ARCHIVE=/sources
+BUILD_ROOT=/sources
+BUILD_SUBDIRS=y
+JOBS=${JOBS}
+CFG_CFLAGS=EMPTY
+CFG_CXXFLAGS=EMPTY
+CFG_LDFLAGS=EMPTY
+EOF
+    } > "${LFS}/blfs_root/configuration"
+
+    lfs_chroot '
+        set -eu
+        cd /blfs_root
+        rm -rf /blfs_root/scripts /blfs_root/work
+        yes "yes" | ./gen_pkg_book.sh /var/lib/jhalfs/BLFS/instpkg.xml /blfs_root
+        mkdir -p /blfs_root/work
+        cd /blfs_root/work
+        ../gen-makefile.sh
+        make
+    '
+}
+
 # =============================================================================
 # STAGE 03: INSTALL ALL BLFS DEPENDENCIES FIRST (LAYERS 1 -> 4)
 # =============================================================================
 stage_deps() {
     require_root
-    log "Stage 03: Installing BLFS dependencies FIRST in strict topological order:"
+    log "Stage 03: Installing BLFS 13.1 dependencies FIRST in strict topological order:"
     cat << 'EOF'
-  [Layer 1] Security/Session : linux-pam, shadow (PAM), dbus, [elogind if sysv], polkit, libseat
+  [Layer 1] Security/Session : linux-pam, shadow (PAM), dbus, polkit, seatd
   [Layer 2] Graphics/Display : cmake, meson, ninja, llvm, libdrm, wayland, wayland-protocols,
-                               xorg-libs, libxkbcommon, libinput, libdisplay-info, libxcvt,
-                               mesa (Wayland+Vulkan), xorg-server (Xwayland)
+                               xorg7-lib, libxkbcommon, libinput, libdisplay-info, libxcvt,
+                               mesa (Wayland+Vulkan), xwayland, xorg-server
   [Layer 3] Audio/Net/Plumb  : boost, ffmpeg, pipewire, wireplumber, gst10-plugins-base,
                                libpwquality, libqalculate, taglib, libnl, NetworkManager,
                                upower, udisks2, gtk3, sassc, xdotool
-  [Layer 4] Qt6 & KDE Base   : qt6, extra-cmake-modules, phonon, polkit-qt-1, qca, qcoro,
-                               plasma-wayland-protocols, kirigami-addons, pulseaudio-qt
+  [Layer 4] Qt6 & KDE Base   : qt6, extra-cmake-modules, phonon, polkit-qt, qca, qcoro,
+                               plasma-wayland-protocols, kirigami-addons, pulseaudio-qt, rust
 EOF
 
-    _deps_targets="linux-pam shadow dbus polkit libseat cmake meson ninja llvm libdrm wayland wayland-protocols xorg-libs libxkbcommon libinput libdisplay-info libxcvt mesa xorg-server boost ffmpeg pipewire wireplumber gst10-plugins-base libpwquality libqalculate taglib libnl NetworkManager upower udisks2 gtk3 sassc xdotool qt6 extra-cmake-modules phonon polkit-qt-1 qca qcoro plasma-wayland-protocols kirigami-addons pulseaudio-qt"
-    if [ "${LFS_INIT}" != "systemd" ]; then
-        _deps_targets="elogind ${_deps_targets}"
-    fi
+    _deps_targets="linux-pam shadow dbus polkit seatd cmake meson ninja llvm libdrm wayland wayland-protocols xorg7-lib libxkbcommon libinput libdisplay-info libxcvt mesa xwayland xorg-server boost ffmpeg pipewire wireplumber gst10-plugins-base libpwquality libqalculate taglib libnl NetworkManager upower udisks2 gtk3 sassc xdotool qt6 extra-cmake-modules phonon polkit-qt qca qcoro plasma-wayland-protocols kirigami-addons pulseaudio-qt"
     if [ "${WITH_RUST_LFS}" = "1" ] || [ "${WITH_PELOADER}" = "1" ]; then
-        _deps_targets="${_deps_targets} rustc"
+        _deps_targets="${_deps_targets} rust"
     fi
 
     if [ "${DRY_RUN}" = "1" ]; then
-        printf '[dry-run] sync %s/blfs-book -> %s/blfs_root/blfs-xml\n' "${LFS_WORK}" "${LFS}"
         printf '[dry-run] write %s/etc/profile.d/{qt6.sh,kf6.sh}\n' "${LFS}"
     else
-        if [ -d "${LFS_WORK}/blfs-book" ]; then
+        # Only copy raw blfs-book if jhalfs did not already generate validated blfs-full.xml
+        if [ -d "${LFS_WORK}/blfs-book" ] && [ ! -f "${LFS}/blfs_root/blfs-xml/tmp/blfs-full.xml" ]; then
             mkdir -p "${LFS}/blfs_root"
             rm -rf "${LFS}/blfs_root/blfs-xml"
             cp -a "${LFS_WORK}/blfs-book" "${LFS}/blfs_root/blfs-xml"
@@ -605,8 +662,8 @@ EOF
         mkdir -p "${LFS}/etc/profile.d"
         cat > "${LFS}/etc/profile.d/qt6.sh" << EOF
 export QT6DIR="${QT6DIR}"
-pathappend "${QT6DIR}/bin" PATH
-pathappend "${QT6DIR}/lib/pkgconfig" PKG_CONFIG_PATH
+export PATH="\${PATH}:${QT6DIR}/bin"
+export PKG_CONFIG_PATH="\${PKG_CONFIG_PATH:+:\${PKG_CONFIG_PATH}}:${QT6DIR}/lib/pkgconfig"
 export QT_PLUGIN_PATH="${QT6DIR}/plugins:${KF6_PREFIX}/lib/plugins"
 export QML2_IMPORT_PATH="${QT6DIR}/qml:${KF6_PREFIX}/lib/qml"
 EOF
@@ -617,20 +674,7 @@ export XDG_CONFIG_DIRS="/etc/xdg"
 EOF
     fi
 
-    lfs_chroot "
-        set -eu
-        [ -d /blfs_root ] || { echo 'error: /blfs_root missing inside chroot' >&2; exit 1; }
-        cd /blfs_root
-        if [ -x ./gen_pkg_book.sh ]; then
-            ./gen_pkg_book.sh ${_deps_targets}
-        elif [ -x ./blfs-tool ]; then
-            ./blfs-tool --build ${_deps_targets}
-        else
-            echo 'error: neither gen_pkg_book.sh nor blfs-tool found in /blfs_root' >&2
-            exit 1
-        fi
-        make
-    "
+    blfs_build_targets "Stage 03" ${_deps_targets}
 
     log "Stage 03: Verifying required pkg-config libraries & ECM before building KDE Plasma 6..."
     lfs_chroot '
@@ -654,53 +698,11 @@ EOF
 # =============================================================================
 stage_plasma() {
     require_root
-    log "Stage 04: Fetching KDE Frameworks 6, Plasma 6, SDDM, Konsole, Dolphin, Kate..."
-    lfs_chroot '
-        set -eu
-        cd /blfs_root
-        if [ -x ./gen_pkg_book.sh ]; then
-            ./gen_pkg_book.sh kf6 plasma sddm konsole dolphin kate
-            make download
-        fi
-    '
-
-    for _pair in "kf6:frameworks-*.md5" "plasma:plasma-*.md5"; do
-        _sub="${_pair%%:*}"
-        _glob="${_pair#*:}"
-        log "Stage 04: Building ${_sub} suite in strict BLFS .md5 order..."
-        lfs_chroot "
-            set -eu
-            cd /sources/${_sub}
-            MD5_FILE=\$(ls -1 ${_glob} 2>/dev/null | head -n1 || true)
-            [ -n \"\${MD5_FILE}\" ] || { echo \"error: no ${_glob} found in /sources/${_sub}\" >&2; exit 1; }
-            md5sum -c \"\${MD5_FILE}\"
-            while read -r _sum tarball; do
-                [ -n \"\${tarball}\" ] || continue
-                case \"\${_sum}\" in \#*) continue ;; esac
-                packagedir=\${tarball%.tar.*}
-                rm -rf \"\${packagedir}\"
-                tar -xf \"\${tarball}\"
-                pushd \"\${packagedir}\" >/dev/null
-                cmake -B build -G Ninja \
-                    -DCMAKE_INSTALL_PREFIX=\"\${KF6_PREFIX}\" \
-                    -DCMAKE_BUILD_TYPE=Release \
-                    -DBUILD_TESTING=OFF \
-                    -Wno-dev
-                ninja -C build -j\"\${JOBS}\"
-                ninja -C build install
-                /sbin/ldconfig
-                popd >/dev/null
-                rm -rf \"\${packagedir}\"
-            done < \"\${MD5_FILE}\"
-        "
-    done
-
-    log "Stage 04: Building SDDM, Konsole, Dolphin, and Kate..."
-    lfs_chroot '
-        set -eu
-        cd /blfs_root
-        make sddm konsole dolphin kate || true
-    '
+    log "Stage 04: Building KDE Frameworks 6, Plasma 6, SDDM, Konsole, Dolphin, and Kate via BLFS 13.1..."
+    blfs_build_targets "Stage 04" \
+        kf6-intro kf6-frameworks plasma-build plasma-workspace plasma-desktop \
+        kwin kwin-x11 plasma-pa plasma-nm plasma-systemmonitor plasma-post-install \
+        sddm konsole dolphin kate
 
     log "Stage 04: Configuring SDDM Wayland session & enabling desktop services (${LFS_INIT})..."
     if [ "${DRY_RUN}" = "1" ]; then
@@ -722,18 +724,29 @@ EOF
             fi
         '
     fi
-    log "Stage 04: Installing Seal Linux branding (/etc/os-release, KDE About This System logo, /etc/motd)..."
+
+    log "Stage 04: Installing Seal Linux branding, Papirus-Dark icons, & Arctic Plasma Rice..."
     extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
     if [ "${DRY_RUN}" = "1" ]; then
         printf '[dry-run] DESTDIR=%s PREFIX=/usr sh %s/opt/src/lfs-peloader/branding/install-branding.sh\n' "${LFS}" "${LFS}"
+        printf '[dry-run] DESTDIR=%s PREFIX=/usr sh %s/opt/src/lfs-peloader/lfs-pkg/papirus-icons.sh\n' "${LFS}" "${LFS}"
     else
+        # Copy binary logo & wallpaper assets if located alongside this script
+        _self_dir="$(cd "$(dirname "$0")" && pwd)"
+        for _asset in seal-logo.jpg seal-logo.png seal-wallpaper.jpg; do
+            if [ -f "${_self_dir}/branding/${_asset}" ]; then
+                cp -f "${_self_dir}/branding/${_asset}" "${LFS}/opt/src/lfs-peloader/branding/${_asset}"
+            fi
+        done
         DESTDIR="${LFS}" PREFIX="/usr" sh "${LFS}/opt/src/lfs-peloader/branding/install-branding.sh"
+        DESTDIR="${LFS}" PREFIX="/usr" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/papirus-icons.sh" || \
+            warn "Papirus icon download skipped/failed; run /usr/share/seal/papirus-icons.sh later."
     fi
     log "Stage 04 complete."
 }
 
 # =============================================================================
-# STAGE 05: EMBEDDED `seal` RUST PACKAGE MANAGER
+# STAGE 05: EMBEDDED `seal` RUST PACKAGE MANAGER & SYSTEM TOOLS
 # =============================================================================
 run_seal_body() {
     cat << 'SEAL_BODY_EOF'
@@ -742,34 +755,35 @@ set -eu
 : "${PREFIX:=/usr}"
 : "${DESTDIR:=}"
 
-mkdir -p "${SRC_ROOT}/seal/target/release"
-if command -v cargo >/dev/null 2>&1; then
-    (cd "${SRC_ROOT}/seal" && cargo build --release --offline)
-else
-    rustc --edition 2021 -O "${SRC_ROOT}/seal/src/main.rs" -o "${SRC_ROOT}/seal/target/release/seal"
-fi
+build_zero_dep_crate() {
+    _dir="$1"
+    _bin="$2"
+    mkdir -p "${SRC_ROOT}/${_dir}/target/release"
+    if command -v cargo >/dev/null 2>&1; then
+        (cd "${SRC_ROOT}/${_dir}" && cargo build --release --offline)
+    else
+        rustc --edition 2021 -O "${SRC_ROOT}/${_dir}/src/main.rs" -o "${SRC_ROOT}/${_dir}/target/release/${_bin}"
+    fi
+    install -vm755 "${SRC_ROOT}/${_dir}/target/release/${_bin}" "${DESTDIR}${PREFIX}/bin/${_bin}"
+}
 
 install -vdm755 "${DESTDIR}${PREFIX}/bin" "${DESTDIR}${PREFIX}/share/seal/recipes" "${DESTDIR}/var/lib/seal/db" "${DESTDIR}/var/cache/seal" "${DESTDIR}/etc/sealinstall"
-install -vm755 "${SRC_ROOT}/seal/target/release/seal" "${DESTDIR}${PREFIX}/bin/seal"
+build_zero_dep_crate seal seal
+build_zero_dep_crate sealinstall sealinstall
+build_zero_dep_crate sealflash sealflash
+build_zero_dep_crate sealstore seal-store
+
 cp -a "${SRC_ROOT}/seal/recipes/." "${DESTDIR}${PREFIX}/share/seal/recipes/"
+install -vm755 "${SRC_ROOT}/lfs-pkg/libernt-dlls.sh" "${DESTDIR}${PREFIX}/share/seal/libernt-dlls.sh"
+install -vm755 "${SRC_ROOT}/lfs-pkg/papirus-icons.sh" "${DESTDIR}${PREFIX}/share/seal/papirus-icons.sh"
 
-# Build & install `sealinstall` (archinstall-style config manager)
-mkdir -p "${SRC_ROOT}/sealinstall/target/release"
-if command -v cargo >/dev/null 2>&1; then
-    (cd "${SRC_ROOT}/sealinstall" && cargo build --release --offline)
-else
-    rustc --edition 2021 -O "${SRC_ROOT}/sealinstall/src/main.rs" -o "${SRC_ROOT}/sealinstall/target/release/sealinstall"
-fi
-install -vm755 "${SRC_ROOT}/sealinstall/target/release/sealinstall" "${DESTDIR}${PREFIX}/bin/sealinstall"
-
-# Self-register `seal` & `sealinstall` in /var/lib/seal/db when installing live into /
+# Self-register core Seal tools in /var/lib/seal/db when installing live into /
 if [ -z "${DESTDIR}" ] && [ -x "${PREFIX}/bin/seal" ]; then
-    SEAL_REPO_ROOT="${SRC_ROOT}" "${PREFIX}/bin/seal" build \
-        "${SRC_ROOT}/seal/recipes/seal/Sealfile" \
-        --out-dir /var/cache/seal --install --force || true
-    SEAL_REPO_ROOT="${SRC_ROOT}" "${PREFIX}/bin/seal" build \
-        "${SRC_ROOT}/seal/recipes/sealinstall/Sealfile" \
-        --out-dir /var/cache/seal --install --force || true
+    for _rcp in seal sealinstall sealflash sealstore; do
+        SEAL_REPO_ROOT="${SRC_ROOT}" "${PREFIX}/bin/seal" build \
+            "${SRC_ROOT}/seal/recipes/${_rcp}/Sealfile" \
+            --out-dir /var/cache/seal --install --force || true
+    done
 fi
 SEAL_BODY_EOF
 }
@@ -2975,11 +2989,13 @@ PKGDESC="Papirus and Papirus-Dark icon themes for Seal Linux KDE Plasma"
 DEPENDS=""
 
 build() {
-    sh "${SRC_ROOT}/lfs-pkg/papirus-icons.sh" --dry-run
+    REPO_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}"
+    sh "${REPO_ROOT}/lfs-pkg/papirus-icons.sh" --dry-run
 }
 
 package() {
-    DESTDIR="${PKGDIR}" PREFIX="/usr" sh "${SRC_ROOT}/lfs-pkg/papirus-icons.sh"
+    REPO_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}"
+    DESTDIR="${PKGDIR}" PREFIX="/usr" sh "${REPO_ROOT}/lfs-pkg/papirus-icons.sh"
 }
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/sealstore"
@@ -12454,37 +12470,109 @@ EOF
     IMG_MNT=""
 }
 
+build_live_initrd() {
+    _out_initrd="$1"
+    log "Generating minimal Live ISO initramfs (SquashFS + OverlayFS) -> ${_out_initrd}"
+    _ir="$(mktemp -d /tmp/seal-initrd.XXXXXX)"
+    mkdir -p "${_ir}/bin" "${_ir}/sbin" "${_ir}/lib" "${_ir}/lib64" "${_ir}/proc" "${_ir}/sys" "${_ir}/dev" "${_ir}/run" "${_ir}/mnt/cdrom" "${_ir}/mnt/ro" "${_ir}/mnt/rw" "${_ir}/mnt/newroot"
+
+    _copy_bin_and_libs() {
+        _bpath="$1"
+        [ -e "${LFS}${_bpath}" ] || return 0
+        _real="$(readlink -f "${LFS}${_bpath}")"
+        cp -a "${_real}" "${_ir}/bin/$(basename "${_bpath}")"
+        ldd "${_real}" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^\//) print $i}' | while read -r _lib; do
+            if [ -f "${LFS}${_lib}" ]; then
+                _dst="${_ir}${_lib}"
+                mkdir -p "$(dirname "${_dst}")"
+                [ -e "${_dst}" ] || cp -a "$(readlink -f "${LFS}${_lib}")" "${_dst}"
+            fi
+        done
+    }
+
+    for _bin in /usr/bin/bash /usr/bin/mount /usr/bin/umount /usr/bin/mkdir /usr/bin/sleep /usr/bin/cat /usr/bin/ls /usr/sbin/blkid /usr/sbin/losetup /usr/sbin/switch_root /usr/bin/blkid /usr/bin/losetup /usr/bin/switch_root; do
+        _copy_bin_and_libs "${_bin}"
+    done
+    ln -sf bash "${_ir}/bin/sh"
+    [ -e "${LFS}/lib64/ld-linux-x86-64.so.2" ] && cp -a "$(readlink -f "${LFS}/lib64/ld-linux-x86-64.so.2")" "${_ir}/lib64/ld-linux-x86-64.so.2"
+
+    cat > "${_ir}/init" << 'INIT_EOF'
+#!/bin/sh
+export PATH=/bin:/sbin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+
+echo "==> Seal Linux Live Initramfs: locating SEAL_LINUX boot media..."
+DEV=""
+for _i in 1 2 3 4 5 6 7 8 9 10; do
+    DEV="$(blkid -L SEAL_LINUX 2>/dev/null || true)"
+    [ -n "${DEV}" ] && break
+    sleep 1
+done
+
+if [ -z "${DEV}" ]; then
+    echo "ERROR: Could not find SEAL_LINUX live media! Dropping to emergency shell."
+    exec /bin/sh
+fi
+
+mount -o ro "${DEV}" /mnt/cdrom
+mount -t squashfs -o loop,ro /mnt/cdrom/live/filesystem.squashfs /mnt/ro
+mount -t tmpfs tmpfs /mnt/rw
+mkdir -p /mnt/rw/upper /mnt/rw/work
+mount -t overlay overlay -o lowerdir=/mnt/ro,upperdir=/mnt/rw/upper,workdir=/mnt/rw/work /mnt/newroot
+
+mkdir -p /mnt/newroot/dev /mnt/newroot/proc /mnt/newroot/sys /mnt/newroot/run
+mount --move /dev /mnt/newroot/dev
+mount --move /proc /mnt/newroot/proc
+mount --move /sys /mnt/newroot/sys
+exec switch_root /mnt/newroot /sbin/init
+INIT_EOF
+    chmod 755 "${_ir}/init"
+    (cd "${_ir}" && find . -print0 | cpio --null -ov --format=newc 2>/dev/null | gzip -9 > "${_out_initrd}")
+    rm -rf "${_ir}"
+}
+
 make_live_iso() {
     log "Building bootable UEFI Live ISO -> ${IMG_OUT}"
     if [ "${DRY_RUN}" = "1" ]; then
-        printf '[dry-run] mksquashfs %s <iso_stage>/live/filesystem.squashfs -comp xz -e sources blfs_root dev proc sys run tmp\n' "${LFS}"
-        printf '[dry-run] copy /boot/vmlinuz* & initrd* -> <iso_stage>/boot/ and write grub.cfg\n'
+        printf '[dry-run] mksquashfs %s <iso_stage>/live/filesystem.squashfs -comp zstd -Xcompression-level 19 -e sources blfs_root jhalfs dev proc sys run tmp\n' "${LFS}"
+        printf '[dry-run] copy /boot/vmlinuz* & generate live initrd.img -> <iso_stage>/boot/ and write grub.cfg\n'
         printf '[dry-run] grub-mkrescue -o %s <iso_stage>\n' "${IMG_OUT}"
         return 0
     fi
 
-    for _cmd in mksquashfs grub-mkrescue xorriso; do
-        command -v "${_cmd}" >/dev/null 2>&1 || die "required ISO tool '${_cmd}' not found (install squashfs-tools, grub-pc-bin/grub-efi-amd64-bin, xorriso)"
+    for _cmd in mksquashfs grub-mkrescue xorriso cpio gzip; do
+        command -v "${_cmd}" >/dev/null 2>&1 || die "required ISO tool '${_cmd}' not found (install squashfs-tools, grub-pc-bin/grub-efi-amd64-bin, xorriso, cpio)"
     done
 
     _iso_dir="$(mktemp -d /tmp/seal-iso.XXXXXX)"
     mkdir -p "${_iso_dir}/live" "${_iso_dir}/boot/grub"
     mksquashfs "${LFS}" "${_iso_dir}/live/filesystem.squashfs" \
-        -comp xz -noappend \
-        -e sources blfs_root dev proc sys run tmp var/tmp
+        -comp zstd -Xcompression-level 19 -noappend \
+        -e sources blfs_root jhalfs dev proc sys run tmp var/tmp
 
     _vmlinuz="$(ls -1 "${LFS}"/boot/vmlinuz* 2>/dev/null | head -n1 || true)"
     [ -n "${_vmlinuz}" ] || die "No kernel /boot/vmlinuz* found in ${LFS}/boot; build the kernel first."
     cp -v "${_vmlinuz}" "${_iso_dir}/boot/vmlinuz"
     _initrd="$(ls -1 "${LFS}"/boot/initr* 2>/dev/null | head -n1 || true)"
-    [ -n "${_initrd}" ] && cp -v "${_initrd}" "${_iso_dir}/boot/initrd.img"
+    if [ -n "${_initrd}" ]; then
+        cp -v "${_initrd}" "${_iso_dir}/boot/initrd.img"
+    else
+        build_live_initrd "${_iso_dir}/boot/initrd.img"
+    fi
 
     cat > "${_iso_dir}/boot/grub/grub.cfg" << 'EOF'
 set default=0
 set timeout=5
 
-menuentry "Seal Linux 0.1.0 Live (KDE Plasma 6)" {
-    linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rd.live.image rw quiet
+menuentry "Seal Linux 1.0 Live (KDE Plasma 6 + Papirus-Dark)" {
+    linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rw quiet splash
+    initrd /boot/initrd.img
+}
+
+menuentry "Seal Linux 1.0 Live (Verbose Console)" {
+    linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rw
     initrd /boot/initrd.img
 }
 EOF
