@@ -1,0 +1,17 @@
+[package]
+name = "sealsettings"
+version = "0.1.0"
+edition = "2021"
+description = "Lightweight Seal Linux System Settings CLI/TUI & KDE System Settings launcher (Display, Audio, Network, Power, Appearance, Bootloader, Win32)"
+license = "MIT"
+
+[[bin]]
+name = "seal-settings"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

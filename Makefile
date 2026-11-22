@@ -2,9 +2,9 @@ VERSION := 0.1.0
 PREFIX  ?= /usr
 DESTDIR ?=
 
-.PHONY: all base gui seal sealinstall install-base install-gui install-seal install-sealinstall install bundle dist clean
+.PHONY: all base gui seal sealinstall sealsettings install-base install-gui install-seal install-sealinstall install bundle dist clean
 
-all: seal sealinstall base gui
+all: seal sealinstall sealsettings base gui
 
 bundle:
 	python3 tools/bundle_all_in_one.py
@@ -23,6 +23,14 @@ sealinstall:
 		cd sealinstall && cargo build --release --offline; \
 	else \
 		rustc --edition 2021 -O sealinstall/src/main.rs -o sealinstall/target/release/sealinstall; \
+	fi
+
+sealsettings:
+	@mkdir -p sealsettings/target/release
+	@if command -v cargo >/dev/null 2>&1; then \
+		cd sealsettings && cargo build --release --offline; \
+	else \
+		rustc --edition 2021 -O sealsettings/src/main.rs -o sealsettings/target/release/seal-settings; \
 	fi
 
 base:

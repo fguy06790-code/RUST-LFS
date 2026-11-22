@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Seal Settings Center
+Comment=Configure Display, Audio, Network, Bluetooth, Power, Appearance, System, Bootloader, and Win32
+Exec=seal-settings
+Icon=preferences-system
+Terminal=true
+Categories=Settings;System;
+Keywords=display;monitor;resolution;refresh;scale;brightness;audio;wifi;bluetooth;power;settings;

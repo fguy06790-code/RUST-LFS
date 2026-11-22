@@ -109,7 +109,7 @@ for tool in debootstrap mksquashfs grub-mkrescue xorriso; do
 done
 
 # 1. Ensure Rust binaries are built (works offline!)
-log "Ensuring Seal Linux Rust binaries (seal, sealinstall, sealstore, sealflash, sealboot, peloader, peloader-gui) are compiled..."
+log "Ensuring Seal Linux Rust binaries (seal, sealinstall, sealstore, sealsettings, sealflash, sealboot, peloader, peloader-gui) are compiled..."
 build_rust_bin() {
     _crate="$1"
     _bin="$2"
@@ -120,6 +120,7 @@ build_rust_bin() {
 build_rust_bin seal seal
 build_rust_bin sealinstall sealinstall
 build_rust_bin sealstore seal-store
+build_rust_bin sealsettings seal-settings
 build_rust_bin sealflash sealflash
 build_rust_bin peloader peloader
 if [ ! -f "${ROOT_DIR}/sealboot/target/x86_64-unknown-uefi/release/sealboot.efi" ]; then
@@ -154,9 +155,12 @@ ca-certificates parted dosfstools e2fsprogs btrfs-progs rsync grub-common \
 grub-efi-amd64-bin systemd-zram-generator xz-utils zstd tar nano less procps kmod"
 
 PLASMA_LITE_PKGS="plasma-workspace plasma-desktop kwin-x11 kwin-wayland sddm \
+systemsettings kscreen powerdevil bluedevil bluez plasma-nm plasma-pa kinfocenter \
+polkit-kde-agent-1 xdg-desktop-portal-kde kde-config-sddm kde-config-screenlocker \
+breeze kde-spectacle x11-xserver-utils brightnessctl \
 konsole dolphin xserver-xorg-core xserver-xorg-input-libinput xserver-xorg-video-vesa \
 xserver-xorg-video-fbdev xinit libx11-6 pipewire wireplumber fonts-dejavu-core \
-papirus-icon-theme chafa dbus-x11 qdbus-qt5 ksystemstats plasma-pa \
+papirus-icon-theme chafa dbus-x11 qdbus-qt5 ksystemstats \
 plasma-discover plasma-discover-backend-flatpak flatpak cabextract p7zip-full curl python3"
 
 INSTALL_PKGS="${BASE_PKGS}"
@@ -192,6 +196,10 @@ install -vm755 "${ROOT_DIR}/seal/target/release/seal" "${CHROOT_DIR}/usr/bin/sea
 install -vm755 "${ROOT_DIR}/sealinstall/target/release/sealinstall" "${CHROOT_DIR}/usr/bin/sealinstall"
 [ -x "${ROOT_DIR}/sealstore/target/release/seal-store" ] && \
     install -vm755 "${ROOT_DIR}/sealstore/target/release/seal-store" "${CHROOT_DIR}/usr/bin/seal-store"
+[ -x "${ROOT_DIR}/sealsettings/target/release/seal-settings" ] && \
+    install -vm755 "${ROOT_DIR}/sealsettings/target/release/seal-settings" "${CHROOT_DIR}/usr/bin/seal-settings"
+[ -f "${ROOT_DIR}/lfs-pkg/seal-settings.desktop" ] && \
+    install -vm644 "${ROOT_DIR}/lfs-pkg/seal-settings.desktop" "${CHROOT_DIR}/usr/share/applications/seal-settings.desktop"
 [ -x "${ROOT_DIR}/sealflash/target/release/sealflash" ] && \
     install -vm755 "${ROOT_DIR}/sealflash/target/release/sealflash" "${CHROOT_DIR}/usr/bin/sealflash"
 [ -f "${ROOT_DIR}/sealboot/target/x86_64-unknown-uefi/release/sealboot.efi" ] && \

@@ -1,0 +1,26 @@
+# Sealfile recipe: seal-settings (Display, Audio, Network, Bluetooth, Power, Appearance, Bootloader, Win32)
+# Zero-dependency Rust crate -> builds 100% offline.
+
+PKGNAME="sealsettings"
+PKGVER="0.1.0"
+PKGDESC="Seal Linux System Settings Center CLI/TUI and KDE System Settings bridge"
+DEPENDS=""
+
+build() {
+    SRC_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}/sealsettings"
+    if command -v cargo >/dev/null 2>&1; then
+        (cd "${SRC_ROOT}" && cargo build --release --offline --target-dir "${BUILDDIR}/target")
+        cp "${BUILDDIR}/target/release/seal-settings" "${BUILDDIR}/seal-settings"
+    else
+        rustc --edition 2021 -O "${SRC_ROOT}/src/main.rs" -o "${BUILDDIR}/seal-settings"
+    fi
+}
+
+package() {
+    REPO_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}"
+    install -vdm755 "${PKGDIR}/usr/bin" "${PKGDIR}/usr/share/applications"
+    install -vm755 "${BUILDDIR}/seal-settings" "${PKGDIR}/usr/bin/seal-settings"
+    if [ -f "${REPO_ROOT}/lfs-pkg/seal-settings.desktop" ]; then
+        install -vm644 "${REPO_ROOT}/lfs-pkg/seal-settings.desktop" "${PKGDIR}/usr/share/applications/seal-settings.desktop"
+    fi
+}

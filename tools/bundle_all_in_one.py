@@ -34,10 +34,14 @@ EMBED_FILES = [
     ("seal/recipes/sealflash/Sealfile", "seal/recipes/sealflash/Sealfile", 0o644),
     ("seal/recipes/sealboot/Sealfile", "seal/recipes/sealboot/Sealfile", 0o644),
     ("seal/recipes/sealstore/Sealfile", "seal/recipes/sealstore/Sealfile", 0o644),
+    ("seal/recipes/sealsettings/Sealfile", "seal/recipes/sealsettings/Sealfile", 0o644),
     ("seal/recipes/libernt-dlls/Sealfile", "seal/recipes/libernt-dlls/Sealfile", 0o644),
     ("seal/recipes/papirus-icon-theme/Sealfile", "seal/recipes/papirus-icon-theme/Sealfile", 0o644),
     ("sealstore/Cargo.toml", "sealstore/Cargo.toml", 0o644),
     ("sealstore/src/main.rs", "sealstore/src/main.rs", 0o644),
+    ("sealsettings/Cargo.toml", "sealsettings/Cargo.toml", 0o644),
+    ("sealsettings/src/main.rs", "sealsettings/src/main.rs", 0o644),
+    ("lfs-pkg/seal-settings.desktop", "lfs-pkg/seal-settings.desktop", 0o644),
     ("lfs-pkg/libernt-dlls.sh", "lfs-pkg/libernt-dlls.sh", 0o755),
     ("lfs-pkg/papirus-icons.sh", "lfs-pkg/papirus-icons.sh", 0o755),
     ("sealinstall/Cargo.toml", "sealinstall/Cargo.toml", 0o644),
@@ -649,6 +653,21 @@ EOF
         su - "${_jhalfs_user}" -c "cd '${LFS_WORK}/jhalfs' && printf 'yes\n' | ./jhalfs run" || _jh_rc=$?
     fi
     if [ "${_jh_rc}" -eq 0 ]; then
+        # Upstream BLFS release tags (e.g. r13.1) still point patch URLs at /patches/blfs/svn/,
+        # where release-pinned patches like llvm-22.1.8-upstream_fix-1.patch return 404.
+        # Rewrite /patches/blfs/svn/ -> /patches/blfs/<ver>/ (e.g. 13.1) before downloading/building.
+        _blfs_ver="${_lfs_tag#r}"
+        if [ -n "${_blfs_ver}" ] && [ "${_blfs_ver}" != "trunk" ]; then
+            for _pf in "${LFS}/sources/download_script" "${LFS}/blfs_root/blfs-xml/tmp/blfs-full.xml"; do
+                if [ -f "${_pf}" ]; then
+                    sed -i "s|/patches/blfs/svn/|/patches/blfs/${_blfs_ver}/|g" "${_pf}"
+                fi
+            done
+            if [ -d "${LFS}/blfs_root/scripts" ]; then
+                find "${LFS}/blfs_root/scripts" -maxdepth 1 -type f -exec \
+                    sed -i "s|/patches/blfs/svn/|/patches/blfs/${_blfs_ver}/|g" {} +
+            fi
+        fi
         # Pre-download BLFS tool tarballs (icu, libxml2, curl, cmake, llvm, rust, wget, git, sudo)
         # on the host while host `wget` is available, before entering chroot mk_BLFS_TOOL.
         if [ -x "${LFS}/sources/download_script" ]; then
@@ -674,7 +693,33 @@ EOF
 
     mount_vkfs
 
-    # Build a bootable x86_64 Seal Linux kernel (EFI stub + NVMe/AHCI/USB/ext4/squashfs/zram/simpledrm) if absent
+    # Sanitize jhalfs Chapter 9/10 placeholder network/hosts/fstab files so `hostname -f`
+    # works inside chroot (required by BLFS gen_pkg_book.sh) and Live ISO boots cleanly.
+    _cur_host="$(hostname 2>/dev/null || echo seal-linux)"
+    cat > "${LFS}/etc/hosts" << EOF
+127.0.0.1 localhost seal-linux ${_cur_host}
+::1       localhost ip6-localhost ip6-loopback
+ff02::1   ip6-allnodes
+ff02::2   ip6-allrouters
+EOF
+    if [ -f "${LFS}/etc/systemd/network/10-eth-static.network" ] && grep -q '^Address=/' "${LFS}/etc/systemd/network/10-eth-static.network"; then
+        cat > "${LFS}/etc/systemd/network/10-eth-dhcp.network" << 'EOF'
+[Match]
+Name=e*
+
+[Network]
+DHCP=yes
+EOF
+        rm -f "${LFS}/etc/systemd/network/10-eth-static.network"
+    fi
+    if [ -f "${LFS}/etc/fstab" ] && grep -q 'EDITME' "${LFS}/etc/fstab"; then
+        cat > "${LFS}/etc/fstab" << 'EOF'
+# Seal Linux /etc/fstab (updated automatically by 05-make-image.sh or sealinstall)
+tmpfs /tmp tmpfs defaults,nosuid,nodev 0 0
+EOF
+    fi
+
+    # Build a bootable x86_64 Seal Linux kernel (EFI stub + NVMe/AHCI/USB/ext4/squashfs/zram/simpledrm/virtio) if absent
     if ! ls "${LFS}"/boot/vmlinuz-* >/dev/null 2>&1; then
         log "Stage 02: Compiling bootable Linux kernel inside LFS chroot (-j${JOBS})..."
         lfs_chroot '
@@ -685,10 +730,11 @@ EOF
             tar -xf "${KTAR}" -C /tmp/kbuild --strip-components=1
             cd /tmp/kbuild
             make defconfig
-            for opt in EFI EFI_STUB FB_EFI DRM DRM_SIMPLEDRM FRAMEBUFFER_CONSOLE \
-                       BLK_DEV_NVME SATA_AHCI USB_XHCI_HCD USB_STORAGE \
-                       EXT4_FS VFAT_FS SQUASHFS SQUASHFS_ZSTD OVERLAY_FS ZRAM ZRAM_BACKEND_ZSTD \
-                       DEVTMPFS DEVTMPFS_MOUNT TMPFS BINFMT_MISC; do
+            for opt in EFI EFI_STUB FB_EFI DRM DRM_SIMPLEDRM DRM_VIRTIO_GPU DRM_BOCHS DRM_QXL FRAMEBUFFER_CONSOLE \
+                       BLK_DEV_NVME SATA_AHCI USB_XHCI_HCD USB_STORAGE BLK_DEV_LOOP BLK_DEV_SR \
+                       VIRTIO_PCI VIRTIO_BLK VIRTIO_SCSI VIRTIO_NET VIRTIO_CONSOLE \
+                       EXT4_FS VFAT_FS ISO9660_FS JOLIET ZISOFS SQUASHFS SQUASHFS_ZSTD OVERLAY_FS \
+                       ZRAM ZRAM_BACKEND_ZSTD DEVTMPFS DEVTMPFS_MOUNT TMPFS BINFMT_MISC; do
                 ./scripts/config --enable "CONFIG_${opt}" || true
             done
             make olddefconfig
@@ -742,16 +788,33 @@ CFG_LDFLAGS=EMPTY
 EOF
     } > "${LFS}/blfs_root/configuration"
 
-    lfs_chroot '
+    # Keep BLFS release patch URLs pointing to /patches/blfs/<ver>/ (not dead /svn/)
+    _blfs_ver=""
+    if [ -f "${LFS}/sources/wget-list" ]; then
+        _blfs_ver="$(grep -oE 'downloads/[0-9]+\.[0-9]+' "${LFS}/sources/wget-list" | head -n 1 | cut -d/ -f2 || true)"
+    fi
+    if [ -n "${_blfs_ver}" ] && [ -f "${LFS}/blfs_root/blfs-xml/tmp/blfs-full.xml" ]; then
+        sed -i "s|/patches/blfs/svn/|/patches/blfs/${_blfs_ver}/|g" "${LFS}/blfs_root/blfs-xml/tmp/blfs-full.xml"
+    fi
+    # Ensure hostname -f resolves cleanly inside chroot before gen_pkg_book.sh runs
+    _cur_host="$(hostname 2>/dev/null || echo seal-linux)"
+    if [ ! -f "${LFS}/etc/hosts" ] || ! grep -q "127.0.0.1" "${LFS}/etc/hosts"; then
+        printf '127.0.0.1 localhost seal-linux %s\n::1 localhost ip6-localhost ip6-loopback\n' "${_cur_host}" > "${LFS}/etc/hosts"
+    fi
+
+    lfs_chroot "
         set -eu
         cd /blfs_root
         rm -rf /blfs_root/scripts /blfs_root/work
-        yes "yes" | ./gen_pkg_book.sh /var/lib/jhalfs/BLFS/instpkg.xml /blfs_root
+        yes 'yes' | ./gen_pkg_book.sh /var/lib/jhalfs/BLFS/instpkg.xml /blfs_root
+        if [ -n '${_blfs_ver}' ] && [ -d /blfs_root/scripts ]; then
+            find /blfs_root/scripts -maxdepth 1 -type f -exec sed -i 's|/patches/blfs/svn/|/patches/blfs/${_blfs_ver}/|g' {} +
+        fi
         mkdir -p /blfs_root/work
         cd /blfs_root/work
         ../gen-makefile.sh
         make
-    '
+    "
 }
 
 # =============================================================================
@@ -762,17 +825,18 @@ stage_deps() {
     log "Stage 03: Installing BLFS 13.1 dependencies FIRST in strict topological order:"
     cat << 'EOF'
   [Layer 1] Security/Session : linux-pam, shadow (PAM), dbus, polkit, seatd
-  [Layer 2] Graphics/Display : cmake, meson, ninja, llvm, libdrm, wayland, wayland-protocols,
-                               xorg7-lib, libxkbcommon, libinput, libdisplay-info, libxcvt,
-                               mesa (Wayland+Vulkan), xwayland, xorg-server
+  [Layer 2] Graphics/Display : cmake, llvm, libdrm, wayland, wayland-protocols,
+                               xorg7-lib, xorg7-app (xrandr), libxkbcommon, libinput,
+                               libdisplay-info, libxcvt, mesa (Wayland+Vulkan),
+                               xwayland, xorg-server
   [Layer 3] Audio/Net/Plumb  : boost, ffmpeg, pipewire, wireplumber, gst10-plugins-base,
                                libpwquality, libqalculate, taglib, libnl, NetworkManager,
-                               upower, udisks2, gtk3, sassc, xdotool
+                               bluez, upower, udisks2, gtk3, sassc, xdotool
   [Layer 4] Qt6 & KDE Base   : qt6, extra-cmake-modules, phonon, polkit-qt, qca, qcoro,
                                plasma-wayland-protocols, kirigami-addons, pulseaudio-qt, rust
 EOF
 
-    _deps_targets="linux-pam shadow dbus polkit seatd cmake meson ninja llvm libdrm wayland wayland-protocols xorg7-lib libxkbcommon libinput libdisplay-info libxcvt mesa xwayland xorg-server boost ffmpeg pipewire wireplumber gst10-plugins-base libpwquality libqalculate taglib libnl NetworkManager upower udisks2 gtk3 sassc xdotool qt6 extra-cmake-modules phonon polkit-qt qca qcoro plasma-wayland-protocols kirigami-addons pulseaudio-qt"
+    _deps_targets="linux-pam shadow dbus polkit seatd cmake llvm libdrm wayland wayland-protocols xorg7-lib xorg7-app libxkbcommon libinput libdisplay-info libxcvt mesa xwayland xorg-server boost ffmpeg pipewire wireplumber gst10-plugins-base libpwquality libqalculate taglib libnl NetworkManager bluez upower udisks2 gtk3 sassc xdotool qt6 extra-cmake-modules phonon polkit-qt qca qcoro plasma-wayland-protocols kirigami-addons pulseaudio-qt"
     if [ "${WITH_RUST_LFS}" = "1" ] || [ "${WITH_PELOADER}" = "1" ]; then
         _deps_targets="${_deps_targets} rust"
     fi
@@ -825,18 +889,26 @@ EOF
 # =============================================================================
 stage_plasma() {
     require_root
-    log "Stage 04: Building KDE Frameworks 6, Plasma 6, SDDM, Konsole, Dolphin, and Kate via BLFS 13.1..."
+    log "Stage 04: Building KDE Frameworks 6, full Plasma 6 (incl. System Settings, KScreen Display, PowerDevil, BlueDevil, Audio/Net/Info KCMs), SDDM, Konsole, Dolphin, and Kate via BLFS 13.1..."
+    # Note: In BLFS 13.1, `plasma-build` builds all 75 Plasma 6.7.4 modules in dependency order
+    # (kwin, kwin-x11, plasma-workspace, plasma-desktop, systemsettings, kscreen, libkscreen, kgamma,
+    # powerdevil, bluedevil, plasma-pa, plasma-nm, kinfocenter, sddm-kcm, kscreenlocker, plasma-disks,
+    # plasma-firewall, plasma-systemmonitor, polkit-kde-agent-1, xdg-desktop-portal-kde, breeze,
+    # breeze-gtk, discover, spectacle, kmenuedit, etc.).
     blfs_build_targets "Stage 04" \
-        kf6-intro kf6-frameworks plasma-build plasma-workspace plasma-desktop \
-        kwin kwin-x11 plasma-pa plasma-nm plasma-systemmonitor plasma-post-install \
+        kf6-intro kf6-frameworks breeze-icons plasma-build \
         sddm konsole dolphin kate
 
-    log "Stage 04: Configuring SDDM Wayland session & enabling desktop services (${LFS_INIT})..."
+    log "Stage 04: Configuring SDDM Wayland session, default user 'seal', & enabling desktop services (${LFS_INIT})..."
     if [ "${DRY_RUN}" = "1" ]; then
-        printf '[dry-run] write %s/etc/sddm.conf.d/10-plasma-wayland.conf and enable dbus/NetworkManager/sddm\n' "${LFS}"
+        printf '[dry-run] write %s/etc/sddm.conf.d/10-plasma-wayland.conf, create user seal, and enable dbus/NetworkManager/bluetooth/sddm\n' "${LFS}"
     else
         mkdir -p "${LFS}/etc/sddm.conf.d"
         cat > "${LFS}/etc/sddm.conf.d/10-plasma-wayland.conf" << 'EOF'
+[Autologin]
+User=seal
+Session=plasma
+
 [General]
 DisplayServer=wayland
 GreeterEnvironment=QT_WAYLAND_SHELL_INTEGRATION=layer-shell
@@ -846,8 +918,18 @@ CompositorCommand=kwin_wayland --drm --no-lockscreen --no-global-shortcuts --loc
 EOF
         lfs_chroot '
             set -eu
+            groupadd -f wheel
+            groupadd -f video
+            groupadd -f audio
+            groupadd -f input
+            id -u seal >/dev/null 2>&1 || useradd -m -s /bin/bash -G wheel,video,audio,input seal
+            echo "seal:seal" | chpasswd
+            echo "root:seal" | chpasswd
+            mkdir -p /etc/sudoers.d
+            printf "%%wheel ALL=(ALL:ALL) NOPASSWD: ALL\n" > /etc/sudoers.d/10-seal-wheel
+            chmod 0440 /etc/sudoers.d/10-seal-wheel
             if [ "${LFS_INIT}" = "systemd" ]; then
-                systemctl enable dbus NetworkManager sddm || true
+                systemctl enable dbus NetworkManager bluetooth sddm || true
             fi
         '
     fi
@@ -894,19 +976,23 @@ build_zero_dep_crate() {
     install -vm755 "${SRC_ROOT}/${_dir}/target/release/${_bin}" "${DESTDIR}${PREFIX}/bin/${_bin}"
 }
 
-install -vdm755 "${DESTDIR}${PREFIX}/bin" "${DESTDIR}${PREFIX}/share/seal/recipes" "${DESTDIR}/var/lib/seal/db" "${DESTDIR}/var/cache/seal" "${DESTDIR}/etc/sealinstall"
+install -vdm755 "${DESTDIR}${PREFIX}/bin" "${DESTDIR}${PREFIX}/share/applications" "${DESTDIR}${PREFIX}/share/seal/recipes" "${DESTDIR}/var/lib/seal/db" "${DESTDIR}/var/cache/seal" "${DESTDIR}/etc/sealinstall"
 build_zero_dep_crate seal seal
 build_zero_dep_crate sealinstall sealinstall
 build_zero_dep_crate sealflash sealflash
 build_zero_dep_crate sealstore seal-store
+build_zero_dep_crate sealsettings seal-settings
 
+if [ -f "${SRC_ROOT}/lfs-pkg/seal-settings.desktop" ]; then
+    install -vm644 "${SRC_ROOT}/lfs-pkg/seal-settings.desktop" "${DESTDIR}${PREFIX}/share/applications/seal-settings.desktop"
+fi
 cp -a "${SRC_ROOT}/seal/recipes/." "${DESTDIR}${PREFIX}/share/seal/recipes/"
 install -vm755 "${SRC_ROOT}/lfs-pkg/libernt-dlls.sh" "${DESTDIR}${PREFIX}/share/seal/libernt-dlls.sh"
 install -vm755 "${SRC_ROOT}/lfs-pkg/papirus-icons.sh" "${DESTDIR}${PREFIX}/share/seal/papirus-icons.sh"
 
 # Self-register core Seal tools in /var/lib/seal/db when installing live into /
 if [ -z "${DESTDIR}" ] && [ -x "${PREFIX}/bin/seal" ]; then
-    for _rcp in seal sealinstall sealflash sealstore; do
+    for _rcp in seal sealinstall sealflash sealstore sealsettings; do
         SEAL_REPO_ROOT="${SRC_ROOT}" "${PREFIX}/bin/seal" build \
             "${SRC_ROOT}/seal/recipes/${_rcp}/Sealfile" \
             --out-dir /var/cache/seal --install --force || true

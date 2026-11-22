@@ -135,7 +135,7 @@ make_bootable_disk() {
     rsync -aHAX --numeric-ids \
         --exclude='/dev/*' --exclude='/proc/*' --exclude='/sys/*' \
         --exclude='/run/*' --exclude='/tmp/*' --exclude='/sources/*' \
-        --exclude='/blfs_root/*' --exclude='/var/tmp/*' \
+        --exclude='/blfs_root/*' --exclude='/jhalfs/*' --exclude='/var/tmp/*' \
         "${LFS}/" "${IMG_MNT}/"
 
     mkdir -p "${IMG_MNT}/dev" "${IMG_MNT}/proc" "${IMG_MNT}/sys" "${IMG_MNT}/run" "${IMG_MNT}/tmp"
@@ -209,8 +209,9 @@ build_live_initrd() {
         [ -e "${LFS}${_bpath}" ] || return 0
         _real="$(readlink -f "${LFS}${_bpath}")"
         cp -a "${_real}" "${_ir}/bin/$(basename "${_bpath}")"
-        ldd "${_real}" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^\//) print $i}' | while read -r _lib; do
-            if [ -f "${LFS}${_lib}" ]; then
+        (chroot "${LFS}" ldd "${_bpath}" 2>/dev/null || ldd "${_real}" 2>/dev/null || true) | \
+            awk '{for(i=1;i<=NF;i++) if($i ~ /^\//) print $i}' | while read -r _lib; do
+            if [ -e "${LFS}${_lib}" ]; then
                 _dst="${_ir}${_lib}"
                 mkdir -p "$(dirname "${_dst}")"
                 [ -e "${_dst}" ] || cp -a "$(readlink -f "${LFS}${_lib}")" "${_dst}"
@@ -250,7 +251,12 @@ mount -t tmpfs tmpfs /mnt/rw
 mkdir -p /mnt/rw/upper /mnt/rw/work
 mount -t overlay overlay -o lowerdir=/mnt/ro,upperdir=/mnt/rw/upper,workdir=/mnt/rw/work /mnt/newroot
 
-mkdir -p /mnt/newroot/dev /mnt/newroot/proc /mnt/newroot/sys /mnt/newroot/run
+mkdir -p /mnt/newroot/dev /mnt/newroot/proc /mnt/newroot/sys /mnt/newroot/run /mnt/newroot/tmp
+chmod 1777 /mnt/newroot/tmp
+# Sanitize placeholder jhalfs EDITME fstab in live overlay so systemd never hangs waiting on nonexistent devices
+if [ -f /mnt/newroot/etc/fstab ] && grep -q 'EDITME' /mnt/newroot/etc/fstab 2>/dev/null; then
+    printf '# Seal Linux Live fstab\ntmpfs /tmp tmpfs defaults,nosuid,nodev 0 0\n' > /mnt/newroot/etc/fstab
+fi
 mount --move /dev /mnt/newroot/dev
 mount --move /proc /mnt/newroot/proc
 mount --move /sys /mnt/newroot/sys
