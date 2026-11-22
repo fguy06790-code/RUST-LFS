@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Seal Linux Desktop Rice Setup
+Comment=Applies Seal Linux macOS dock, desktop widgets, Seal menu icon, and Arctic theme on first login
+Exec=/usr/share/seal/plasma-rice/apply-seal-rice.sh
+OnlyShowIn=KDE;
+X-KDE-StartupNotify=false
+NoDisplay=true

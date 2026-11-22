@@ -44,13 +44,24 @@ jobs:
           "$SEAL" --root "$TMP/root" remove hello-seal
           rm -rf "$TMP"
 
-      - name: Build and smoke-test sealinstall (archinstall-style config manager)
+      - name: Build and smoke-test sealinstall (erase-disk, partition/dual-boot, image modes)
         run: |
           (cd sealinstall && cargo build --release --offline)
           TMP="$(mktemp -d)"
           ./sealinstall/target/release/sealinstall --save-default "$TMP/seal.conf"
+          # 1. Image mode dry-run
           sed -i 's|^target_mode=.*|target_mode=image|; s|^target_path=.*|target_path=/tmp/test.img|' "$TMP/seal.conf"
           ./sealinstall/target/release/sealinstall --config "$TMP/seal.conf" --silent --dry-run
+          # 2. Erase-disk mode dry-run
+          sed -i 's|^target_mode=.*|target_mode=erase-disk|; s|^target_path=.*|target_path=/dev/vda|' "$TMP/seal.conf"
+          ./sealinstall/target/release/sealinstall --config "$TMP/seal.conf" --silent --dry-run
+          # 3. Dual-boot partition mode dry-run (must NOT run parted or mkfs.vfat)
+          sed -i 's|^target_mode=.*|target_mode=partition|; s|^target_path=.*|target_path=/dev/nvme0n1p5|; s|^efi_partition=.*|efi_partition=/dev/nvme0n1p1|; s|^format_efi=.*|format_efi=false|' "$TMP/seal.conf"
+          OUT="$(./sealinstall/target/release/sealinstall --config "$TMP/seal.conf" --silent --dry-run)"
+          echo "$OUT"
+          echo "$OUT" | grep -q "Preserving existing EFI partition /dev/nvme0n1p1"
+          ! echo "$OUT" | grep -q "parted -s"
+          ! echo "$OUT" | grep -q "mkfs.vfat"
           rm -rf "$TMP"
 
       - name: Build peloader and peloader-gui (offline)

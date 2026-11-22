@@ -1,0 +1,12 @@
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Seal Linux"
+            }
+        ],
+        "Id": "SealLinux",
+        "License": "MIT",
+        "Name": "Seal Linux Arctic Crystal"
+    }
+}

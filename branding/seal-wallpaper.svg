@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="48%" r="65%">
+      <stop offset="0%" stop-color="#152642"/>
+      <stop offset="60%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#080E1C"/>
+    </radialGradient>
+    <linearGradient id="prism" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E0F2FE"/>
+      <stop offset="45%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <linearGradient id="ribbon" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#0284C7" stop-opacity="0"/>
+      <stop offset="35%" stop-color="#38BDF8" stop-opacity="0.7"/>
+      <stop offset="65%" stop-color="#7DD3FC" stop-opacity="0.8"/>
+      <stop offset="100%" stop-color="#0284C7" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#bg)"/>
+  <path d="M420,660 C660,520 820,680 990,510 C1140,360 1280,460 1480,310 C1340,510 1160,560 980,620 C780,685 600,610 420,660 Z" fill="url(#ribbon)"/>
+  <polygon points="960,210 1230,365 1230,675 960,830 690,675 690,365" fill="#0F172A" fill-opacity="0.35" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="3"/>
+  <polygon points="960,235 1035,310 1035,765 960,815 885,765 885,310" fill="url(#prism)" opacity="0.88"/>
+  <polygon points="785,365 860,440 905,765 820,730 745,455" fill="url(#prism)" opacity="0.72"/>
+  <polygon points="1175,475 1110,515 1015,785 1090,745 1195,545" fill="url(#prism)" opacity="0.76"/>
+  <polygon points="1075,245 1085,263 1075,281 1065,263" fill="#F97316"/>
+  <polygon points="845,355 854,370 845,385 836,370" fill="#FB923C"/>
+  <polygon points="1165,610 1173,624 1165,638 1157,624" fill="#F97316"/>
+  <polygon points="810,775 818,788 810,801 802,788" fill="#FB923C"/>
+</svg>

@@ -930,7 +930,7 @@ stage_image() {
 extract_embedded_sources() {
     _ees_dst="$1"
     if [ "${DRY_RUN}" = "1" ]; then
-        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 40 "${_ees_dst}"
+        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 49 "${_ees_dst}"
         return 0
     fi
     mkdir -p "${_ees_dst}"
@@ -2862,8 +2862,10 @@ use std::path::Path;
 
 #[derive(Debug, Clone)]
 pub struct InstallConfig {
-    pub target_mode: String,        // "disk" | "image"
-    pub target_path: String,        // e.g. "/dev/sda" or "/root/seal-linux.img"
+    pub target_mode: String,        // "erase-disk" | "partition" | "image"
+    pub target_path: String,        // disk (/dev/sda), root partition (/dev/sda4), or .img path
+    pub efi_partition: String,      // existing EFI partition (/dev/sda1) when target_mode="partition"
+    pub format_efi: bool,           // false by default in "partition" mode (preserves Windows EFI!)
     pub image_size: String,         // e.g. "20G" (for target_mode="image")
     pub filesystem: String,         // "ext4" | "btrfs" | "xfs"
     pub hostname: String,           // default: "seal-linux"
@@ -2883,8 +2885,10 @@ pub struct InstallConfig {
 impl Default for InstallConfig {
     fn default() -> Self {
         Self {
-            target_mode: "disk".to_string(),
+            target_mode: "erase-disk".to_string(),
             target_path: String::new(),
+            efi_partition: String::new(),
+            format_efi: false,
             image_size: "20G".to_string(),
             filesystem: "ext4".to_string(),
             hostname: "seal-linux".to_string(),
@@ -2914,8 +2918,11 @@ impl InstallConfig {
     pub fn to_conf(&self) -> String {
         let mut out = String::new();
         out.push_str("# Seal Linux sealinstall configuration file\n");
+        out.push_str("# target_mode: erase-disk | partition | image\n");
         out.push_str(&format!("target_mode={}\n", self.target_mode));
         out.push_str(&format!("target_path={}\n", self.target_path));
+        out.push_str(&format!("efi_partition={}\n", self.efi_partition));
+        out.push_str(&format!("format_efi={}\n", self.format_efi));
         out.push_str(&format!("image_size={}\n", self.image_size));
         out.push_str(&format!("filesystem={}\n", self.filesystem));
         out.push_str(&format!("hostname={}\n", self.hostname));
@@ -2960,8 +2967,16 @@ impl InstallConfig {
                 let k = k.trim();
                 let v = v.trim();
                 match k {
-                    "target_mode" => cfg.target_mode = v.to_string(),
+                    "target_mode" => {
+                        cfg.target_mode = if v == "disk" {
+                            "erase-disk".to_string()
+                        } else {
+                            v.to_string()
+                        };
+                    }
                     "target_path" => cfg.target_path = v.to_string(),
+                    "efi_partition" => cfg.efi_partition = v.to_string(),
+                    "format_efi" => cfg.format_efi = parse_bool(v),
                     "image_size" => cfg.image_size = v.to_string(),
                     "filesystem" => cfg.filesystem = v.to_string(),
                     "hostname" => cfg.hostname = v.to_string(),
@@ -2993,14 +3008,28 @@ impl InstallConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if !matches!(self.target_mode.as_str(), "disk" | "image") {
+        if !matches!(
+            self.target_mode.as_str(),
+            "erase-disk" | "partition" | "image"
+        ) {
             return Err(format!(
-                "invalid target_mode '{}' (expected disk or image)",
+                "invalid target_mode '{}' (expected erase-disk, partition, or image)",
                 self.target_mode
             ));
         }
         if self.target_path.trim().is_empty() {
             return Err("target_path is not configured (select option [1] first)".into());
+        }
+        if self.target_mode == "partition" {
+            if self.efi_partition.trim().is_empty() {
+                return Err(
+                    "efi_partition is required when target_mode=partition (select option [1])"
+                        .into(),
+                );
+            }
+            if self.efi_partition.trim() == self.target_path.trim() {
+                return Err("target root partition and EFI partition cannot be the same device".into());
+            }
         }
         if !matches!(self.filesystem.as_str(), "ext4" | "btrfs" | "xfs") {
             return Err(format!(
@@ -3039,8 +3068,14 @@ impl InstallConfig {
         if !matches!(self.swap_mode.as_str(), "zram" | "swapfile" | "none") {
             return Err(format!("invalid swap_mode '{}'", self.swap_mode));
         }
-        if !matches!(self.install_source.as_str(), "live-clone" | "lfs-from-source") {
-            return Err(format!("invalid install_source '{}'", self.install_source));
+        if !matches!(
+            self.install_source.as_str(),
+            "live-clone" | "lfs-from-source"
+        ) {
+            return Err(format!(
+                "invalid install_source '{}'",
+                self.install_source
+            ));
         }
         Ok(())
     }
@@ -3086,6 +3121,51 @@ fn list_block_devices() -> Vec<String> {
     }
 }
 
+fn list_partitions() -> Vec<String> {
+    let out = Command::new("lsblk")
+        .args([
+            "-p",
+            "-n",
+            "-r",
+            "-o",
+            "NAME,TYPE,SIZE,FSTYPE,LABEL,MOUNTPOINT",
+        ])
+        .output();
+    match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter_map(|line| {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.len() >= 3 && parts[1] == "part" {
+                    let dev = parts[0];
+                    let size = parts[2];
+                    let fstype = parts.get(3).copied().unwrap_or("-");
+                    let label = parts.get(4).copied().unwrap_or("-");
+                    let mnt = parts.get(5).copied().unwrap_or("-");
+                    Some(format!(
+                        "{:<18} {:>8}  fs={:<8} label={:<12} mount={}",
+                        dev, size, fstype, label, mnt
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn detect_default_efi_partition(parts: &[String]) -> Option<String> {
+    for line in parts {
+        if line.contains("fs=vfat") {
+            if let Some(dev) = line.split_whitespace().next() {
+                return Some(dev.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn render_menu(cfg: &InstallConfig) {
     println!();
     println!(
@@ -3106,10 +3186,24 @@ fn render_menu(cfg: &InstallConfig) {
     );
     let target_disp = if cfg.target_path.is_empty() {
         format!("{}<not selected>{}", ORANGE, RESET)
-    } else if cfg.target_mode == "image" {
-        format!("{} (loop image, {})", cfg.target_path, cfg.image_size)
     } else {
-        format!("{} (disk)", cfg.target_path)
+        match cfg.target_mode.as_str() {
+            "erase-disk" => format!("{} {}[ERASE ENTIRE DISK]{}", cfg.target_path, ORANGE, RESET),
+            "partition" => format!(
+                "root={} | efi={} (format_efi={}) {}[PARTITION / DUAL-BOOT]{}",
+                cfg.target_path,
+                if cfg.efi_partition.is_empty() {
+                    "<unset>"
+                } else {
+                    &cfg.efi_partition
+                },
+                if cfg.format_efi { "yes" } else { "no" },
+                GREEN,
+                RESET
+            ),
+            "image" => format!("{} (loop image, {})", cfg.target_path, cfg.image_size),
+            _ => cfg.target_path.clone(),
+        }
     };
     let stack_disp = format!(
         "seal + rust-userspace={} + peloader/gui={}",
@@ -3117,7 +3211,7 @@ fn render_menu(cfg: &InstallConfig) {
         if cfg.enable_peloader { "yes" } else { "no" }
     );
 
-    println!("  [1]  Target Disk / Image  : {}", target_disp);
+    println!("  [1]  Install Target Mode  : {}", target_disp);
     println!("  [2]  Filesystem           : {}", cfg.filesystem);
     println!("  [3]  Hostname             : {}", cfg.hostname);
     println!("  [4]  Timezone & Locale    : {} / {}", cfg.timezone, cfg.locale);
@@ -3139,44 +3233,29 @@ fn render_menu(cfg: &InstallConfig) {
     println!("  [9]  Swap                 : {}", cfg.swap_mode);
     println!("  [10] Install Source       : {}", cfg.install_source);
     println!("----------------------------------------------------------------");
-    println!(
-        "  [s] Save config   [l] Load config   [p] Dry-run preview"
-    );
-    println!(
-        "  {}[i] Install Seal Linux{}   [q] Quit",
-        GREEN, RESET
-    );
+    println!("  [s] Save config   [l] Load config   [p] Dry-run preview");
+    println!("  {}[i] Install Seal Linux{}   [q] Quit", GREEN, RESET);
     println!();
 }
 
 fn edit_target(cfg: &mut InstallConfig) {
-    println!("\nChoose target type:");
-    println!("  1) Physical disk / partitionless block device (GPT EFI + root)");
-    println!("  2) Sparse loopback disk image (.img — safe, no real disk touched)");
-    match prompt("Select [1-2]: ").as_str() {
-        "2" => {
-            cfg.target_mode = "image".to_string();
-            let p = prompt("Output image path [seal-linux.img]: ");
-            cfg.target_path = if p.is_empty() {
-                "seal-linux.img".to_string()
-            } else {
-                p
-            };
-            let sz = prompt(&format!("Image size [{}]: ", cfg.image_size));
-            if !sz.is_empty() {
-                cfg.image_size = sz;
-            }
-        }
-        _ => {
-            cfg.target_mode = "disk".to_string();
+    println!("\nChoose installation target mode:");
+    println!("  1) Erase entire disk         (wipes whole disk & creates GPT EFI + root)");
+    println!("  2) Install into a partition  (dual-boot safe — preserves Windows & other partitions)");
+    println!("  3) Sparse loopback .img file (safe virtual disk image, touches no real disks)");
+    match prompt("Select [1-3]: ").as_str() {
+        "1" => {
+            cfg.target_mode = "erase-disk".to_string();
+            cfg.efi_partition.clear();
+            cfg.format_efi = true;
             let disks = list_block_devices();
             if !disks.is_empty() {
-                println!("Detected block devices:");
+                println!("Detected whole disks:");
                 for (i, d) in disks.iter().enumerate() {
                     println!("  {}) {}", i + 1, d);
                 }
             }
-            let choice = prompt("Enter disk number or device path (e.g. /dev/vda): ");
+            let choice = prompt("Enter disk number or device path (e.g. /dev/sda or /dev/nvme0n1): ");
             if let Ok(idx) = choice.parse::<usize>() {
                 if idx >= 1 && idx <= disks.len() {
                     if let Some(dev) = disks[idx - 1].split_whitespace().next() {
@@ -3189,6 +3268,69 @@ fn edit_target(cfg: &mut InstallConfig) {
                 cfg.target_path = choice;
             }
         }
+        "2" => {
+            cfg.target_mode = "partition".to_string();
+            let parts = list_partitions();
+            if !parts.is_empty() {
+                println!("Detected partitions:");
+                for (i, p) in parts.iter().enumerate() {
+                    println!("  {}) {}", i + 1, p);
+                }
+            } else {
+                println!("(No partitions auto-detected; enter device paths manually, e.g. /dev/nvme0n1p5)");
+            }
+
+            let root_choice = prompt("Target ROOT partition (ONLY this partition will be formatted): ");
+            if let Ok(idx) = root_choice.parse::<usize>() {
+                if idx >= 1 && idx <= parts.len() {
+                    if let Some(dev) = parts[idx - 1].split_whitespace().next() {
+                        cfg.target_path = dev.to_string();
+                    }
+                }
+            } else if !root_choice.is_empty() {
+                cfg.target_path = root_choice;
+            }
+
+            let suggested_efi = detect_default_efi_partition(&parts).unwrap_or_default();
+            let efi_prompt = if suggested_efi.is_empty() {
+                "Existing EFI System Partition (FAT32, e.g. /dev/nvme0n1p1): ".to_string()
+            } else {
+                format!("Existing EFI System Partition [{}]: ", suggested_efi)
+            };
+            let efi_choice = prompt(&efi_prompt);
+            if efi_choice.is_empty() && !suggested_efi.is_empty() {
+                cfg.efi_partition = suggested_efi;
+            } else if let Ok(idx) = efi_choice.parse::<usize>() {
+                if idx >= 1 && idx <= parts.len() {
+                    if let Some(dev) = parts[idx - 1].split_whitespace().next() {
+                        cfg.efi_partition = dev.to_string();
+                    }
+                }
+            } else if !efi_choice.is_empty() {
+                cfg.efi_partition = efi_choice;
+            }
+
+            let fmt_efi = prompt(
+                "Format EFI partition? [y/N — choose 'n' to keep Windows Boot Manager intact!]: ",
+            );
+            cfg.format_efi = fmt_efi.eq_ignore_ascii_case("y") || fmt_efi.eq_ignore_ascii_case("yes");
+        }
+        "3" => {
+            cfg.target_mode = "image".to_string();
+            cfg.efi_partition.clear();
+            cfg.format_efi = true;
+            let p = prompt("Output image path [seal-linux.img]: ");
+            cfg.target_path = if p.is_empty() {
+                "seal-linux.img".to_string()
+            } else {
+                p
+            };
+            let sz = prompt(&format!("Image size [{}]: ", cfg.image_size));
+            if !sz.is_empty() {
+                cfg.image_size = sz;
+            }
+        }
+        _ => {}
     }
 }
 
@@ -3263,7 +3405,7 @@ fn edit_stack(cfg: &mut InstallConfig) {
 
 fn edit_boot_init(cfg: &mut InstallConfig) {
     println!("\nBootloader:");
-    println!("  1) grub-efi     (UEFI GRUB, universal)");
+    println!("  1) grub-efi     (UEFI GRUB, auto-adds Windows Boot Manager if present)");
     println!("  2) systemd-boot (minimal UEFI boot manager)");
     match prompt("Select [1-2]: ").as_str() {
         "1" => cfg.bootloader = "grub-efi".to_string(),
@@ -3366,10 +3508,29 @@ pub fn run_interactive(mut cfg: InstallConfig, default_dry_run: bool) -> Result<
                     installer::run_install(&cfg, true)?;
                     return Ok(());
                 }
-                println!(
-                    "\n{}WARNING:{} This will ERASE and format {} ({})!",
-                    ORANGE, RESET, cfg.target_path, cfg.target_mode
-                );
+                match cfg.target_mode.as_str() {
+                    "erase-disk" => println!(
+                        "\n{}WARNING:{} This will ERASE THE ENTIRE DISK {} and ALL partitions on it!",
+                        ORANGE, RESET, cfg.target_path
+                    ),
+                    "partition" => println!(
+                        "\n{}WARNING:{} This will format ONLY partition {} ({}). EFI {} will {}. Other partitions will NOT be modified.",
+                        ORANGE,
+                        RESET,
+                        cfg.target_path,
+                        cfg.filesystem,
+                        cfg.efi_partition,
+                        if cfg.format_efi {
+                            "BE FORMATTED"
+                        } else {
+                            "be preserved (Windows Boot Manager kept intact)"
+                        }
+                    ),
+                    _ => println!(
+                        "\n{}INFO:{} Creating/overwriting sparse disk image {} ({}).",
+                        CYAN, RESET, cfg.target_path, cfg.image_size
+                    ),
+                }
                 let confirm = prompt("Type YES to proceed: ");
                 if confirm == "YES" {
                     installer::run_install(&cfg, false)?;
@@ -3389,7 +3550,8 @@ pub fn run_interactive(mut cfg: InstallConfig, default_dry_run: bool) -> Result<
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/sealinstall/src"
     cat > "${_ees_dst}/sealinstall/src/installer.rs" << '__LFS_AIO_EOF__'
-//! Disk partitioning, formatting, rootfs deployment, configuration, and UEFI bootloader setup.
+//! Disk partitioning (erase-disk / dual-boot partition / loopback image),
+//! formatting, rootfs deployment, configuration, and UEFI bootloader setup.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -3414,7 +3576,9 @@ impl Drop for InstallGuard {
             } else {
                 self.mount_root.join(sub)
             };
-            let _ = Command::new("umount").args(["-l", &mp.to_string_lossy()]).status();
+            let _ = Command::new("umount")
+                .args(["-l", &mp.to_string_lossy()])
+                .status();
         }
         if let Some(ref dev) = self.loop_dev {
             let _ = Command::new("losetup").args(["-d", dev]).status();
@@ -3505,41 +3669,114 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
         dry_run,
     };
 
-    println!("==> [sealinstall] Starting Seal Linux installation (dry_run={})", dry_run);
-    println!("    Target:     {} ({})", cfg.target_path, cfg.target_mode);
-    println!("    Profile:    {} ({})", cfg.profile, cfg.profile_description());
-    println!("    Filesystem: {} | Swap: {} | Bootloader: {}", cfg.filesystem, cfg.swap_mode, cfg.bootloader);
+    println!(
+        "==> [sealinstall] Starting Seal Linux installation (mode={}, dry_run={})",
+        cfg.target_mode, dry_run
+    );
+    println!("    Target:     {}", cfg.target_path);
+    if cfg.target_mode == "partition" {
+        println!(
+            "    EFI Part:   {} (format_efi={})",
+            cfg.efi_partition, cfg.format_efi
+        );
+    }
+    println!(
+        "    Profile:    {} ({})",
+        cfg.profile,
+        cfg.profile_description()
+    );
+    println!(
+        "    Filesystem: {} | Swap: {} | Bootloader: {}",
+        cfg.filesystem, cfg.swap_mode, cfg.bootloader
+    );
 
-    // 1. Prepare target block device or loopback image
-    let target_dev = if cfg.target_mode == "image" {
-        run_step(dry_run, "truncate", &["-s", &cfg.image_size, &cfg.target_path])?;
-        run_step(dry_run, "parted", &["-s", &cfg.target_path, "mklabel", "gpt"])?;
-        run_step(dry_run, "parted", &["-s", &cfg.target_path, "mkpart", "ESP", "fat32", "1MiB", "513MiB"])?;
-        run_step(dry_run, "parted", &["-s", &cfg.target_path, "set", "1", "esp", "on"])?;
-        run_step(dry_run, "parted", &["-s", &cfg.target_path, "mkpart", "SEALROOT", &cfg.filesystem, "513MiB", "100%"])?;
+    // 1. Partition (or reuse existing partitions in dual-boot `partition` mode)
+    let (efi_part, root_part, should_format_efi) = match cfg.target_mode.as_str() {
+        "image" => {
+            run_step(dry_run, "truncate", &["-s", &cfg.image_size, &cfg.target_path])?;
+            run_step(dry_run, "parted", &["-s", &cfg.target_path, "mklabel", "gpt"])?;
+            run_step(
+                dry_run,
+                "parted",
+                &["-s", &cfg.target_path, "mkpart", "ESP", "fat32", "1MiB", "513MiB"],
+            )?;
+            run_step(dry_run, "parted", &["-s", &cfg.target_path, "set", "1", "esp", "on"])?;
+            run_step(
+                dry_run,
+                "parted",
+                &[
+                    "-s",
+                    &cfg.target_path,
+                    "mkpart",
+                    "SEALROOT",
+                    &cfg.filesystem,
+                    "513MiB",
+                    "100%",
+                ],
+            )?;
 
-        if dry_run {
-            println!("[dry-run] losetup --find --show --partscan {}", cfg.target_path);
-            "/dev/loop0".to_string()
-        } else {
-            let ldev = capture_cmd("losetup", &["--find", "--show", "--partscan", &cfg.target_path])?;
-            guard.loop_dev = Some(ldev.clone());
-            ldev
+            let ldev = if dry_run {
+                println!("[dry-run] losetup --find --show --partscan {}", cfg.target_path);
+                "/dev/loop0".to_string()
+            } else {
+                let d = capture_cmd("losetup", &["--find", "--show", "--partscan", &cfg.target_path])?;
+                guard.loop_dev = Some(d.clone());
+                d
+            };
+            (part_path(&ldev, 1), part_path(&ldev, 2), true)
         }
-    } else {
-        run_step(dry_run, "parted", &["-s", &cfg.target_path, "mklabel", "gpt"])?;
-        run_step(dry_run, "parted", &["-s", &cfg.target_path, "mkpart", "ESP", "fat32", "1MiB", "513MiB"])?;
-        run_step(dry_run, "parted", &["-s", &cfg.target_path, "set", "1", "esp", "on"])?;
-        run_step(dry_run, "parted", &["-s", &cfg.target_path, "mkpart", "SEALROOT", &cfg.filesystem, "513MiB", "100%"])?;
-        let _ = run_step(dry_run, "partprobe", &[&cfg.target_path]);
-        cfg.target_path.clone()
+        "erase-disk" => {
+            run_step(dry_run, "parted", &["-s", &cfg.target_path, "mklabel", "gpt"])?;
+            run_step(
+                dry_run,
+                "parted",
+                &["-s", &cfg.target_path, "mkpart", "ESP", "fat32", "1MiB", "513MiB"],
+            )?;
+            run_step(dry_run, "parted", &["-s", &cfg.target_path, "set", "1", "esp", "on"])?;
+            run_step(
+                dry_run,
+                "parted",
+                &[
+                    "-s",
+                    &cfg.target_path,
+                    "mkpart",
+                    "SEALROOT",
+                    &cfg.filesystem,
+                    "513MiB",
+                    "100%",
+                ],
+            )?;
+            let _ = run_step(dry_run, "partprobe", &[&cfg.target_path]);
+            (
+                part_path(&cfg.target_path, 1),
+                part_path(&cfg.target_path, 2),
+                true,
+            )
+        }
+        "partition" => {
+            println!(
+                "==> [sealinstall] Partition mode: preserving partition table (formatting ONLY {})",
+                cfg.target_path
+            );
+            (
+                cfg.efi_partition.clone(),
+                cfg.target_path.clone(),
+                cfg.format_efi,
+            )
+        }
+        other => return Err(format!("unsupported target_mode '{}'", other)),
     };
 
-    let efi_part = part_path(&target_dev, 1);
-    let root_part = part_path(&target_dev, 2);
+    // 2. Format EFI (only when requested / erasing whole disk!) + Target Root partition
+    if should_format_efi {
+        run_step(dry_run, "mkfs.vfat", &["-F32", "-n", "SEALEFI", &efi_part])?;
+    } else {
+        println!(
+            "==> [sealinstall] Preserving existing EFI partition {} without formatting",
+            efi_part
+        );
+    }
 
-    // 2. Format EFI + Root filesystems
-    run_step(dry_run, "mkfs.vfat", &["-F32", "-n", "SEALEFI", &efi_part])?;
     match cfg.filesystem.as_str() {
         "ext4" => run_step(dry_run, "mkfs.ext4", &["-F", "-L", "SEALROOT", &root_part])?,
         "btrfs" => run_step(dry_run, "mkfs.btrfs", &["-f", "-L", "SEALROOT", &root_part])?,
@@ -3584,7 +3821,10 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
             ],
         )?;
     } else {
-        println!("==> [sealinstall] Building LFS + KDE Plasma from source into {}...", mnt_str);
+        println!(
+            "==> [sealinstall] Building LFS + KDE Plasma from source into {}...",
+            mnt_str
+        );
         let builder = "/usr/share/seal/build-lfs-plasma-all-in-one.sh";
         let mut args = vec![
             builder,
@@ -3633,14 +3873,38 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
     }
 
     if dry_run {
-        println!("[dry-run] write {}/etc/fstab, /etc/hostname ({}), /etc/locale.conf ({})", mnt_str, cfg.hostname, cfg.locale);
-        println!("[dry-run] configure timezone={} swap={} user={} (sudo={})", cfg.timezone, cfg.swap_mode, cfg.username, cfg.user_sudo);
-        println!("[dry-run] install bootloader ({}) into {}/boot/efi", cfg.bootloader, mnt_str);
+        println!(
+            "[dry-run] write {}/etc/fstab, /etc/hostname ({}), /etc/locale.conf ({})",
+            mnt_str, cfg.hostname, cfg.locale
+        );
+        println!(
+            "[dry-run] configure timezone={} swap={} user={} (sudo={})",
+            cfg.timezone, cfg.swap_mode, cfg.username, cfg.user_sudo
+        );
+        if cfg.target_mode == "partition" {
+            println!(
+                "[dry-run] install bootloader ({}) into shared EFI {} with --bootloader-id=SealLinux (preserves Windows Boot Manager & adds chainload entry if detected)",
+                cfg.bootloader, efi_part
+            );
+        } else {
+            println!(
+                "[dry-run] install bootloader ({}) into {}/boot/efi",
+                cfg.bootloader, mnt_str
+            );
+        }
         println!("==> [sealinstall] Dry-run complete.");
         return Ok(());
     }
 
-    for d in ["dev", "proc", "sys", "run", "tmp", "etc/sealinstall", "etc/sudoers.d"] {
+    for d in [
+        "dev",
+        "proc",
+        "sys",
+        "run",
+        "tmp",
+        "etc/sealinstall",
+        "etc/sudoers.d",
+    ] {
         let _ = fs::create_dir_all(mount_root.join(d));
     }
     let _ = run_step(false, "chmod", &["1777", &format!("{}/tmp", mnt_str)]);
@@ -3651,11 +3915,17 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
         .map_err(|e| format!("failed writing hostname: {}", e))?;
     fs::write(
         mount_root.join("etc/hosts"),
-        format!("127.0.0.1 localhost\n127.0.1.1 {}\n::1 localhost\n", cfg.hostname),
+        format!(
+            "127.0.0.1 localhost\n127.0.1.1 {}\n::1 localhost\n",
+            cfg.hostname
+        ),
     )
     .map_err(|e| format!("failed writing hosts: {}", e))?;
-    fs::write(mount_root.join("etc/locale.conf"), format!("LANG={}\n", cfg.locale))
-        .map_err(|e| format!("failed writing locale.conf: {}", e))?;
+    fs::write(
+        mount_root.join("etc/locale.conf"),
+        format!("LANG={}\n", cfg.locale),
+    )
+    .map_err(|e| format!("failed writing locale.conf: {}", e))?;
     cfg.save(&mount_root.join("etc/sealinstall/installed.conf"))?;
 
     // Lightweight zram swap configuration
@@ -3703,8 +3973,12 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
         let _ = run_step(false, "chroot", &[&mnt_str, "systemctl", "disable", "sddm"]);
     }
 
-    // Install bootloader
+    // Install bootloader (preserving Windows Boot Manager in dual-boot partition mode!)
     let (vmlinuz_rel, initrd_rel) = find_kernel_in_boot(&mount_root);
+    let has_windows_efi = mount_root
+        .join("boot/efi/EFI/Microsoft/Boot/bootmgfw.efi")
+        .is_file();
+
     if cfg.bootloader == "systemd-boot" {
         let _ = run_step(
             false,
@@ -3712,10 +3986,7 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
             &[&mnt_str, "bootctl", "--esp-path=/boot/efi", "install"],
         );
         let _ = fs::create_dir_all(mount_root.join("boot/efi/loader/entries"));
-        let mut entry = format!(
-            "title   Seal Linux 0.1.0\nlinux   {}\n",
-            vmlinuz_rel
-        );
+        let mut entry = format!("title   Seal Linux 0.1.0\nlinux   {}\n", vmlinuz_rel);
         if let Some(ref initrd) = initrd_rel {
             entry.push_str(&format!("initrd  {}\n", initrd));
         }
@@ -3727,7 +3998,7 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
             .as_ref()
             .map(|p| format!("    initrd {}\n", p))
             .unwrap_or_default();
-        let grub_cfg = format!(
+        let mut grub_cfg = format!(
             "set default=0\nset timeout=5\n\n\
              menuentry \"Seal Linux 0.1.0 ({})\" {{\n\
              \x20   search --no-floppy --fs-uuid --set=root {}\n\
@@ -3735,29 +4006,78 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
              {}}}\n",
             cfg.profile, root_uuid, vmlinuz_rel, root_uuid, initrd_line
         );
+
+        if has_windows_efi {
+            grub_cfg.push_str(&format!(
+                "\nmenuentry \"Windows Boot Manager\" {{\n\
+                 \x20   insmod chain\n\
+                 \x20   search --no-floppy --fs-uuid --set=root {}\n\
+                 \x20   chainloader /EFI/Microsoft/Boot/bootmgfw.efi\n\
+                 }}\n",
+                efi_uuid
+            ));
+        }
+
         fs::write(mount_root.join("boot/grub/grub.cfg"), grub_cfg)
             .map_err(|e| format!("failed writing grub.cfg: {}", e))?;
 
-        run_step(
-            false,
-            "chroot",
-            &[
-                &mnt_str,
-                "grub-install",
-                "--target=x86_64-efi",
-                "--efi-directory=/boot/efi",
-                "--boot-directory=/boot",
-                "--removable",
-                "--no-nvram",
-            ],
-        )?;
+        if cfg.target_mode == "partition" {
+            // Dual-boot safe: install under \EFI\SealLinux without overwriting \EFI\Microsoft or fallback BOOTX64.EFI
+            let res = run_step(
+                false,
+                "chroot",
+                &[
+                    &mnt_str,
+                    "grub-install",
+                    "--target=x86_64-efi",
+                    "--efi-directory=/boot/efi",
+                    "--boot-directory=/boot",
+                    "--bootloader-id=SealLinux",
+                ],
+            );
+            if res.is_err() {
+                run_step(
+                    false,
+                    "chroot",
+                    &[
+                        &mnt_str,
+                        "grub-install",
+                        "--target=x86_64-efi",
+                        "--efi-directory=/boot/efi",
+                        "--boot-directory=/boot",
+                        "--bootloader-id=SealLinux",
+                        "--no-nvram",
+                    ],
+                )?;
+            }
+        } else {
+            run_step(
+                false,
+                "chroot",
+                &[
+                    &mnt_str,
+                    "grub-install",
+                    "--target=x86_64-efi",
+                    "--efi-directory=/boot/efi",
+                    "--boot-directory=/boot",
+                    "--removable",
+                    "--no-nvram",
+                ],
+            )?;
+        }
     }
 
     let _ = run_step(false, "sync", &[]);
     drop(guard);
 
     println!("==> [sealinstall] Seal Linux installation completed successfully!");
-    println!("    Set a password on first boot or run: passwd {}", cfg.username);
+    if has_windows_efi {
+        println!("    Detected Windows Boot Manager and added it to your GRUB boot menu.");
+    }
+    println!(
+        "    Set a password on first boot or run: passwd {}",
+        cfg.username
+    );
     Ok(())
 }
 __LFS_AIO_EOF__
@@ -7528,6 +7848,39 @@ __LFS_AIO_EOF__
 </svg>
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/branding"
+    cat > "${_ees_dst}/branding/seal-wallpaper.svg" << '__LFS_AIO_EOF__'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="48%" r="65%">
+      <stop offset="0%" stop-color="#152642"/>
+      <stop offset="60%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#080E1C"/>
+    </radialGradient>
+    <linearGradient id="prism" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E0F2FE"/>
+      <stop offset="45%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <linearGradient id="ribbon" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#0284C7" stop-opacity="0"/>
+      <stop offset="35%" stop-color="#38BDF8" stop-opacity="0.7"/>
+      <stop offset="65%" stop-color="#7DD3FC" stop-opacity="0.8"/>
+      <stop offset="100%" stop-color="#0284C7" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#bg)"/>
+  <path d="M420,660 C660,520 820,680 990,510 C1140,360 1280,460 1480,310 C1340,510 1160,560 980,620 C780,685 600,610 420,660 Z" fill="url(#ribbon)"/>
+  <polygon points="960,210 1230,365 1230,675 960,830 690,675 690,365" fill="#0F172A" fill-opacity="0.35" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="3"/>
+  <polygon points="960,235 1035,310 1035,765 960,815 885,765 885,310" fill="url(#prism)" opacity="0.88"/>
+  <polygon points="785,365 860,440 905,765 820,730 745,455" fill="url(#prism)" opacity="0.72"/>
+  <polygon points="1175,475 1110,515 1015,785 1090,745 1195,545" fill="url(#prism)" opacity="0.76"/>
+  <polygon points="1075,245 1085,263 1075,281 1065,263" fill="#F97316"/>
+  <polygon points="845,355 854,370 845,385 836,370" fill="#FB923C"/>
+  <polygon points="1165,610 1173,624 1165,638 1157,624" fill="#F97316"/>
+  <polygon points="810,775 818,788 810,801 802,788" fill="#FB923C"/>
+</svg>
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/branding"
     cat > "${_ees_dst}/branding/os-release" << '__LFS_AIO_EOF__'
 NAME="Seal Linux"
 VERSION="0.1.0 (LFS + KDE Plasma 6)"
@@ -7553,13 +7906,506 @@ __LFS_AIO_EOF__
             '-======-'
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/branding"
+    cat > "${_ees_dst}/branding/neofetch-seal.ascii" << '__LFS_AIO_EOF__'
+${c1}              ..::--========--::..
+${c1}          .:-=+*#####${c3}<>${c1}#####*+=-:.
+${c1}       .:=+*###*=-::.${c2}..${c1}.::-=*###*+=:.
+${c1}     .=*###+-.  .:-=+${c2}####${c1}+=-:.  .-+###*=.
+${c1}    :+##*-   .-=*${c2}########*${c1}    *=.   -*##+:
+${c1}   :+##=   .=*${c2}####*=${c1}.  .${c2}=*##${c1}  ${c2}*##${c1}=.   =##+:
+${c1}   *##=   :+${c2}####*${c1}        ${c2}*###*${c1} ${c2}*###${c1}+:   =##*
+${c1}   *##:  .+${c2}#####${c1}          ${c2}+####*${c1} ${c2}+##+${c1}.  :##*
+${c1}   *##:  .${c2}*#####${c1}         ${c2}+#####${c1}  .${c2}###.${c1}${c3}<>${c1}:##*
+${c1}   *##:  .+${c2}######*${c1}.    .${c2}*#####*${c1}  .${c2}##+${c1}.  :##*
+${c1}   *##=   :+${c2}########**#######${c1}  .${c2}*##+${c1}:   =##*
+${c1}   :+##=   .=*${c2}#############${c1}..${c2}*###*${c1}=.   =##+:
+${c1}    :+##*-   .-=+*${c2}######*${c1}..${c2}*###*${c1}=-.   -*##+:
+${c1}     .=*###+-.  .:-=+**${c2}####${c1}**=-:.  .-+###*=.
+${c1}       .:=+*###*=-::.${c3}<>${c1}.::-=*###*+=:.
+${c1}          .:-=+*############*+=-:.
+${c1}              ..::--========--::..
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/branding"
+    cat > "${_ees_dst}/branding/neofetch.conf" << '__LFS_AIO_EOF__'
+# Seal Linux default Neofetch configuration
+# Uses the custom Seal Linux hexagonal crystal + seal ASCII logo.
+
+print_info() {
+    info title
+    info underline
+
+    info "OS" distro
+    info "Kernel" kernel
+    info "Uptime" uptime
+    info "Packages" packages
+    info "Shell" shell
+    info "DE" de
+    info "WM" wm
+    info "Theme" theme
+    info "Terminal" term
+    info "CPU" cpu
+    info "Memory" memory
+
+    info cols
+}
+
+image_backend="ascii"
+image_source="/usr/share/seal/neofetch-seal.ascii"
+ascii_distro="auto"
+ascii_colors=(6 7 3 4 5 1)
+ascii_bold="on"
+color_blocks="on"
+block_width=3
+block_height=1
+bar_char_elapsed="-"
+bar_char_total="="
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/branding"
+    cat > "${_ees_dst}/branding/sealfetch.sh" << '__LFS_AIO_EOF__'
+#!/bin/sh
+# sealfetch — Zero-dependency Seal Linux fetch utility (works as a standalone `neofetch` drop-in!)
+
+set -eu
+
+C1="$(printf '\033[1;38;2;56;189;248m')"   # Icy Cyan
+C2="$(printf '\033[1;38;2;248;250;252m')"  # Crisp White
+C3="$(printf '\033[1;38;2;249;115;22m')"   # Rust Copper/Orange
+DIM="$(printf '\033[2m')"
+RST="$(printf '\033[0m')"
+
+ASCII_FILE="/usr/share/seal/neofetch-seal.ascii"
+if [ ! -f "${ASCII_FILE}" ]; then
+    SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+    ASCII_FILE="${SCRIPT_DIR}/neofetch-seal.ascii"
+fi
+
+OS_NAME="Seal Linux 0.1.0"
+if [ -r /etc/os-release ]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    OS_NAME="${PRETTY_NAME:-${NAME:-Seal Linux}}"
+fi
+
+HOST_NAME="$(hostname 2>/dev/null || cat /etc/hostname 2>/dev/null || echo seal-linux)"
+USER_NAME="${USER:-$(id -un 2>/dev/null || echo seal)}"
+KERNEL="$(uname -r 2>/dev/null || echo unknown)"
+UPTIME="$(uptime -p 2>/dev/null | sed 's/^up //' || echo unknown)"
+SHELL_NAME="$(basename "${SHELL:-/bin/sh}")"
+DE_NAME="${XDG_CURRENT_DESKTOP:-KDE Plasma}"
+TERM_NAME="${TERM:-xterm-256color}"
+CPU_NAME="$(awk -F: '/model name/{gsub(/^ +/,"",$2); print $2; exit}' /proc/cpuinfo 2>/dev/null || uname -m)"
+MEM_INFO="$(awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} END{if(t>0) printf "%d MiB / %d MiB", (t-a)/1024, t/1024; else print "unknown"}' /proc/meminfo 2>/dev/null || echo unknown)"
+
+SEAL_PKGS="0"
+if [ -d /var/lib/seal/db ]; then
+    SEAL_PKGS="$(find /var/lib/seal/db -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+fi
+PELOADER_STAT="not installed"
+if command -v peloader >/dev/null 2>&1; then
+    if [ -f /usr/lib/peloader/libpeloader_gui.so ]; then
+        PELOADER_STAT="peloader + peloader-gui (X11)"
+    else
+        PELOADER_STAT="peloader (console)"
+    fi
+fi
+
+# Build info lines
+INFO_1="${C1}${USER_NAME}${RST}@${C3}${HOST_NAME}${RST}"
+INFO_2="${DIM}----------------------------------------${RST}"
+INFO_3="${C1}OS:${RST}        ${OS_NAME}"
+INFO_4="${C1}Kernel:${RST}    ${KERNEL}"
+INFO_5="${C1}Uptime:${RST}    ${UPTIME}"
+INFO_6="${C1}Packages:${RST}  ${SEAL_PKGS} (seal)"
+INFO_7="${C1}Shell:${RST}     ${SHELL_NAME}"
+INFO_8="${C1}DE:${RST}        ${DE_NAME}"
+INFO_9="${C1}Theme:${RST}     SealArctic (macOS Dock + Widgets)"
+INFO_10="${C1}Terminal:${RST}  ${TERM_NAME}"
+INFO_11="${C1}CPU:${RST}       ${CPU_NAME}"
+INFO_12="${C1}Memory:${RST}    ${MEM_INFO}"
+INFO_13="${C1}PE32+:${RST}     ${PELOADER_STAT}"
+INFO_14=""
+INFO_15="$(printf '\033[48;2;15;23;42m   \033[48;2;2;132;199m   \033[48;2;56;189;248m   \033[48;2;186;230;253m   \033[48;2;248;250;252m   \033[48;2;251;146;60m   \033[48;2;234;88;12m   \033[0m')"
+
+idx=0
+printf '\n'
+while IFS= read -r raw_line; do
+    idx=$((idx + 1))
+    plain="$(printf '%s' "${raw_line}" | sed -e 's/\${c[123]}//g')"
+    pad_len=$((44 - ${#plain}))
+    [ "${pad_len}" -lt 2 ] && pad_len=2
+    pad="$(printf "%${pad_len}s" "")"
+    rendered="$(printf '%s' "${raw_line}" | sed \
+        -e "s|\${c1}|${C1}|g" \
+        -e "s|\${c2}|${C2}|g" \
+        -e "s|\${c3}|${C3}|g")"
+    eval "info_line=\"\${INFO_${idx}:-}\""
+    printf ' %s%s%s%s\n' "${rendered}" "${RST}" "${pad}" "${info_line}"
+done < "${ASCII_FILE}"
+printf '\n'
+__LFS_AIO_EOF__
+    chmod 755 "${_ees_dst}/branding/sealfetch.sh"
+    mkdir -p "${_ees_dst}/branding/plasma-rice"
+    cat > "${_ees_dst}/branding/plasma-rice/metadata.json" << '__LFS_AIO_EOF__'
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Seal Linux"
+            }
+        ],
+        "Id": "SealLinux",
+        "License": "MIT",
+        "Name": "Seal Linux Arctic Crystal"
+    }
+}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/branding/plasma-rice"
+    cat > "${_ees_dst}/branding/plasma-rice/SealArctic.colors" << '__LFS_AIO_EOF__'
+[ColorEffects:Disabled]
+Color=56,56,56
+ColorAmount=0
+ColorEffect=0
+ContrastAmount=0.65
+ContrastEffect=1
+IntensityAmount=0.1
+IntensityEffect=2
+
+[ColorEffects:Inactive]
+ChangeSelectionColor=true
+Color=15,23,42
+ColorAmount=0.025
+ColorEffect=2
+ContrastAmount=0.1
+ContrastEffect=2
+Enable=false
+IntensityAmount=0
+IntensityEffect=0
+
+[Colors:Button]
+BackgroundAlternate=30,41,59
+BackgroundNormal=23,37,62
+DecorationFocus=56,189,248
+DecorationHover=249,115,22
+ForegroundActive=56,189,248
+ForegroundInactive=148,163,184
+ForegroundLink=56,189,248
+ForegroundNegative=248,113,113
+ForegroundNeutral=251,146,60
+ForegroundNormal=248,250,252
+ForegroundPositive=52,211,153
+ForegroundVisited=125,211,252
+
+[Colors:Header]
+BackgroundAlternate=15,23,42
+BackgroundNormal=15,23,42
+DecorationFocus=56,189,248
+DecorationHover=249,115,22
+ForegroundActive=56,189,248
+ForegroundInactive=148,163,184
+ForegroundLink=56,189,248
+ForegroundNegative=248,113,113
+ForegroundNeutral=251,146,60
+ForegroundNormal=248,250,252
+ForegroundPositive=52,211,153
+ForegroundVisited=125,211,252
+
+[Colors:Selection]
+BackgroundAlternate=2,132,199
+BackgroundNormal=14,165,233
+DecorationFocus=56,189,248
+DecorationHover=249,115,22
+ForegroundActive=248,250,252
+ForegroundInactive=226,232,240
+ForegroundLink=255,247,237
+ForegroundNegative=254,202,202
+ForegroundNeutral=254,215,170
+ForegroundNormal=248,250,252
+ForegroundPositive=167,243,208
+ForegroundVisited=224,242,254
+
+[Colors:Tooltip]
+BackgroundAlternate=15,23,42
+BackgroundNormal=15,23,42
+DecorationFocus=56,189,248
+DecorationHover=249,115,22
+ForegroundActive=56,189,248
+ForegroundInactive=148,163,184
+ForegroundLink=56,189,248
+ForegroundNegative=248,113,113
+ForegroundNeutral=251,146,60
+ForegroundNormal=248,250,252
+ForegroundPositive=52,211,153
+ForegroundVisited=125,211,252
+
+[Colors:View]
+BackgroundAlternate=17,27,49
+BackgroundNormal=11,19,36
+DecorationFocus=56,189,248
+DecorationHover=249,115,22
+ForegroundActive=56,189,248
+ForegroundInactive=148,163,184
+ForegroundLink=56,189,248
+ForegroundNegative=248,113,113
+ForegroundNeutral=251,146,60
+ForegroundNormal=248,250,252
+ForegroundPositive=52,211,153
+ForegroundVisited=125,211,252
+
+[Colors:Window]
+BackgroundAlternate=23,35,60
+BackgroundNormal=15,23,42
+DecorationFocus=56,189,248
+DecorationHover=249,115,22
+ForegroundActive=56,189,248
+ForegroundInactive=148,163,184
+ForegroundLink=56,189,248
+ForegroundNegative=248,113,113
+ForegroundNeutral=251,146,60
+ForegroundNormal=248,250,252
+ForegroundPositive=52,211,153
+ForegroundVisited=125,211,252
+
+[General]
+ColorScheme=SealArctic
+Name=Seal Arctic
+shadeSortColumn=true
+
+[WM]
+activeBackground=15,23,42
+activeBlend=56,189,248
+activeForeground=248,250,252
+inactiveBackground=11,19,36
+inactiveBlend=30,41,59
+inactiveForeground=148,163,184
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/branding/plasma-rice"
+    cat > "${_ees_dst}/branding/plasma-rice/seal-layout.js" << '__LFS_AIO_EOF__'
+// Seal Linux KDE Plasma Desktop Rice Layout Script
+// Works on both KDE Plasma 5 and KDE Plasma 6 via PlasmaShell.evaluateScript:
+//   - Custom Seal Linux logo-themed Arctic wallpaper on all screens
+//   - Top macOS-style Global Menu Bar with Seal Linux Start Menu icon + centered clock + tray
+//   - Bottom macOS-style floating dock (centered, dodge-windows) with Seal logo, pinned apps, & Trash
+//   - Startup desktop widgets (Clock, CPU, Memory, Disk Usage) neatly aligned on the right
+
+var SEAL_ICON = "/usr/share/pixmaps/seal-logo.svg";
+var SEAL_WALLPAPER = "/usr/share/wallpapers/SealLinux/";
+
+// 1. Apply Seal Linux wallpaper & add clean startup widgets to primary desktop
+var allDesktops = desktops();
+for (var i = 0; i < allDesktops.length; i++) {
+    var d = allDesktops[i];
+    d.wallpaperPlugin = "org.kde.image";
+    d.currentConfigGroup = ["Wallpaper", "org.kde.image", "General"];
+    d.writeConfig("Image", "file://" + SEAL_WALLPAPER);
+    d.writeConfig("FillMode", 2); // Scaled & Cropped
+}
+
+if (allDesktops.length > 0) {
+    var primary = allDesktops[0];
+    var geom = screenGeometry(primary.screen);
+    var w = (geom && geom.width) ? geom.width : 1920;
+    var h = (geom && geom.height) ? geom.height : 1080;
+
+    // Place clean semi-transparent widgets along the right column
+    var wx = Math.max(60, w - 310);
+
+    try {
+        var clockW = primary.addWidget("org.kde.plasma.analogclock", wx, 56, 250, 250);
+        if (clockW) {
+            clockW.currentConfigGroup = ["Appearance"];
+            clockW.writeConfig("showSecondHand", true);
+        }
+    } catch (e) {}
+
+    try {
+        var cpuW = primary.addWidget("org.kde.plasma.systemmonitor.cpu", wx, 326, 250, 170);
+        if (cpuW) {
+            cpuW.currentConfigGroup = ["Appearance"];
+            cpuW.writeConfig("title", "CPU Load");
+        }
+    } catch (e) {}
+
+    try {
+        var memW = primary.addWidget("org.kde.plasma.systemmonitor.memory", wx, 514, 250, 170);
+        if (memW) {
+            memW.currentConfigGroup = ["Appearance"];
+            memW.writeConfig("title", "Memory");
+        }
+    } catch (e) {}
+
+    try {
+        var diskW = primary.addWidget("org.kde.plasma.systemmonitor.diskusage", wx, 702, 250, 170);
+        if (diskW) {
+            diskW.currentConfigGroup = ["Appearance"];
+            diskW.writeConfig("title", "Storage");
+        }
+    } catch (e) {}
+}
+
+// 2. Replace default panels with macOS-style Top Menu Bar + Bottom Floating Dock
+var existingPanels = panels();
+for (var p = 0; p < existingPanels.length; p++) {
+    existingPanels[p].remove();
+}
+
+// --- Top macOS-style Global Menu Bar ---
+var topBar = new Panel("org.kde.panel");
+topBar.location = "top";
+topBar.height = 28;
+topBar.alignment = "center";
+try { topBar.floating = false; } catch (e) {}
+
+var topKickoff = topBar.addWidget("org.kde.plasma.kickoff");
+topKickoff.currentConfigGroup = ["General"];
+topKickoff.writeConfig("icon", SEAL_ICON);
+topKickoff.writeConfig("menuLabel", "");
+
+try { topBar.addWidget("org.kde.plasma.appmenu"); } catch (e) {}
+topBar.addWidget("org.kde.plasma.panelspacer");
+
+var topClock = topBar.addWidget("org.kde.plasma.digitalclock");
+topClock.currentConfigGroup = ["Appearance"];
+topClock.writeConfig("showDate", true);
+topClock.writeConfig("dateFormat", "custom");
+topClock.writeConfig("customDateFormat", "ddd MMM d");
+
+topBar.addWidget("org.kde.plasma.panelspacer");
+topBar.addWidget("org.kde.plasma.systemtray");
+try { topBar.addWidget("org.kde.plasma.lock_logout"); } catch (e) {}
+
+// --- Bottom macOS-style Floating Dock ---
+var dock = new Panel("org.kde.panel");
+dock.location = "bottom";
+dock.height = 58;
+dock.alignment = "center";
+try { dock.floating = true; } catch (e) {}
+try { dock.lengthMode = "fit"; } catch (e) {}
+try { dock.hiding = "dodgewindows"; } catch (e) {
+    try { dock.hiding = "windowsbelow"; } catch (e2) {}
+}
+
+// Fallback compact width for Plasma 5 where lengthMode="fit" is unavailable
+var dockScreen = screenGeometry(dock.screen);
+if (dockScreen && dockScreen.width) {
+    var targetDockW = Math.min(680, Math.floor(dockScreen.width * 0.45));
+    try {
+        dock.minimumLength = Math.min(360, targetDockW);
+        dock.maximumLength = targetDockW;
+    } catch (e) {}
+}
+
+var dockKickoff = dock.addWidget("org.kde.plasma.kickoff");
+dockKickoff.currentConfigGroup = ["General"];
+dockKickoff.writeConfig("icon", SEAL_ICON);
+
+var tasks = dock.addWidget("org.kde.plasma.icontasks");
+tasks.currentConfigGroup = ["General"];
+tasks.writeConfig("launchers", [
+    "applications:org.kde.dolphin.desktop",
+    "applications:org.kde.konsole.desktop",
+    "applications:systemsettings.desktop",
+    "applications:sealinstall.desktop"
+]);
+tasks.writeConfig("indicateAudioStreams", true);
+
+try { dock.addWidget("org.kde.plasma.trash"); } catch (e) {}
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/branding/plasma-rice"
+    cat > "${_ees_dst}/branding/plasma-rice/apply-seal-rice.sh" << '__LFS_AIO_EOF__'
+#!/bin/sh
+# Applies the Seal Linux KDE Plasma rice (SealArctic colors, KWin blur + macOS-style
+# window buttons, custom Seal wallpaper, macOS floating dock, Seal menu logo, and startup widgets).
+# Runs once per user on first login (re-run with `--reset` anytime to reapply).
+
+set -eu
+
+MARKER="${HOME}/.config/.seal-riced"
+LAYOUT_JS="/usr/share/seal/plasma-rice/seal-layout.js"
+
+if [ "${1:-}" != "--reset" ] && [ -f "${MARKER}" ]; then
+    exit 0
+fi
+
+# Detect Plasma 6 vs Plasma 5 CLI tools
+KWRITE=""
+if command -v kwriteconfig6 >/dev/null 2>&1; then
+    KWRITE="kwriteconfig6"
+elif command -v kwriteconfig5 >/dev/null 2>&1; then
+    KWRITE="kwriteconfig5"
+fi
+
+QDBUS=""
+if command -v qdbus6 >/dev/null 2>&1; then
+    QDBUS="qdbus6"
+elif command -v qdbus-qt5 >/dev/null 2>&1; then
+    QDBUS="qdbus-qt5"
+elif command -v qdbus >/dev/null 2>&1; then
+    QDBUS="qdbus"
+fi
+
+# 1. Apply SealArctic dark theme, Breeze Dark plasma theme, KWin blur, and macOS left-side window buttons
+if [ -n "${KWRITE}" ]; then
+    "${KWRITE}" --file kdeglobals --group General --key ColorScheme SealArctic
+    "${KWRITE}" --file kdeglobals --group General --key AccentColor "56,189,248"
+    "${KWRITE}" --file plasmarc --group Theme --key name breeze-dark
+    "${KWRITE}" --file kwinrc --group Plugins --key blurEnabled true
+    "${KWRITE}" --file kwinrc --group Plugins --key contrastEnabled true
+    "${KWRITE}" --file kwinrc --group Plugins --key magiclampEnabled true
+    "${KWRITE}" --file kwinrc --group "org.kde.kdecoration2" --key ButtonsOnLeft "XIA"
+    "${KWRITE}" --file kwinrc --group "org.kde.kdecoration2" --key ButtonsOnRight "M"
+    "${KWRITE}" --file kwinrc --group "org.kde.kdecoration2" --key BorderSize "None"
+fi
+
+if command -v plasma-apply-colorscheme >/dev/null 2>&1; then
+    plasma-apply-colorscheme SealArctic >/dev/null 2>&1 || true
+fi
+
+# 2. Wait briefly for plasmashell D-Bus service on first login, then evaluate layout script
+if [ -n "${QDBUS}" ] && [ -f "${LAYOUT_JS}" ]; then
+    _tries=0
+    while [ "${_tries}" -lt 25 ]; do
+        if "${QDBUS}" org.kde.plasmashell /PlasmaShell >/dev/null 2>&1; then
+            break
+        fi
+        sleep 1
+        _tries=$((_tries + 1))
+    done
+
+    if "${QDBUS}" org.kde.plasmashell /PlasmaShell >/dev/null 2>&1; then
+        "${QDBUS}" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$(cat "${LAYOUT_JS}")" >/dev/null 2>&1 || true
+    fi
+fi
+
+# Reconfigure KWin if running
+if [ -n "${QDBUS}" ]; then
+    "${QDBUS}" org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true
+fi
+
+mkdir -p "${HOME}/.config"
+touch "${MARKER}"
+__LFS_AIO_EOF__
+    chmod 755 "${_ees_dst}/branding/plasma-rice/apply-seal-rice.sh"
+    mkdir -p "${_ees_dst}/branding/plasma-rice"
+    cat > "${_ees_dst}/branding/plasma-rice/seal-rice-setup.desktop" << '__LFS_AIO_EOF__'
+[Desktop Entry]
+Type=Application
+Name=Seal Linux Desktop Rice Setup
+Comment=Applies Seal Linux macOS dock, desktop widgets, Seal menu icon, and Arctic theme on first login
+Exec=/usr/share/seal/plasma-rice/apply-seal-rice.sh
+OnlyShowIn=KDE;
+X-KDE-StartupNotify=false
+NoDisplay=true
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/branding"
     cat > "${_ees_dst}/branding/install-branding.sh" << '__LFS_AIO_EOF__'
 #!/bin/sh
-# Install Seal Linux OS branding, icons, /etc/os-release, and KDE Plasma About-This-System config.
+# Install complete Seal Linux branding, logo icons (Kickoff Start Menu + distributor-logo),
+# Neofetch/sealfetch ASCII logo, SealArctic KDE color scheme, matching Arctic wallpaper,
+# SDDM background, and macOS-style KDE Plasma dock + startup desktop widgets autostart.
 #
 # Usage:
-#   sh branding/install-branding.sh                 # Install to /
-#   DESTDIR=/mnt/lfs sh branding/install-branding.sh # Stage into LFS root
+#   sh branding/install-branding.sh                  # Install to /
+#   DESTDIR=/mnt/lfs sh branding/install-branding.sh # Stage into LFS/ISO chroot
 
 set -eu
 
@@ -7567,20 +8413,33 @@ DESTDIR="${DESTDIR:-}"
 PREFIX="${PREFIX:-/usr}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
-echo "==> Installing Seal Linux branding -> ${DESTDIR}${PREFIX}"
+echo "==> Installing Seal Linux branding, neofetch logo, & KDE Plasma rice -> ${DESTDIR}${PREFIX}"
 
 install -vdm755 \
     "${DESTDIR}/etc" \
     "${DESTDIR}/etc/xdg" \
+    "${DESTDIR}/etc/xdg/autostart" \
+    "${DESTDIR}/etc/neofetch" \
+    "${DESTDIR}/etc/skel/.config/neofetch" \
+    "${DESTDIR}${PREFIX}/bin" \
     "${DESTDIR}${PREFIX}/share/pixmaps" \
     "${DESTDIR}${PREFIX}/share/icons/hicolor/scalable/apps" \
+    "${DESTDIR}${PREFIX}/share/icons/hicolor/scalable/places" \
     "${DESTDIR}${PREFIX}/share/icons/hicolor/512x512/apps" \
-    "${DESTDIR}${PREFIX}/share/seal"
+    "${DESTDIR}${PREFIX}/share/seal" \
+    "${DESTDIR}${PREFIX}/share/seal/plasma-rice" \
+    "${DESTDIR}${PREFIX}/share/color-schemes" \
+    "${DESTDIR}${PREFIX}/share/wallpapers/SealLinux/contents/images" \
+    "${DESTDIR}${PREFIX}/share/sddm/themes/breeze"
 
-# Icons (SVG + PNG)
+# 1. Seal Linux Icons (Start Menu / Kickoff / distributor-logo)
 if [ -f "${SCRIPT_DIR}/seal-logo.svg" ]; then
     install -vm644 "${SCRIPT_DIR}/seal-logo.svg" "${DESTDIR}${PREFIX}/share/pixmaps/seal-logo.svg"
     install -vm644 "${SCRIPT_DIR}/seal-logo.svg" "${DESTDIR}${PREFIX}/share/icons/hicolor/scalable/apps/seal-logo.svg"
+    for _icon_alias in start-here-kde start-here-kde-plasma distributor-logo seal-logo; do
+        install -vm644 "${SCRIPT_DIR}/seal-logo.svg" \
+            "${DESTDIR}${PREFIX}/share/icons/hicolor/scalable/places/${_icon_alias}.svg"
+    done
 fi
 
 if [ -f "${SCRIPT_DIR}/seal-logo.png" ]; then
@@ -7592,17 +8451,75 @@ if [ -f "${SCRIPT_DIR}/seal-logo.jpg" ]; then
     install -vm644 "${SCRIPT_DIR}/seal-logo.jpg" "${DESTDIR}${PREFIX}/share/pixmaps/seal-logo.jpg"
 fi
 
-# OS metadata & ASCII banner
+# 2. Matching Seal Linux Arctic Crystal Wallpaper + SDDM login background
+if [ -f "${SCRIPT_DIR}/seal-wallpaper.jpg" ]; then
+    install -vm644 "${SCRIPT_DIR}/seal-wallpaper.jpg" \
+        "${DESTDIR}${PREFIX}/share/wallpapers/SealLinux/contents/images/1920x1080.jpg"
+    _wp_file="${PREFIX}/share/wallpapers/SealLinux/contents/images/1920x1080.jpg"
+elif [ -f "${SCRIPT_DIR}/seal-wallpaper.svg" ]; then
+    install -vm644 "${SCRIPT_DIR}/seal-wallpaper.svg" \
+        "${DESTDIR}${PREFIX}/share/wallpapers/SealLinux/contents/images/1920x1080.svg"
+    _wp_file="${PREFIX}/share/wallpapers/SealLinux/contents/images/1920x1080.svg"
+else
+    _wp_file=""
+fi
+
+if [ -n "${_wp_file}" ]; then
+    cat > "${DESTDIR}${PREFIX}/share/sddm/themes/breeze/theme.conf.user" << EOF
+[General]
+background=${_wp_file}
+type=image
+EOF
+fi
+
+if [ -f "${SCRIPT_DIR}/plasma-rice/metadata.json" ]; then
+    install -vm644 "${SCRIPT_DIR}/plasma-rice/metadata.json" \
+        "${DESTDIR}${PREFIX}/share/wallpapers/SealLinux/metadata.json"
+fi
+
+# 3. Neofetch & built-in zero-dependency `sealfetch` (symlinked as `neofetch` if absent)
+if [ -f "${SCRIPT_DIR}/neofetch-seal.ascii" ]; then
+    install -vm644 "${SCRIPT_DIR}/neofetch-seal.ascii" "${DESTDIR}${PREFIX}/share/seal/neofetch-seal.ascii"
+fi
+if [ -f "${SCRIPT_DIR}/neofetch.conf" ]; then
+    install -vm644 "${SCRIPT_DIR}/neofetch.conf" "${DESTDIR}/etc/neofetch/config.conf"
+    install -vm644 "${SCRIPT_DIR}/neofetch.conf" "${DESTDIR}/etc/skel/.config/neofetch/config.conf"
+fi
+if [ -f "${SCRIPT_DIR}/sealfetch.sh" ]; then
+    install -vm755 "${SCRIPT_DIR}/sealfetch.sh" "${DESTDIR}${PREFIX}/bin/sealfetch"
+    if [ ! -e "${DESTDIR}${PREFIX}/bin/neofetch" ]; then
+        ln -svf sealfetch "${DESTDIR}${PREFIX}/bin/neofetch"
+    fi
+fi
+
+# 4. KDE Plasma Rice (SealArctic colors + macOS floating dock + startup widgets + Seal menu icon)
+if [ -f "${SCRIPT_DIR}/plasma-rice/SealArctic.colors" ]; then
+    install -vm644 "${SCRIPT_DIR}/plasma-rice/SealArctic.colors" \
+        "${DESTDIR}${PREFIX}/share/color-schemes/SealArctic.colors"
+fi
+if [ -f "${SCRIPT_DIR}/plasma-rice/seal-layout.js" ]; then
+    install -vm644 "${SCRIPT_DIR}/plasma-rice/seal-layout.js" \
+        "${DESTDIR}${PREFIX}/share/seal/plasma-rice/seal-layout.js"
+fi
+if [ -f "${SCRIPT_DIR}/plasma-rice/apply-seal-rice.sh" ]; then
+    install -vm755 "${SCRIPT_DIR}/plasma-rice/apply-seal-rice.sh" \
+        "${DESTDIR}${PREFIX}/share/seal/plasma-rice/apply-seal-rice.sh"
+fi
+if [ -f "${SCRIPT_DIR}/plasma-rice/seal-rice-setup.desktop" ]; then
+    install -vm644 "${SCRIPT_DIR}/plasma-rice/seal-rice-setup.desktop" \
+        "${DESTDIR}/etc/xdg/autostart/seal-rice-setup.desktop"
+fi
+
+# 5. OS metadata, login banner, and KDE System Settings -> "About This System"
 install -vm644 "${SCRIPT_DIR}/os-release" "${DESTDIR}/etc/os-release"
 install -vm644 "${SCRIPT_DIR}/seal-ascii.txt" "${DESTDIR}${PREFIX}/share/seal/seal-ascii.txt"
 install -vm644 "${SCRIPT_DIR}/seal-ascii.txt" "${DESTDIR}/etc/motd"
 
-# KDE Plasma System Settings -> "About This System" branding
 cat > "${DESTDIR}/etc/xdg/kcm-about-distrorc" << EOF
 [General]
 LogoPath=${PREFIX}/share/pixmaps/seal-logo.svg
-Website=https://www.linuxfromscratch.org/
-Variant=LFS + KDE Plasma 6 + Rust (seal)
+Website=https://github.com/fguy06790-code/RUST-LFS
+Variant=LFS + Lightweight KDE Plasma + Rust (seal)
 EOF
 chmod 644 "${DESTDIR}/etc/xdg/kcm-about-distrorc"
 
@@ -7610,7 +8527,7 @@ if [ -z "${DESTDIR}" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t "${PREFIX}/share/icons/hicolor" >/dev/null 2>&1 || true
 fi
 
-echo "==> Seal Linux branding installed."
+echo "==> Seal Linux branding, neofetch logo, & KDE Plasma rice installed."
 __LFS_AIO_EOF__
     chmod 755 "${_ees_dst}/branding/install-branding.sh"
     mkdir -p "${_ees_dst}/lfs-plasma/lib"

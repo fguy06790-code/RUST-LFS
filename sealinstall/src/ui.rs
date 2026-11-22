@@ -36,6 +36,51 @@ fn list_block_devices() -> Vec<String> {
     }
 }
 
+fn list_partitions() -> Vec<String> {
+    let out = Command::new("lsblk")
+        .args([
+            "-p",
+            "-n",
+            "-r",
+            "-o",
+            "NAME,TYPE,SIZE,FSTYPE,LABEL,MOUNTPOINT",
+        ])
+        .output();
+    match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter_map(|line| {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.len() >= 3 && parts[1] == "part" {
+                    let dev = parts[0];
+                    let size = parts[2];
+                    let fstype = parts.get(3).copied().unwrap_or("-");
+                    let label = parts.get(4).copied().unwrap_or("-");
+                    let mnt = parts.get(5).copied().unwrap_or("-");
+                    Some(format!(
+                        "{:<18} {:>8}  fs={:<8} label={:<12} mount={}",
+                        dev, size, fstype, label, mnt
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn detect_default_efi_partition(parts: &[String]) -> Option<String> {
+    for line in parts {
+        if line.contains("fs=vfat") {
+            if let Some(dev) = line.split_whitespace().next() {
+                return Some(dev.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn render_menu(cfg: &InstallConfig) {
     println!();
     println!(
@@ -56,10 +101,24 @@ fn render_menu(cfg: &InstallConfig) {
     );
     let target_disp = if cfg.target_path.is_empty() {
         format!("{}<not selected>{}", ORANGE, RESET)
-    } else if cfg.target_mode == "image" {
-        format!("{} (loop image, {})", cfg.target_path, cfg.image_size)
     } else {
-        format!("{} (disk)", cfg.target_path)
+        match cfg.target_mode.as_str() {
+            "erase-disk" => format!("{} {}[ERASE ENTIRE DISK]{}", cfg.target_path, ORANGE, RESET),
+            "partition" => format!(
+                "root={} | efi={} (format_efi={}) {}[PARTITION / DUAL-BOOT]{}",
+                cfg.target_path,
+                if cfg.efi_partition.is_empty() {
+                    "<unset>"
+                } else {
+                    &cfg.efi_partition
+                },
+                if cfg.format_efi { "yes" } else { "no" },
+                GREEN,
+                RESET
+            ),
+            "image" => format!("{} (loop image, {})", cfg.target_path, cfg.image_size),
+            _ => cfg.target_path.clone(),
+        }
     };
     let stack_disp = format!(
         "seal + rust-userspace={} + peloader/gui={}",
@@ -67,7 +126,7 @@ fn render_menu(cfg: &InstallConfig) {
         if cfg.enable_peloader { "yes" } else { "no" }
     );
 
-    println!("  [1]  Target Disk / Image  : {}", target_disp);
+    println!("  [1]  Install Target Mode  : {}", target_disp);
     println!("  [2]  Filesystem           : {}", cfg.filesystem);
     println!("  [3]  Hostname             : {}", cfg.hostname);
     println!("  [4]  Timezone & Locale    : {} / {}", cfg.timezone, cfg.locale);
@@ -89,44 +148,29 @@ fn render_menu(cfg: &InstallConfig) {
     println!("  [9]  Swap                 : {}", cfg.swap_mode);
     println!("  [10] Install Source       : {}", cfg.install_source);
     println!("----------------------------------------------------------------");
-    println!(
-        "  [s] Save config   [l] Load config   [p] Dry-run preview"
-    );
-    println!(
-        "  {}[i] Install Seal Linux{}   [q] Quit",
-        GREEN, RESET
-    );
+    println!("  [s] Save config   [l] Load config   [p] Dry-run preview");
+    println!("  {}[i] Install Seal Linux{}   [q] Quit", GREEN, RESET);
     println!();
 }
 
 fn edit_target(cfg: &mut InstallConfig) {
-    println!("\nChoose target type:");
-    println!("  1) Physical disk / partitionless block device (GPT EFI + root)");
-    println!("  2) Sparse loopback disk image (.img — safe, no real disk touched)");
-    match prompt("Select [1-2]: ").as_str() {
-        "2" => {
-            cfg.target_mode = "image".to_string();
-            let p = prompt("Output image path [seal-linux.img]: ");
-            cfg.target_path = if p.is_empty() {
-                "seal-linux.img".to_string()
-            } else {
-                p
-            };
-            let sz = prompt(&format!("Image size [{}]: ", cfg.image_size));
-            if !sz.is_empty() {
-                cfg.image_size = sz;
-            }
-        }
-        _ => {
-            cfg.target_mode = "disk".to_string();
+    println!("\nChoose installation target mode:");
+    println!("  1) Erase entire disk         (wipes whole disk & creates GPT EFI + root)");
+    println!("  2) Install into a partition  (dual-boot safe — preserves Windows & other partitions)");
+    println!("  3) Sparse loopback .img file (safe virtual disk image, touches no real disks)");
+    match prompt("Select [1-3]: ").as_str() {
+        "1" => {
+            cfg.target_mode = "erase-disk".to_string();
+            cfg.efi_partition.clear();
+            cfg.format_efi = true;
             let disks = list_block_devices();
             if !disks.is_empty() {
-                println!("Detected block devices:");
+                println!("Detected whole disks:");
                 for (i, d) in disks.iter().enumerate() {
                     println!("  {}) {}", i + 1, d);
                 }
             }
-            let choice = prompt("Enter disk number or device path (e.g. /dev/vda): ");
+            let choice = prompt("Enter disk number or device path (e.g. /dev/sda or /dev/nvme0n1): ");
             if let Ok(idx) = choice.parse::<usize>() {
                 if idx >= 1 && idx <= disks.len() {
                     if let Some(dev) = disks[idx - 1].split_whitespace().next() {
@@ -139,6 +183,69 @@ fn edit_target(cfg: &mut InstallConfig) {
                 cfg.target_path = choice;
             }
         }
+        "2" => {
+            cfg.target_mode = "partition".to_string();
+            let parts = list_partitions();
+            if !parts.is_empty() {
+                println!("Detected partitions:");
+                for (i, p) in parts.iter().enumerate() {
+                    println!("  {}) {}", i + 1, p);
+                }
+            } else {
+                println!("(No partitions auto-detected; enter device paths manually, e.g. /dev/nvme0n1p5)");
+            }
+
+            let root_choice = prompt("Target ROOT partition (ONLY this partition will be formatted): ");
+            if let Ok(idx) = root_choice.parse::<usize>() {
+                if idx >= 1 && idx <= parts.len() {
+                    if let Some(dev) = parts[idx - 1].split_whitespace().next() {
+                        cfg.target_path = dev.to_string();
+                    }
+                }
+            } else if !root_choice.is_empty() {
+                cfg.target_path = root_choice;
+            }
+
+            let suggested_efi = detect_default_efi_partition(&parts).unwrap_or_default();
+            let efi_prompt = if suggested_efi.is_empty() {
+                "Existing EFI System Partition (FAT32, e.g. /dev/nvme0n1p1): ".to_string()
+            } else {
+                format!("Existing EFI System Partition [{}]: ", suggested_efi)
+            };
+            let efi_choice = prompt(&efi_prompt);
+            if efi_choice.is_empty() && !suggested_efi.is_empty() {
+                cfg.efi_partition = suggested_efi;
+            } else if let Ok(idx) = efi_choice.parse::<usize>() {
+                if idx >= 1 && idx <= parts.len() {
+                    if let Some(dev) = parts[idx - 1].split_whitespace().next() {
+                        cfg.efi_partition = dev.to_string();
+                    }
+                }
+            } else if !efi_choice.is_empty() {
+                cfg.efi_partition = efi_choice;
+            }
+
+            let fmt_efi = prompt(
+                "Format EFI partition? [y/N — choose 'n' to keep Windows Boot Manager intact!]: ",
+            );
+            cfg.format_efi = fmt_efi.eq_ignore_ascii_case("y") || fmt_efi.eq_ignore_ascii_case("yes");
+        }
+        "3" => {
+            cfg.target_mode = "image".to_string();
+            cfg.efi_partition.clear();
+            cfg.format_efi = true;
+            let p = prompt("Output image path [seal-linux.img]: ");
+            cfg.target_path = if p.is_empty() {
+                "seal-linux.img".to_string()
+            } else {
+                p
+            };
+            let sz = prompt(&format!("Image size [{}]: ", cfg.image_size));
+            if !sz.is_empty() {
+                cfg.image_size = sz;
+            }
+        }
+        _ => {}
     }
 }
 
@@ -213,7 +320,7 @@ fn edit_stack(cfg: &mut InstallConfig) {
 
 fn edit_boot_init(cfg: &mut InstallConfig) {
     println!("\nBootloader:");
-    println!("  1) grub-efi     (UEFI GRUB, universal)");
+    println!("  1) grub-efi     (UEFI GRUB, auto-adds Windows Boot Manager if present)");
     println!("  2) systemd-boot (minimal UEFI boot manager)");
     match prompt("Select [1-2]: ").as_str() {
         "1" => cfg.bootloader = "grub-efi".to_string(),
@@ -316,10 +423,29 @@ pub fn run_interactive(mut cfg: InstallConfig, default_dry_run: bool) -> Result<
                     installer::run_install(&cfg, true)?;
                     return Ok(());
                 }
-                println!(
-                    "\n{}WARNING:{} This will ERASE and format {} ({})!",
-                    ORANGE, RESET, cfg.target_path, cfg.target_mode
-                );
+                match cfg.target_mode.as_str() {
+                    "erase-disk" => println!(
+                        "\n{}WARNING:{} This will ERASE THE ENTIRE DISK {} and ALL partitions on it!",
+                        ORANGE, RESET, cfg.target_path
+                    ),
+                    "partition" => println!(
+                        "\n{}WARNING:{} This will format ONLY partition {} ({}). EFI {} will {}. Other partitions will NOT be modified.",
+                        ORANGE,
+                        RESET,
+                        cfg.target_path,
+                        cfg.filesystem,
+                        cfg.efi_partition,
+                        if cfg.format_efi {
+                            "BE FORMATTED"
+                        } else {
+                            "be preserved (Windows Boot Manager kept intact)"
+                        }
+                    ),
+                    _ => println!(
+                        "\n{}INFO:{} Creating/overwriting sparse disk image {} ({}).",
+                        CYAN, RESET, cfg.target_path, cfg.image_size
+                    ),
+                }
                 let confirm = prompt("Type YES to proceed: ");
                 if confirm == "YES" {
                     installer::run_install(&cfg, false)?;

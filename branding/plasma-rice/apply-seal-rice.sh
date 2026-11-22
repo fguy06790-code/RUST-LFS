@@ -1,0 +1,71 @@
+#!/bin/sh
+# Applies the Seal Linux KDE Plasma rice (SealArctic colors, KWin blur + macOS-style
+# window buttons, custom Seal wallpaper, macOS floating dock, Seal menu logo, and startup widgets).
+# Runs once per user on first login (re-run with `--reset` anytime to reapply).
+
+set -eu
+
+MARKER="${HOME}/.config/.seal-riced"
+LAYOUT_JS="/usr/share/seal/plasma-rice/seal-layout.js"
+
+if [ "${1:-}" != "--reset" ] && [ -f "${MARKER}" ]; then
+    exit 0
+fi
+
+# Detect Plasma 6 vs Plasma 5 CLI tools
+KWRITE=""
+if command -v kwriteconfig6 >/dev/null 2>&1; then
+    KWRITE="kwriteconfig6"
+elif command -v kwriteconfig5 >/dev/null 2>&1; then
+    KWRITE="kwriteconfig5"
+fi
+
+QDBUS=""
+if command -v qdbus6 >/dev/null 2>&1; then
+    QDBUS="qdbus6"
+elif command -v qdbus-qt5 >/dev/null 2>&1; then
+    QDBUS="qdbus-qt5"
+elif command -v qdbus >/dev/null 2>&1; then
+    QDBUS="qdbus"
+fi
+
+# 1. Apply SealArctic dark theme, Breeze Dark plasma theme, KWin blur, and macOS left-side window buttons
+if [ -n "${KWRITE}" ]; then
+    "${KWRITE}" --file kdeglobals --group General --key ColorScheme SealArctic
+    "${KWRITE}" --file kdeglobals --group General --key AccentColor "56,189,248"
+    "${KWRITE}" --file plasmarc --group Theme --key name breeze-dark
+    "${KWRITE}" --file kwinrc --group Plugins --key blurEnabled true
+    "${KWRITE}" --file kwinrc --group Plugins --key contrastEnabled true
+    "${KWRITE}" --file kwinrc --group Plugins --key magiclampEnabled true
+    "${KWRITE}" --file kwinrc --group "org.kde.kdecoration2" --key ButtonsOnLeft "XIA"
+    "${KWRITE}" --file kwinrc --group "org.kde.kdecoration2" --key ButtonsOnRight "M"
+    "${KWRITE}" --file kwinrc --group "org.kde.kdecoration2" --key BorderSize "None"
+fi
+
+if command -v plasma-apply-colorscheme >/dev/null 2>&1; then
+    plasma-apply-colorscheme SealArctic >/dev/null 2>&1 || true
+fi
+
+# 2. Wait briefly for plasmashell D-Bus service on first login, then evaluate layout script
+if [ -n "${QDBUS}" ] && [ -f "${LAYOUT_JS}" ]; then
+    _tries=0
+    while [ "${_tries}" -lt 25 ]; do
+        if "${QDBUS}" org.kde.plasmashell /PlasmaShell >/dev/null 2>&1; then
+            break
+        fi
+        sleep 1
+        _tries=$((_tries + 1))
+    done
+
+    if "${QDBUS}" org.kde.plasmashell /PlasmaShell >/dev/null 2>&1; then
+        "${QDBUS}" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$(cat "${LAYOUT_JS}")" >/dev/null 2>&1 || true
+    fi
+fi
+
+# Reconfigure KWin if running
+if [ -n "${QDBUS}" ]; then
+    "${QDBUS}" org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true
+fi
+
+mkdir -p "${HOME}/.config"
+touch "${MARKER}"

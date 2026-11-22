@@ -5,8 +5,10 @@ use std::path::Path;
 
 #[derive(Debug, Clone)]
 pub struct InstallConfig {
-    pub target_mode: String,        // "disk" | "image"
-    pub target_path: String,        // e.g. "/dev/sda" or "/root/seal-linux.img"
+    pub target_mode: String,        // "erase-disk" | "partition" | "image"
+    pub target_path: String,        // disk (/dev/sda), root partition (/dev/sda4), or .img path
+    pub efi_partition: String,      // existing EFI partition (/dev/sda1) when target_mode="partition"
+    pub format_efi: bool,           // false by default in "partition" mode (preserves Windows EFI!)
     pub image_size: String,         // e.g. "20G" (for target_mode="image")
     pub filesystem: String,         // "ext4" | "btrfs" | "xfs"
     pub hostname: String,           // default: "seal-linux"
@@ -26,8 +28,10 @@ pub struct InstallConfig {
 impl Default for InstallConfig {
     fn default() -> Self {
         Self {
-            target_mode: "disk".to_string(),
+            target_mode: "erase-disk".to_string(),
             target_path: String::new(),
+            efi_partition: String::new(),
+            format_efi: false,
             image_size: "20G".to_string(),
             filesystem: "ext4".to_string(),
             hostname: "seal-linux".to_string(),
@@ -57,8 +61,11 @@ impl InstallConfig {
     pub fn to_conf(&self) -> String {
         let mut out = String::new();
         out.push_str("# Seal Linux sealinstall configuration file\n");
+        out.push_str("# target_mode: erase-disk | partition | image\n");
         out.push_str(&format!("target_mode={}\n", self.target_mode));
         out.push_str(&format!("target_path={}\n", self.target_path));
+        out.push_str(&format!("efi_partition={}\n", self.efi_partition));
+        out.push_str(&format!("format_efi={}\n", self.format_efi));
         out.push_str(&format!("image_size={}\n", self.image_size));
         out.push_str(&format!("filesystem={}\n", self.filesystem));
         out.push_str(&format!("hostname={}\n", self.hostname));
@@ -103,8 +110,16 @@ impl InstallConfig {
                 let k = k.trim();
                 let v = v.trim();
                 match k {
-                    "target_mode" => cfg.target_mode = v.to_string(),
+                    "target_mode" => {
+                        cfg.target_mode = if v == "disk" {
+                            "erase-disk".to_string()
+                        } else {
+                            v.to_string()
+                        };
+                    }
                     "target_path" => cfg.target_path = v.to_string(),
+                    "efi_partition" => cfg.efi_partition = v.to_string(),
+                    "format_efi" => cfg.format_efi = parse_bool(v),
                     "image_size" => cfg.image_size = v.to_string(),
                     "filesystem" => cfg.filesystem = v.to_string(),
                     "hostname" => cfg.hostname = v.to_string(),
@@ -136,14 +151,28 @@ impl InstallConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if !matches!(self.target_mode.as_str(), "disk" | "image") {
+        if !matches!(
+            self.target_mode.as_str(),
+            "erase-disk" | "partition" | "image"
+        ) {
             return Err(format!(
-                "invalid target_mode '{}' (expected disk or image)",
+                "invalid target_mode '{}' (expected erase-disk, partition, or image)",
                 self.target_mode
             ));
         }
         if self.target_path.trim().is_empty() {
             return Err("target_path is not configured (select option [1] first)".into());
+        }
+        if self.target_mode == "partition" {
+            if self.efi_partition.trim().is_empty() {
+                return Err(
+                    "efi_partition is required when target_mode=partition (select option [1])"
+                        .into(),
+                );
+            }
+            if self.efi_partition.trim() == self.target_path.trim() {
+                return Err("target root partition and EFI partition cannot be the same device".into());
+            }
         }
         if !matches!(self.filesystem.as_str(), "ext4" | "btrfs" | "xfs") {
             return Err(format!(
@@ -182,8 +211,14 @@ impl InstallConfig {
         if !matches!(self.swap_mode.as_str(), "zram" | "swapfile" | "none") {
             return Err(format!("invalid swap_mode '{}'", self.swap_mode));
         }
-        if !matches!(self.install_source.as_str(), "live-clone" | "lfs-from-source") {
-            return Err(format!("invalid install_source '{}'", self.install_source));
+        if !matches!(
+            self.install_source.as_str(),
+            "live-clone" | "lfs-from-source"
+        ) {
+            return Err(format!(
+                "invalid install_source '{}'",
+                self.install_source
+            ));
         }
         Ok(())
     }

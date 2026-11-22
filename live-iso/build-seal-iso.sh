@@ -129,7 +129,7 @@ grub-efi-amd64-bin systemd-zram-generator xz-utils zstd tar nano less procps kmo
 PLASMA_LITE_PKGS="plasma-workspace plasma-desktop kwin-x11 kwin-wayland sddm \
 konsole dolphin xserver-xorg-core xserver-xorg-input-libinput xserver-xorg-video-vesa \
 xserver-xorg-video-fbdev xinit libx11-6 pipewire wireplumber fonts-dejavu-core \
-breeze-icon-theme dbus-x11"
+breeze-icon-theme dbus-x11 qdbus-qt5 ksystemstats plasma-pa"
 
 INSTALL_PKGS="${BASE_PKGS}"
 if [ "${PROFILE}" = "plasma-lite" ]; then
@@ -190,6 +190,9 @@ chroot "${CHROOT_DIR}" /bin/bash -eu -c '
     echo "root:seal" | chpasswd
     printf "seal ALL=(ALL:ALL) NOPASSWD: ALL\n" > /etc/sudoers.d/10-seal-live
     chmod 0440 /etc/sudoers.d/10-seal-live
+    mkdir -p /home/seal/.config/neofetch
+    cp -f /etc/neofetch/config.conf /home/seal/.config/neofetch/config.conf || true
+    chown -R seal:seal /home/seal/.config
     systemctl enable NetworkManager || true
 '
 

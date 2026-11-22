@@ -1,4 +1,5 @@
-//! Disk partitioning, formatting, rootfs deployment, configuration, and UEFI bootloader setup.
+//! Disk partitioning (erase-disk / dual-boot partition / loopback image),
+//! formatting, rootfs deployment, configuration, and UEFI bootloader setup.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,7 +24,9 @@ impl Drop for InstallGuard {
             } else {
                 self.mount_root.join(sub)
             };
-            let _ = Command::new("umount").args(["-l", &mp.to_string_lossy()]).status();
+            let _ = Command::new("umount")
+                .args(["-l", &mp.to_string_lossy()])
+                .status();
         }
         if let Some(ref dev) = self.loop_dev {
             let _ = Command::new("losetup").args(["-d", dev]).status();
@@ -114,41 +117,114 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
         dry_run,
     };
 
-    println!("==> [sealinstall] Starting Seal Linux installation (dry_run={})", dry_run);
-    println!("    Target:     {} ({})", cfg.target_path, cfg.target_mode);
-    println!("    Profile:    {} ({})", cfg.profile, cfg.profile_description());
-    println!("    Filesystem: {} | Swap: {} | Bootloader: {}", cfg.filesystem, cfg.swap_mode, cfg.bootloader);
+    println!(
+        "==> [sealinstall] Starting Seal Linux installation (mode={}, dry_run={})",
+        cfg.target_mode, dry_run
+    );
+    println!("    Target:     {}", cfg.target_path);
+    if cfg.target_mode == "partition" {
+        println!(
+            "    EFI Part:   {} (format_efi={})",
+            cfg.efi_partition, cfg.format_efi
+        );
+    }
+    println!(
+        "    Profile:    {} ({})",
+        cfg.profile,
+        cfg.profile_description()
+    );
+    println!(
+        "    Filesystem: {} | Swap: {} | Bootloader: {}",
+        cfg.filesystem, cfg.swap_mode, cfg.bootloader
+    );
 
-    // 1. Prepare target block device or loopback image
-    let target_dev = if cfg.target_mode == "image" {
-        run_step(dry_run, "truncate", &["-s", &cfg.image_size, &cfg.target_path])?;
-        run_step(dry_run, "parted", &["-s", &cfg.target_path, "mklabel", "gpt"])?;
-        run_step(dry_run, "parted", &["-s", &cfg.target_path, "mkpart", "ESP", "fat32", "1MiB", "513MiB"])?;
-        run_step(dry_run, "parted", &["-s", &cfg.target_path, "set", "1", "esp", "on"])?;
-        run_step(dry_run, "parted", &["-s", &cfg.target_path, "mkpart", "SEALROOT", &cfg.filesystem, "513MiB", "100%"])?;
+    // 1. Partition (or reuse existing partitions in dual-boot `partition` mode)
+    let (efi_part, root_part, should_format_efi) = match cfg.target_mode.as_str() {
+        "image" => {
+            run_step(dry_run, "truncate", &["-s", &cfg.image_size, &cfg.target_path])?;
+            run_step(dry_run, "parted", &["-s", &cfg.target_path, "mklabel", "gpt"])?;
+            run_step(
+                dry_run,
+                "parted",
+                &["-s", &cfg.target_path, "mkpart", "ESP", "fat32", "1MiB", "513MiB"],
+            )?;
+            run_step(dry_run, "parted", &["-s", &cfg.target_path, "set", "1", "esp", "on"])?;
+            run_step(
+                dry_run,
+                "parted",
+                &[
+                    "-s",
+                    &cfg.target_path,
+                    "mkpart",
+                    "SEALROOT",
+                    &cfg.filesystem,
+                    "513MiB",
+                    "100%",
+                ],
+            )?;
 
-        if dry_run {
-            println!("[dry-run] losetup --find --show --partscan {}", cfg.target_path);
-            "/dev/loop0".to_string()
-        } else {
-            let ldev = capture_cmd("losetup", &["--find", "--show", "--partscan", &cfg.target_path])?;
-            guard.loop_dev = Some(ldev.clone());
-            ldev
+            let ldev = if dry_run {
+                println!("[dry-run] losetup --find --show --partscan {}", cfg.target_path);
+                "/dev/loop0".to_string()
+            } else {
+                let d = capture_cmd("losetup", &["--find", "--show", "--partscan", &cfg.target_path])?;
+                guard.loop_dev = Some(d.clone());
+                d
+            };
+            (part_path(&ldev, 1), part_path(&ldev, 2), true)
         }
-    } else {
-        run_step(dry_run, "parted", &["-s", &cfg.target_path, "mklabel", "gpt"])?;
-        run_step(dry_run, "parted", &["-s", &cfg.target_path, "mkpart", "ESP", "fat32", "1MiB", "513MiB"])?;
-        run_step(dry_run, "parted", &["-s", &cfg.target_path, "set", "1", "esp", "on"])?;
-        run_step(dry_run, "parted", &["-s", &cfg.target_path, "mkpart", "SEALROOT", &cfg.filesystem, "513MiB", "100%"])?;
-        let _ = run_step(dry_run, "partprobe", &[&cfg.target_path]);
-        cfg.target_path.clone()
+        "erase-disk" => {
+            run_step(dry_run, "parted", &["-s", &cfg.target_path, "mklabel", "gpt"])?;
+            run_step(
+                dry_run,
+                "parted",
+                &["-s", &cfg.target_path, "mkpart", "ESP", "fat32", "1MiB", "513MiB"],
+            )?;
+            run_step(dry_run, "parted", &["-s", &cfg.target_path, "set", "1", "esp", "on"])?;
+            run_step(
+                dry_run,
+                "parted",
+                &[
+                    "-s",
+                    &cfg.target_path,
+                    "mkpart",
+                    "SEALROOT",
+                    &cfg.filesystem,
+                    "513MiB",
+                    "100%",
+                ],
+            )?;
+            let _ = run_step(dry_run, "partprobe", &[&cfg.target_path]);
+            (
+                part_path(&cfg.target_path, 1),
+                part_path(&cfg.target_path, 2),
+                true,
+            )
+        }
+        "partition" => {
+            println!(
+                "==> [sealinstall] Partition mode: preserving partition table (formatting ONLY {})",
+                cfg.target_path
+            );
+            (
+                cfg.efi_partition.clone(),
+                cfg.target_path.clone(),
+                cfg.format_efi,
+            )
+        }
+        other => return Err(format!("unsupported target_mode '{}'", other)),
     };
 
-    let efi_part = part_path(&target_dev, 1);
-    let root_part = part_path(&target_dev, 2);
+    // 2. Format EFI (only when requested / erasing whole disk!) + Target Root partition
+    if should_format_efi {
+        run_step(dry_run, "mkfs.vfat", &["-F32", "-n", "SEALEFI", &efi_part])?;
+    } else {
+        println!(
+            "==> [sealinstall] Preserving existing EFI partition {} without formatting",
+            efi_part
+        );
+    }
 
-    // 2. Format EFI + Root filesystems
-    run_step(dry_run, "mkfs.vfat", &["-F32", "-n", "SEALEFI", &efi_part])?;
     match cfg.filesystem.as_str() {
         "ext4" => run_step(dry_run, "mkfs.ext4", &["-F", "-L", "SEALROOT", &root_part])?,
         "btrfs" => run_step(dry_run, "mkfs.btrfs", &["-f", "-L", "SEALROOT", &root_part])?,
@@ -193,7 +269,10 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
             ],
         )?;
     } else {
-        println!("==> [sealinstall] Building LFS + KDE Plasma from source into {}...", mnt_str);
+        println!(
+            "==> [sealinstall] Building LFS + KDE Plasma from source into {}...",
+            mnt_str
+        );
         let builder = "/usr/share/seal/build-lfs-plasma-all-in-one.sh";
         let mut args = vec![
             builder,
@@ -242,14 +321,38 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
     }
 
     if dry_run {
-        println!("[dry-run] write {}/etc/fstab, /etc/hostname ({}), /etc/locale.conf ({})", mnt_str, cfg.hostname, cfg.locale);
-        println!("[dry-run] configure timezone={} swap={} user={} (sudo={})", cfg.timezone, cfg.swap_mode, cfg.username, cfg.user_sudo);
-        println!("[dry-run] install bootloader ({}) into {}/boot/efi", cfg.bootloader, mnt_str);
+        println!(
+            "[dry-run] write {}/etc/fstab, /etc/hostname ({}), /etc/locale.conf ({})",
+            mnt_str, cfg.hostname, cfg.locale
+        );
+        println!(
+            "[dry-run] configure timezone={} swap={} user={} (sudo={})",
+            cfg.timezone, cfg.swap_mode, cfg.username, cfg.user_sudo
+        );
+        if cfg.target_mode == "partition" {
+            println!(
+                "[dry-run] install bootloader ({}) into shared EFI {} with --bootloader-id=SealLinux (preserves Windows Boot Manager & adds chainload entry if detected)",
+                cfg.bootloader, efi_part
+            );
+        } else {
+            println!(
+                "[dry-run] install bootloader ({}) into {}/boot/efi",
+                cfg.bootloader, mnt_str
+            );
+        }
         println!("==> [sealinstall] Dry-run complete.");
         return Ok(());
     }
 
-    for d in ["dev", "proc", "sys", "run", "tmp", "etc/sealinstall", "etc/sudoers.d"] {
+    for d in [
+        "dev",
+        "proc",
+        "sys",
+        "run",
+        "tmp",
+        "etc/sealinstall",
+        "etc/sudoers.d",
+    ] {
         let _ = fs::create_dir_all(mount_root.join(d));
     }
     let _ = run_step(false, "chmod", &["1777", &format!("{}/tmp", mnt_str)]);
@@ -260,11 +363,17 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
         .map_err(|e| format!("failed writing hostname: {}", e))?;
     fs::write(
         mount_root.join("etc/hosts"),
-        format!("127.0.0.1 localhost\n127.0.1.1 {}\n::1 localhost\n", cfg.hostname),
+        format!(
+            "127.0.0.1 localhost\n127.0.1.1 {}\n::1 localhost\n",
+            cfg.hostname
+        ),
     )
     .map_err(|e| format!("failed writing hosts: {}", e))?;
-    fs::write(mount_root.join("etc/locale.conf"), format!("LANG={}\n", cfg.locale))
-        .map_err(|e| format!("failed writing locale.conf: {}", e))?;
+    fs::write(
+        mount_root.join("etc/locale.conf"),
+        format!("LANG={}\n", cfg.locale),
+    )
+    .map_err(|e| format!("failed writing locale.conf: {}", e))?;
     cfg.save(&mount_root.join("etc/sealinstall/installed.conf"))?;
 
     // Lightweight zram swap configuration
@@ -312,8 +421,12 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
         let _ = run_step(false, "chroot", &[&mnt_str, "systemctl", "disable", "sddm"]);
     }
 
-    // Install bootloader
+    // Install bootloader (preserving Windows Boot Manager in dual-boot partition mode!)
     let (vmlinuz_rel, initrd_rel) = find_kernel_in_boot(&mount_root);
+    let has_windows_efi = mount_root
+        .join("boot/efi/EFI/Microsoft/Boot/bootmgfw.efi")
+        .is_file();
+
     if cfg.bootloader == "systemd-boot" {
         let _ = run_step(
             false,
@@ -321,10 +434,7 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
             &[&mnt_str, "bootctl", "--esp-path=/boot/efi", "install"],
         );
         let _ = fs::create_dir_all(mount_root.join("boot/efi/loader/entries"));
-        let mut entry = format!(
-            "title   Seal Linux 0.1.0\nlinux   {}\n",
-            vmlinuz_rel
-        );
+        let mut entry = format!("title   Seal Linux 0.1.0\nlinux   {}\n", vmlinuz_rel);
         if let Some(ref initrd) = initrd_rel {
             entry.push_str(&format!("initrd  {}\n", initrd));
         }
@@ -336,7 +446,7 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
             .as_ref()
             .map(|p| format!("    initrd {}\n", p))
             .unwrap_or_default();
-        let grub_cfg = format!(
+        let mut grub_cfg = format!(
             "set default=0\nset timeout=5\n\n\
              menuentry \"Seal Linux 0.1.0 ({})\" {{\n\
              \x20   search --no-floppy --fs-uuid --set=root {}\n\
@@ -344,28 +454,77 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
              {}}}\n",
             cfg.profile, root_uuid, vmlinuz_rel, root_uuid, initrd_line
         );
+
+        if has_windows_efi {
+            grub_cfg.push_str(&format!(
+                "\nmenuentry \"Windows Boot Manager\" {{\n\
+                 \x20   insmod chain\n\
+                 \x20   search --no-floppy --fs-uuid --set=root {}\n\
+                 \x20   chainloader /EFI/Microsoft/Boot/bootmgfw.efi\n\
+                 }}\n",
+                efi_uuid
+            ));
+        }
+
         fs::write(mount_root.join("boot/grub/grub.cfg"), grub_cfg)
             .map_err(|e| format!("failed writing grub.cfg: {}", e))?;
 
-        run_step(
-            false,
-            "chroot",
-            &[
-                &mnt_str,
-                "grub-install",
-                "--target=x86_64-efi",
-                "--efi-directory=/boot/efi",
-                "--boot-directory=/boot",
-                "--removable",
-                "--no-nvram",
-            ],
-        )?;
+        if cfg.target_mode == "partition" {
+            // Dual-boot safe: install under \EFI\SealLinux without overwriting \EFI\Microsoft or fallback BOOTX64.EFI
+            let res = run_step(
+                false,
+                "chroot",
+                &[
+                    &mnt_str,
+                    "grub-install",
+                    "--target=x86_64-efi",
+                    "--efi-directory=/boot/efi",
+                    "--boot-directory=/boot",
+                    "--bootloader-id=SealLinux",
+                ],
+            );
+            if res.is_err() {
+                run_step(
+                    false,
+                    "chroot",
+                    &[
+                        &mnt_str,
+                        "grub-install",
+                        "--target=x86_64-efi",
+                        "--efi-directory=/boot/efi",
+                        "--boot-directory=/boot",
+                        "--bootloader-id=SealLinux",
+                        "--no-nvram",
+                    ],
+                )?;
+            }
+        } else {
+            run_step(
+                false,
+                "chroot",
+                &[
+                    &mnt_str,
+                    "grub-install",
+                    "--target=x86_64-efi",
+                    "--efi-directory=/boot/efi",
+                    "--boot-directory=/boot",
+                    "--removable",
+                    "--no-nvram",
+                ],
+            )?;
+        }
     }
 
     let _ = run_step(false, "sync", &[]);
     drop(guard);
 
     println!("==> [sealinstall] Seal Linux installation completed successfully!");
-    println!("    Set a password on first boot or run: passwd {}", cfg.username);
+    if has_windows_efi {
+        println!("    Detected Windows Boot Manager and added it to your GRUB boot menu.");
+    }
+    println!(
+        "    Set a password on first boot or run: passwd {}",
+        cfg.username
+    );
     Ok(())
 }
