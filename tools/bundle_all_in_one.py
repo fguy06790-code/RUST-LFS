@@ -418,6 +418,8 @@ stage_host() {
         fi
 
         if [ "${WITH_RUST_LFS}" = "1" ] || [ "${WITH_PELOADER}" = "1" ]; then
+            # shellcheck disable=SC1091
+            [ -f "${HOME}/.cargo/env" ] && . "${HOME}/.cargo/env"
             if ! command -v cargo >/dev/null 2>&1; then
                 log "Stage 00: Installing host Rust toolchain via rustup..."
                 if [ "${DRY_RUN}" = "1" ]; then
