@@ -680,10 +680,8 @@ EOF
         printf '127.0.0.1 localhost seal-linux %s\n::1 localhost ip6-localhost ip6-loopback\n' "${_cur_host}" > "${LFS}/etc/hosts"
     fi
 
-    # Ensure sanitize_blfs_scripts.py is extracted inside ${LFS}
-    if [ ! -f "${LFS}/opt/src/lfs-peloader/tools/sanitize_blfs_scripts.py" ]; then
-        extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
-    fi
+    # Always extract latest embedded sanitize_blfs_scripts.py inside ${LFS}
+    extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
 
     lfs_chroot "
         set -eu
@@ -934,10 +932,8 @@ stage_seal() {
             printf '[dry-run] chroot %s: build & install seal package manager + Sealfile recipes + self-register in /var/lib/seal/db\n' "${LFS}"
             return 0
         fi
-        # Ensure sanitize_blfs_scripts.py is extracted inside ${LFS}
-    if [ ! -f "${LFS}/opt/src/lfs-peloader/tools/sanitize_blfs_scripts.py" ]; then
-        extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
-    fi
+        # Always extract latest embedded sanitize_blfs_scripts.py inside ${LFS}
+    extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
 
     lfs_chroot "$(run_seal_body)"
     fi
@@ -1080,10 +1076,8 @@ stage_rust() {
         extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
         install -vdm755 "${LFS}/usr/local/share/rust-lfs/kernel"
         cp -a "${LFS}/opt/src/lfs-peloader/kernel/." "${LFS}/usr/local/share/rust-lfs/kernel/"
-        # Ensure sanitize_blfs_scripts.py is extracted inside ${LFS}
-    if [ ! -f "${LFS}/opt/src/lfs-peloader/tools/sanitize_blfs_scripts.py" ]; then
-        extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
-    fi
+        # Always extract latest embedded sanitize_blfs_scripts.py inside ${LFS}
+    extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
 
     lfs_chroot "$(run_rust_userspace_body)"
     fi
@@ -1171,10 +1165,8 @@ stage_peloader() {
                 "${LFS}" "${WITH_PELOADER_GUI}"
             return 0
         fi
-        # Ensure sanitize_blfs_scripts.py is extracted inside ${LFS}
-    if [ ! -f "${LFS}/opt/src/lfs-peloader/tools/sanitize_blfs_scripts.py" ]; then
-        extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
-    fi
+        # Always extract latest embedded sanitize_blfs_scripts.py inside ${LFS}
+    extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
 
     lfs_chroot "$(run_peloader_body)"
     fi
@@ -12719,7 +12711,19 @@ __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/tools"
     cat > "${_ees_dst}/tools/sanitize_blfs_scripts.py" << '__LFS_AIO_EOF__'
 #!/usr/bin/env python3
-"""Sanitize jhalfs-generated BLFS scripts for unattended chroot builds."""
+"""Sanitize jhalfs-generated BLFS scripts for unattended chroot builds.
+
+Fixes applied to every generated /blfs_root/scripts/* file:
+  1. Rewrites dead /patches/blfs/svn/ -> /patches/blfs/<ver>/ and
+     /blfs/downloads/systemd/ -> /blfs/downloads/<ver>-systemd/.
+  2. Injects a `wget()` wrapper that automatically falls back to official BLFS
+     release mirrors (ftp.osuosl.org / ftp2.osuosl.org / lfs-matrix.net) and
+     curl with browser User-Agent whenever upstream returns 429/403/404/timeout.
+  3. Comments out **EDITME...** placeholder commands (handled in Stage 04).
+  4. Guards chroot-impossible runtime commands (`systemctl start/restart/...`,
+     `ldapsearch`) and makes `groupadd`/`useradd`/`usermod` idempotent across
+     resumed runs (including backslash-continued multiline commands).
+"""
 
 import glob
 import os
@@ -12731,6 +12735,40 @@ SYS_RE = re.compile(
     r"^\s*(?:/usr/bin/|/bin/)?systemctl\s+(?:start|restart|reload|stop|daemon-reload)\b"
 )
 LDAP_RE = re.compile(r"^\s*ldapsearch\b")
+
+WGET_FALLBACK_SNIPPET = r'''# [seal-mirror-fallback] Retry failed/429/404 wget downloads against official BLFS mirrors
+wget() {
+    command wget "$@" && return 0
+    local _url="" _arg _file _first _ver="${SEAL_BLFS_VER:-13.1}" _m
+    for _arg in "$@"; do
+        case "$_arg" in
+            http://*|https://*|ftp://*) _url="$_arg" ;;
+        esac
+    done
+    [ -n "$_url" ] || return 1
+    _file="${_url##*/}"
+    _file="${_file%%\?*}"
+    _first="$(printf '%s' "$_file" | cut -c1 | tr 'A-Z' 'a-z')"
+    echo "[seal-mirror-fallback] primary wget failed for $_file; trying official BLFS ${_ver} mirrors..." >&2
+    for _m in \
+        "https://ftp.osuosl.org/pub/blfs/${_ver}/${_first}/${_file}" \
+        "https://ftp2.osuosl.org/pub/blfs/${_ver}/${_first}/${_file}" \
+        "https://ftp.osuosl.org/pub/blfs/conglomeration/${JH_PKG_DIR:-}/${_file}" \
+        "https://ftp.lfs-matrix.net/pub/blfs/${_ver}/${_first}/${_file}" \
+        "https://www.linuxfromscratch.org/patches/blfs/${_ver}/${_file}" \
+        "https://www.linuxfromscratch.org/blfs/downloads/${_ver}-systemd/${_file}"; do
+        if command wget -T 30 -t 2 -O "$_file" "$_m"; then
+            return 0
+        fi
+        rm -f "$_file"
+    done
+    if command -v curl >/dev/null 2>&1; then
+        curl -fL --retry 3 -A "Mozilla/5.0" -o "$_file" "$_url" && return 0
+        rm -f "$_file"
+    fi
+    return 1
+}
+'''
 
 
 def sanitize_dir(scripts_dir: str, blfs_ver: str) -> int:
@@ -12745,8 +12783,15 @@ def sanitize_dir(scripts_dir: str, blfs_ver: str) -> int:
         lines = raw.splitlines(True)
         out = []
         in_guard = False
+        injected = "# [seal-mirror-fallback]" in raw
         for line in lines:
             s = line.strip()
+            if not injected and s == "set -e":
+                out.append(line)
+                out.append(f'export SEAL_BLFS_VER="{blfs_ver or "13.1"}"\n')
+                out.append(WGET_FALLBACK_SNIPPET)
+                injected = True
+                continue
             if "**EDITME" in line and not s.startswith("#"):
                 out.append("# [seal-chroot-skip] " + line)
                 continue
@@ -12779,7 +12824,7 @@ if __name__ == "__main__":
     sdir = sys.argv[1] if len(sys.argv) > 1 else "/blfs_root/scripts"
     ver = sys.argv[2] if len(sys.argv) > 2 else ""
     n = sanitize_dir(sdir, ver)
-    print(f"[seal-sanitize] Sanitized {n} BLFS build scripts in {sdir} (ver={ver or 'trunk'})")
+    print(f"[seal-sanitize] Sanitized {n} BLFS build scripts in {sdir} (ver={ver or '13.1'})")
 __LFS_AIO_EOF__
     chmod 755 "${_ees_dst}/tools/sanitize_blfs_scripts.py"
     mkdir -p "${_ees_dst}/tools"

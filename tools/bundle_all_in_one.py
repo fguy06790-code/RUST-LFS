@@ -815,10 +815,8 @@ EOF
         printf '127.0.0.1 localhost seal-linux %s\n::1 localhost ip6-localhost ip6-loopback\n' "${_cur_host}" > "${LFS}/etc/hosts"
     fi
 
-    # Ensure sanitize_blfs_scripts.py is extracted inside ${LFS}
-    if [ ! -f "${LFS}/opt/src/lfs-peloader/tools/sanitize_blfs_scripts.py" ]; then
-        extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
-    fi
+    # Always extract latest embedded sanitize_blfs_scripts.py inside ${LFS}
+    extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
 
     lfs_chroot "
         set -eu
@@ -1069,10 +1067,8 @@ stage_seal() {
             printf '[dry-run] chroot %s: build & install seal package manager + Sealfile recipes + self-register in /var/lib/seal/db\n' "${LFS}"
             return 0
         fi
-        # Ensure sanitize_blfs_scripts.py is extracted inside ${LFS}
-    if [ ! -f "${LFS}/opt/src/lfs-peloader/tools/sanitize_blfs_scripts.py" ]; then
-        extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
-    fi
+        # Always extract latest embedded sanitize_blfs_scripts.py inside ${LFS}
+    extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
 
     lfs_chroot "$(run_seal_body)"
     fi
@@ -1215,10 +1211,8 @@ stage_rust() {
         extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
         install -vdm755 "${LFS}/usr/local/share/rust-lfs/kernel"
         cp -a "${LFS}/opt/src/lfs-peloader/kernel/." "${LFS}/usr/local/share/rust-lfs/kernel/"
-        # Ensure sanitize_blfs_scripts.py is extracted inside ${LFS}
-    if [ ! -f "${LFS}/opt/src/lfs-peloader/tools/sanitize_blfs_scripts.py" ]; then
-        extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
-    fi
+        # Always extract latest embedded sanitize_blfs_scripts.py inside ${LFS}
+    extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
 
     lfs_chroot "$(run_rust_userspace_body)"
     fi
@@ -1306,10 +1300,8 @@ stage_peloader() {
                 "${LFS}" "${WITH_PELOADER_GUI}"
             return 0
         fi
-        # Ensure sanitize_blfs_scripts.py is extracted inside ${LFS}
-    if [ ! -f "${LFS}/opt/src/lfs-peloader/tools/sanitize_blfs_scripts.py" ]; then
-        extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
-    fi
+        # Always extract latest embedded sanitize_blfs_scripts.py inside ${LFS}
+    extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
 
     lfs_chroot "$(run_peloader_body)"
     fi
