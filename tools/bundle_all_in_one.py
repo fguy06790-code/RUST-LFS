@@ -81,6 +81,8 @@ EMBED_FILES = [
     ("lfs-pkg/init.d/peloader-binfmt", "lfs-pkg/init.d/peloader-binfmt", 0o755),
     ("lfs-pkg/peloader.desktop", "lfs-pkg/peloader.desktop", 0o644),
     ("tools/gen_test_pe.py", "tools/gen_test_pe.py", 0o755),
+    ("tools/sanitize_blfs_scripts.py", "tools/sanitize_blfs_scripts.py", 0o755),
+    ("tools/live_watch.py", "tools/live_watch.py", 0o755),
     ("rust-lfs/kernel/rust-lfs.config", "kernel/rust-lfs.config", 0o644),
     ("rust-lfs/kernel/rust-kernel-lfs.sh", "kernel/rust-kernel-lfs.sh", 0o755),
     ("branding/seal-logo.svg", "branding/seal-logo.svg", 0o644),
@@ -799,18 +801,23 @@ CFG_LDFLAGS=EMPTY
 EOF
     } > "${LFS}/blfs_root/configuration"
 
-    # Keep BLFS release patch URLs pointing to /patches/blfs/<ver>/ (not dead /svn/)
+    # Keep BLFS release patch & systemd-units URLs pointing to /patches/blfs/<ver>/ & /blfs/downloads/<ver>-systemd/
     _blfs_ver=""
     if [ -f "${LFS}/sources/wget-list" ]; then
         _blfs_ver="$(grep -oE 'downloads/[0-9]+\.[0-9]+' "${LFS}/sources/wget-list" | head -n 1 | cut -d/ -f2 || true)"
     fi
     if [ -n "${_blfs_ver}" ] && [ -f "${LFS}/blfs_root/blfs-xml/tmp/blfs-full.xml" ]; then
-        sed -i "s|/patches/blfs/svn/|/patches/blfs/${_blfs_ver}/|g" "${LFS}/blfs_root/blfs-xml/tmp/blfs-full.xml"
+        sed -i "s|/patches/blfs/svn/|/patches/blfs/${_blfs_ver}/|g; s|/blfs/downloads/systemd/|/blfs/downloads/${_blfs_ver}-systemd/|g" "${LFS}/blfs_root/blfs-xml/tmp/blfs-full.xml"
     fi
     # Ensure hostname -f resolves cleanly inside chroot before gen_pkg_book.sh runs
     _cur_host="$(hostname 2>/dev/null || echo seal-linux)"
     if [ ! -f "${LFS}/etc/hosts" ] || ! grep -q "127.0.0.1" "${LFS}/etc/hosts"; then
         printf '127.0.0.1 localhost seal-linux %s\n::1 localhost ip6-localhost ip6-loopback\n' "${_cur_host}" > "${LFS}/etc/hosts"
+    fi
+
+    # Ensure sanitize_blfs_scripts.py is extracted inside ${LFS}
+    if [ ! -f "${LFS}/opt/src/lfs-peloader/tools/sanitize_blfs_scripts.py" ]; then
+        extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
     fi
 
     lfs_chroot "
@@ -827,9 +834,16 @@ EOF
 
         rm -rf /blfs_root/scripts /blfs_root/work
         yes 'yes' | ./gen_pkg_book.sh /var/lib/jhalfs/BLFS/instpkg.xml /blfs_root
-        if [ -n '${_blfs_ver}' ] && [ -d /blfs_root/scripts ]; then
-            find /blfs_root/scripts -maxdepth 1 -type f -exec sed -i 's|/patches/blfs/svn/|/patches/blfs/${_blfs_ver}/|g' {} +
+
+        # Sanitize generated BLFS scripts for unattended chroot builds:
+        #   1) Fix release patch & blfs-systemd-units URLs (/svn/ -> /13.1/, /systemd/ -> /13.1-systemd/)
+        #   2) Skip placeholder **EDITME...** commands (handled cleanly in Stage 04 user setup)
+        #   3) Guard chroot-impossible runtime commands (systemctl start/restart, ldapsearch)
+        #   4) Make groupadd/useradd/usermod idempotent across resumed builds (handles backslash continuations)
+        if [ -f /opt/src/lfs-peloader/tools/sanitize_blfs_scripts.py ]; then
+            python3 /opt/src/lfs-peloader/tools/sanitize_blfs_scripts.py /blfs_root/scripts '${_blfs_ver}'
         fi
+
         if ls /blfs_root/scripts/* >/dev/null 2>&1; then
             mkdir -p /blfs_root/work
             cd /blfs_root/work
@@ -889,7 +903,10 @@ export XDG_CONFIG_DIRS="/etc/xdg"
 EOF
     fi
 
-    blfs_build_targets "Stage 03" ${_deps_targets}
+    # Build Linux-PAM + Shadow FIRST so /etc/pam.d/login and base PAM configs exist
+    # before OpenSSH, Polkit, systemd, CUPS, and SDDM configure PAM!
+    blfs_build_targets "Stage 03a (PAM/Shadow)" linux-pam shadow
+    blfs_build_targets "Stage 03b (Desktop/Qt6/Wi-Fi deps)" ${_deps_targets}
 
     log "Stage 03: Verifying required pkg-config libraries & ECM before building KDE Plasma 6..."
     lfs_chroot '
@@ -946,7 +963,10 @@ EOF
             groupadd -f video
             groupadd -f audio
             groupadd -f input
-            id -u seal >/dev/null 2>&1 || useradd -m -s /bin/bash -G wheel,video,audio,input seal
+            groupadd -f netdev
+            groupadd -f lpadmin
+            id -u seal >/dev/null 2>&1 || useradd -m -s /bin/bash -G wheel,video,audio,input,netdev,lpadmin seal
+            usermod -a -G wheel,video,audio,input,netdev,lpadmin seal || true
             echo "seal:seal" | chpasswd
             echo "root:seal" | chpasswd
             mkdir -p /etc/sudoers.d
@@ -1049,7 +1069,12 @@ stage_seal() {
             printf '[dry-run] chroot %s: build & install seal package manager + Sealfile recipes + self-register in /var/lib/seal/db\n' "${LFS}"
             return 0
         fi
-        lfs_chroot "$(run_seal_body)"
+        # Ensure sanitize_blfs_scripts.py is extracted inside ${LFS}
+    if [ ! -f "${LFS}/opt/src/lfs-peloader/tools/sanitize_blfs_scripts.py" ]; then
+        extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
+    fi
+
+    lfs_chroot "$(run_seal_body)"
     fi
     log "Stage 05 complete."
 }
@@ -1190,7 +1215,12 @@ stage_rust() {
         extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
         install -vdm755 "${LFS}/usr/local/share/rust-lfs/kernel"
         cp -a "${LFS}/opt/src/lfs-peloader/kernel/." "${LFS}/usr/local/share/rust-lfs/kernel/"
-        lfs_chroot "$(run_rust_userspace_body)"
+        # Ensure sanitize_blfs_scripts.py is extracted inside ${LFS}
+    if [ ! -f "${LFS}/opt/src/lfs-peloader/tools/sanitize_blfs_scripts.py" ]; then
+        extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
+    fi
+
+    lfs_chroot "$(run_rust_userspace_body)"
     fi
     log "Stage 06 complete."
 }
@@ -1276,7 +1306,12 @@ stage_peloader() {
                 "${LFS}" "${WITH_PELOADER_GUI}"
             return 0
         fi
-        lfs_chroot "$(run_peloader_body)"
+        # Ensure sanitize_blfs_scripts.py is extracted inside ${LFS}
+    if [ ! -f "${LFS}/opt/src/lfs-peloader/tools/sanitize_blfs_scripts.py" ]; then
+        extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
+    fi
+
+    lfs_chroot "$(run_peloader_body)"
     fi
     log "Stage 07 complete."
 }
