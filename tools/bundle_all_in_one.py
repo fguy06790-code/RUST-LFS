@@ -909,7 +909,7 @@ EOF
     log "Stage 03: Verifying required pkg-config libraries & ECM before building KDE Plasma 6..."
     lfs_chroot '
         set -eu
-        for pc in pam dbus-1 wayland-client libdrm gbm egl xkbcommon libinput pipewire-0.3 Qt6Core Qt6WaylandClient; do
+        for pc in pam dbus-1 wayland-client libdrm gbm egl xkbcommon libinput libpipewire-0.3 Qt6Core Qt6WaylandClient; do
             pkg-config --exists "$pc" || { echo "MISSING pkg-config dependency: $pc" >&2; exit 1; }
         done
         command -v cmake >/dev/null
