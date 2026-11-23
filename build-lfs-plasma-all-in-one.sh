@@ -176,6 +176,9 @@ mount_vkfs() {
     mountpoint -q "${LFS}/proc"    || mount -vt proc proc "${LFS}/proc"
     mountpoint -q "${LFS}/sys"     || mount -vt sysfs sysfs "${LFS}/sys"
     mountpoint -q "${LFS}/run"     || mount -vt tmpfs tmpfs "${LFS}/run"
+    if [ -e /etc/resolv.conf ] && [ -d "${LFS}/etc" ]; then
+        cp -fL /etc/resolv.conf "${LFS}/etc/resolv.conf" 2>/dev/null || true
+    fi
 }
 
 unmount_vkfs() {
@@ -188,9 +191,6 @@ unmount_vkfs() {
         mountpoint -q "${LFS}" 2>/dev/null && umount -l "${LFS}" || true
         losetup -d "${BUILD_LOOP_DEV}" 2>/dev/null || true
         BUILD_LOOP_DEV=""
-    fi
-    if [ -e /etc/resolv.conf ] && [ -d "${LFS}/etc" ]; then
-        cp -L /etc/resolv.conf "${LFS}/etc/resolv.conf" 2>/dev/null || true
     fi
 }
 
@@ -504,61 +504,65 @@ EOF
     [ "${AUTO_BUILD}" = "1" ] || die "Safety guard: re-run with --yes (AUTO_BUILD=1) to execute base LFS build into ${LFS}."
     [ -d "${LFS_WORK}/jhalfs" ] || die "jhalfs not found at ${LFS_WORK}/jhalfs; run stage 'fetch' first."
 
-    # jhalfs refuses root UID (ck_UID) and checks terminal size on make;
-    # grant temporary passwordless sudo to ${_jhalfs_user}, generate Makefile, then run make on real TTY.
-    _tmp_sudoers="/etc/sudoers.d/99-seal-jhalfs-build"
-    printf '%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "${_jhalfs_user}" > "${_tmp_sudoers}"
-    chmod 0440 "${_tmp_sudoers}"
-    chown -R "${_jhalfs_user}" "${LFS_WORK}/jhalfs"
+    if [ -f "${LFS}/jhalfs/mk_BLFS_TOOL" ]; then
+        log "Stage 02: Base LFS + BLFS bootstrap already complete (${LFS}/jhalfs/mk_BLFS_TOOL present); skipping jhalfs."
+    else
+        # jhalfs refuses root UID (ck_UID) and checks terminal size on make;
+        # grant temporary passwordless sudo to ${_jhalfs_user}, generate Makefile, then run make on real TTY.
+        _tmp_sudoers="/etc/sudoers.d/99-seal-jhalfs-build"
+        printf '%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "${_jhalfs_user}" > "${_tmp_sudoers}"
+        chmod 0440 "${_tmp_sudoers}"
+        chown -R "${_jhalfs_user}" "${LFS_WORK}/jhalfs"
 
-    cp -f "${LFS_WORK}/jhalfs.configuration" "${LFS_WORK}/jhalfs/configuration"
-    touch -d '-60 seconds' "${LFS_WORK}/jhalfs/configuration.old"
-    chown "${_jhalfs_user}" "${LFS_WORK}/jhalfs/configuration" "${LFS_WORK}/jhalfs/configuration.old"
+        cp -f "${LFS_WORK}/jhalfs.configuration" "${LFS_WORK}/jhalfs/configuration"
+        touch -d '-60 seconds' "${LFS_WORK}/jhalfs/configuration.old"
+        chown "${_jhalfs_user}" "${LFS_WORK}/jhalfs/configuration" "${LFS_WORK}/jhalfs/configuration.old"
 
-    log "Stage 02: Generating jhalfs LFS (${_lfs_tag}, ${LFS_INIT}, -j${JOBS}) Makefile as user '${_jhalfs_user}'..."
-    _jh_rc=0
-    if [ ! -f "${LFS}/jhalfs/Makefile" ]; then
-        rm -rf "${LFS}/jhalfs" "${LFS}/blfs_root"
-        su - "${_jhalfs_user}" -c "cd '${LFS_WORK}/jhalfs' && printf 'yes\n' | ./jhalfs run" || _jh_rc=$?
-    fi
-    if [ "${_jh_rc}" -eq 0 ]; then
-        # Upstream BLFS release tags (e.g. r13.1) still point patch URLs at /patches/blfs/svn/,
-        # where release-pinned patches like llvm-22.1.8-upstream_fix-1.patch return 404.
-        # Rewrite /patches/blfs/svn/ -> /patches/blfs/<ver>/ (e.g. 13.1) before downloading/building.
-        _blfs_ver="${_lfs_tag#r}"
-        if [ -n "${_blfs_ver}" ] && [ "${_blfs_ver}" != "trunk" ]; then
-            for _pf in "${LFS}/sources/download_script" "${LFS}/blfs_root/blfs-xml/tmp/blfs-full.xml"; do
-                if [ -f "${_pf}" ]; then
-                    sed -i "s|/patches/blfs/svn/|/patches/blfs/${_blfs_ver}/|g" "${_pf}"
+        log "Stage 02: Generating jhalfs LFS (${_lfs_tag}, ${LFS_INIT}, -j${JOBS}) Makefile as user '${_jhalfs_user}'..."
+        _jh_rc=0
+        if [ ! -f "${LFS}/jhalfs/Makefile" ]; then
+            rm -rf "${LFS}/jhalfs" "${LFS}/blfs_root"
+            su - "${_jhalfs_user}" -c "cd '${LFS_WORK}/jhalfs' && printf 'yes\n' | ./jhalfs run" || _jh_rc=$?
+        fi
+        if [ "${_jh_rc}" -eq 0 ]; then
+            # Upstream BLFS release tags (e.g. r13.1) still point patch URLs at /patches/blfs/svn/,
+            # where release-pinned patches like llvm-22.1.8-upstream_fix-1.patch return 404.
+            # Rewrite /patches/blfs/svn/ -> /patches/blfs/<ver>/ (e.g. 13.1) before downloading/building.
+            _blfs_ver="${_lfs_tag#r}"
+            if [ -n "${_blfs_ver}" ] && [ "${_blfs_ver}" != "trunk" ]; then
+                for _pf in "${LFS}/sources/download_script" "${LFS}/blfs_root/blfs-xml/tmp/blfs-full.xml"; do
+                    if [ -f "${_pf}" ]; then
+                        sed -i "s|/patches/blfs/svn/|/patches/blfs/${_blfs_ver}/|g" "${_pf}"
+                    fi
+                done
+                if [ -d "${LFS}/blfs_root/scripts" ]; then
+                    find "${LFS}/blfs_root/scripts" -maxdepth 1 -type f -exec \
+                        sed -i "s|/patches/blfs/svn/|/patches/blfs/${_blfs_ver}/|g" {} +
                 fi
-            done
-            if [ -d "${LFS}/blfs_root/scripts" ]; then
-                find "${LFS}/blfs_root/scripts" -maxdepth 1 -type f -exec \
-                    sed -i "s|/patches/blfs/svn/|/patches/blfs/${_blfs_ver}/|g" {} +
             fi
-        fi
-        # Pre-download BLFS tool tarballs (icu, libxml2, curl, cmake, llvm, rust, wget, git, sudo)
-        # on the host while host `wget` is available, before entering chroot mk_BLFS_TOOL.
-        if [ -x "${LFS}/sources/download_script" ]; then
-            log "Stage 02: Pre-fetching BLFS bootstrap tarballs (icu, curl, cmake, llvm, rust, git, wget, sudo)..."
-            (cd "${LFS}/sources" && JH_SRC_ARCHIVE="${LFS}/sources" bash ./download_script) || \
-                die "Failed downloading BLFS bootstrap tarballs via ${LFS}/sources/download_script"
-        fi
-        # If Chapter 4 SETUP has not completed yet, ensure no stale lfs user/group or bin/lib/sbin symlinks block 401/402
-        if [ ! -f "${LFS}/jhalfs/mk_SETUP" ]; then
-            if id lfs >/dev/null 2>&1; then
-                userdel -r lfs >/dev/null 2>&1 || true
+            # Pre-download BLFS tool tarballs (icu, libxml2, curl, cmake, llvm, rust, wget, git, sudo)
+            # on the host while host `wget` is available, before entering chroot mk_BLFS_TOOL.
+            if [ -x "${LFS}/sources/download_script" ]; then
+                log "Stage 02: Pre-fetching BLFS bootstrap tarballs (icu, curl, cmake, llvm, rust, git, wget, sudo)..."
+                (cd "${LFS}/sources" && JH_SRC_ARCHIVE="${LFS}/sources" bash ./download_script) || \
+                    die "Failed downloading BLFS bootstrap tarballs via ${LFS}/sources/download_script"
             fi
-            if getent group lfs >/dev/null 2>&1; then
-                groupdel lfs >/dev/null 2>&1 || true
+            # If Chapter 4 SETUP has not completed yet, ensure no stale lfs user/group or bin/lib/sbin symlinks block 401/402
+            if [ ! -f "${LFS}/jhalfs/mk_SETUP" ]; then
+                if id lfs >/dev/null 2>&1; then
+                    userdel -r lfs >/dev/null 2>&1 || true
+                fi
+                if getent group lfs >/dev/null 2>&1; then
+                    groupdel lfs >/dev/null 2>&1 || true
+                fi
+                rm -f "${LFS}/bin" "${LFS}/lib" "${LFS}/sbin"
             fi
-            rm -f "${LFS}/bin" "${LFS}/lib" "${LFS}/sbin"
+            log "Stage 02: Compiling base LFS Chapters 5-8 + BLFS bootstrap tools via jhalfs (~1.5h on i7-12700K)..."
+            su - "${_jhalfs_user}" -c "make -C '${LFS}/jhalfs'" || _jh_rc=$?
         fi
-        log "Stage 02: Compiling base LFS Chapters 5-8 + BLFS bootstrap tools via jhalfs (~1.5h on i7-12700K)..."
-        su - "${_jhalfs_user}" -c "make -C '${LFS}/jhalfs'" || _jh_rc=$?
+        rm -f "${_tmp_sudoers}"
+        [ "${_jh_rc}" -eq 0 ] || die "jhalfs base LFS build failed (exit ${_jh_rc}). Check ${LFS}/jhalfs/logs."
     fi
-    rm -f "${_tmp_sudoers}"
-    [ "${_jh_rc}" -eq 0 ] || die "jhalfs base LFS build failed (exit ${_jh_rc}). Check ${LFS}/jhalfs/logs."
 
     mount_vkfs
 
@@ -588,9 +592,9 @@ tmpfs /tmp tmpfs defaults,nosuid,nodev 0 0
 EOF
     fi
 
-    # Build a bootable x86_64 Seal Linux kernel (EFI stub + NVMe/AHCI/USB/ext4/squashfs/zram/simpledrm/virtio) if absent
-    if ! ls "${LFS}"/boot/vmlinuz-* >/dev/null 2>&1; then
-        log "Stage 02: Compiling bootable Linux kernel inside LFS chroot (-j${JOBS})..."
+    # Build a bootable x86_64 Seal Linux kernel (EFI stub + Wi-Fi/BT + NVMe/AHCI/USB/ext4/squashfs/zram/simpledrm/virtio) if absent or missing Wi-Fi drivers
+    if ! ls "${LFS}"/boot/vmlinuz-* >/dev/null 2>&1 || ! grep -q '^CONFIG_IWLWIFI=[ym]' "${LFS}"/boot/config-* 2>/dev/null; then
+        log "Stage 02: Compiling bootable Linux kernel (with Wi-Fi & Bluetooth hardware drivers) inside LFS chroot (-j${JOBS})..."
         lfs_chroot '
             set -eu
             KTAR="$(ls /sources/linux-*.tar.* 2>/dev/null | head -n 1)"
@@ -602,6 +606,11 @@ EOF
             for opt in EFI EFI_STUB FB_EFI DRM DRM_SIMPLEDRM DRM_VIRTIO_GPU DRM_BOCHS DRM_QXL FRAMEBUFFER_CONSOLE \
                        BLK_DEV_NVME SATA_AHCI USB_XHCI_HCD USB_STORAGE BLK_DEV_LOOP BLK_DEV_SR \
                        VIRTIO_PCI VIRTIO_BLK VIRTIO_SCSI VIRTIO_NET VIRTIO_CONSOLE \
+                       RFKILL WLAN CFG80211 MAC80211 WLAN_VENDOR_INTEL IWLWIFI IWLMVM IWLDVM \
+                       WLAN_VENDOR_REALTEK RTW88 RTW88_PCI RTW88_8822BE RTW88_8822CE RTW89 RTW89_PCI \
+                       WLAN_VENDOR_ATH ATH9K ATH10K ATH10K_PCI ATH11K ATH11K_PCI \
+                       WLAN_VENDOR_MEDIATEK MT76 MT7921E WLAN_VENDOR_BROADCOM BRCMFMAC \
+                       BT BT_RFCOMM BT_BNEP BT_HIDP BT_HCIBTUSB \
                        EXT4_FS VFAT_FS ISO9660_FS JOLIET ZISOFS SQUASHFS SQUASHFS_ZSTD OVERLAY_FS \
                        ZRAM ZRAM_BACKEND_ZSTD DEVTMPFS DEVTMPFS_MOUNT TMPFS BINFMT_MISC; do
                 ./scripts/config --enable "CONFIG_${opt}" || true
@@ -674,15 +683,28 @@ EOF
     lfs_chroot "
         set -eu
         cd /blfs_root
+        # Refresh packages.xml from instpkg.xml so already-installed packages (llvm, rust, cmake,
+        # icu, Stage 03 deps, etc.) get <inst-version> and are NEVER rebuilt redundantly!
+        xsltproc --stringparam installed-packages /var/lib/jhalfs/BLFS/instpkg.xml \
+            --stringparam lfs-full /blfs_root/lfs-xml/tmp/lfs-full.xml \
+            -o /blfs_root/packages.xml.tmp /blfs_root/xsl/gen_pkg_list.xsl \
+            /blfs_root/blfs-xml/tmp/blfs-full.xml
+        xmllint --postvalid --format -o /blfs_root/packages.xml /blfs_root/packages.xml.tmp
+        rm -f /blfs_root/packages.xml.tmp
+
         rm -rf /blfs_root/scripts /blfs_root/work
         yes 'yes' | ./gen_pkg_book.sh /var/lib/jhalfs/BLFS/instpkg.xml /blfs_root
         if [ -n '${_blfs_ver}' ] && [ -d /blfs_root/scripts ]; then
             find /blfs_root/scripts -maxdepth 1 -type f -exec sed -i 's|/patches/blfs/svn/|/patches/blfs/${_blfs_ver}/|g' {} +
         fi
-        mkdir -p /blfs_root/work
-        cd /blfs_root/work
-        ../gen-makefile.sh
-        make
+        if ls /blfs_root/scripts/* >/dev/null 2>&1; then
+            mkdir -p /blfs_root/work
+            cd /blfs_root/work
+            ../gen-makefile.sh
+            make
+        else
+            echo 'All requested BLFS targets are already installed.'
+        fi
     "
 }
 
@@ -699,13 +721,13 @@ stage_deps() {
                                libdisplay-info, libxcvt, mesa (Wayland+Vulkan),
                                xwayland, xorg-server
   [Layer 3] Audio/Net/Plumb  : boost, ffmpeg, pipewire, wireplumber, gst10-plugins-base,
-                               libpwquality, libqalculate, taglib, libnl, NetworkManager,
-                               bluez, upower, udisks2, gtk3, sassc, xdotool
+                               libpwquality, libqalculate, taglib, libnl, wpa_supplicant, iw,
+                               NetworkManager, bluez, upower, udisks2, gtk3, sassc, xdotool
   [Layer 4] Qt6 & KDE Base   : qt6, extra-cmake-modules, phonon, polkit-qt, qca, qcoro,
                                plasma-wayland-protocols, kirigami-addons, pulseaudio-qt, rust
 EOF
 
-    _deps_targets="linux-pam shadow dbus polkit seatd cmake llvm libdrm wayland wayland-protocols xorg7-lib xorg7-app libxkbcommon libinput libdisplay-info libxcvt mesa xwayland xorg-server boost ffmpeg pipewire wireplumber gst10-plugins-base libpwquality libqalculate taglib libnl NetworkManager bluez upower udisks2 gtk3 sassc xdotool qt6 extra-cmake-modules phonon polkit-qt qca qcoro plasma-wayland-protocols kirigami-addons pulseaudio-qt"
+    _deps_targets="linux-pam shadow dbus polkit seatd cmake llvm libdrm wayland wayland-protocols xorg7-lib xorg7-app libxkbcommon libinput libdisplay-info libxcvt mesa xwayland xorg-server boost ffmpeg pipewire wireplumber gst10-plugins-base libpwquality libqalculate taglib libnl wpa_supplicant iw NetworkManager bluez upower udisks2 gtk3 sassc xdotool qt6 extra-cmake-modules phonon polkit-qt qca qcoro plasma-wayland-protocols kirigami-addons pulseaudio-qt"
     if [ "${WITH_RUST_LFS}" = "1" ] || [ "${WITH_PELOADER}" = "1" ]; then
         _deps_targets="${_deps_targets} rust"
     fi
@@ -798,7 +820,7 @@ EOF
             printf "%%wheel ALL=(ALL:ALL) NOPASSWD: ALL\n" > /etc/sudoers.d/10-seal-wheel
             chmod 0440 /etc/sudoers.d/10-seal-wheel
             if [ "${LFS_INIT}" = "systemd" ]; then
-                systemctl enable dbus NetworkManager bluetooth sddm || true
+                systemctl enable dbus NetworkManager wpa_supplicant bluetooth sddm || true
             fi
         '
     fi
@@ -819,6 +841,8 @@ EOF
         DESTDIR="${LFS}" PREFIX="/usr" sh "${LFS}/opt/src/lfs-peloader/branding/install-branding.sh"
         DESTDIR="${LFS}" PREFIX="/usr" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/papirus-icons.sh" || \
             warn "Papirus icon download skipped/failed; run /usr/share/seal/papirus-icons.sh later."
+        DESTDIR="${LFS}" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/wifi-firmware.sh" || \
+            warn "Wi-Fi firmware download skipped/failed; run /usr/share/seal/wifi-firmware.sh later."
     fi
     log "Stage 04 complete."
 }
@@ -858,6 +882,7 @@ fi
 cp -a "${SRC_ROOT}/seal/recipes/." "${DESTDIR}${PREFIX}/share/seal/recipes/"
 install -vm755 "${SRC_ROOT}/lfs-pkg/libernt-dlls.sh" "${DESTDIR}${PREFIX}/share/seal/libernt-dlls.sh"
 install -vm755 "${SRC_ROOT}/lfs-pkg/papirus-icons.sh" "${DESTDIR}${PREFIX}/share/seal/papirus-icons.sh"
+install -vm755 "${SRC_ROOT}/lfs-pkg/wifi-firmware.sh" "${DESTDIR}${PREFIX}/share/seal/wifi-firmware.sh"
 
 # Self-register core Seal tools in /var/lib/seal/db when installing live into /
 if [ -z "${DESTDIR}" ] && [ -x "${PREFIX}/bin/seal" ]; then
@@ -1160,7 +1185,7 @@ stage_image() {
 extract_embedded_sources() {
     _ees_dst="$1"
     if [ "${DRY_RUN}" = "1" ]; then
-        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 74 "${_ees_dst}"
+        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 76 "${_ees_dst}"
         return 0
     fi
     mkdir -p "${_ees_dst}"
@@ -3109,6 +3134,24 @@ package() {
     DESTDIR="${PKGDIR}" PREFIX="/usr" sh "${REPO_ROOT}/lfs-pkg/papirus-icons.sh"
 }
 __LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/seal/recipes/wifi-firmware"
+    cat > "${_ees_dst}/seal/recipes/wifi-firmware/Sealfile" << '__LFS_AIO_EOF__'
+# Sealfile recipe: wifi-firmware (wireless-regdb + Linux Wi-Fi & Bluetooth firmware blobs)
+
+PKGNAME="wifi-firmware"
+PKGVER="20261019"
+PKGDESC="Official Linux wireless-regdb and Wi-Fi/Bluetooth hardware firmware (Intel, Realtek, Qualcomm, MediaTek, Broadcom)"
+DEPENDS=""
+
+build() {
+    : # Firmware blobs are architecture-independent binary data installed in package()
+}
+
+package() {
+    REPO_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}"
+    DESTDIR="${PKGDIR}" sh "${REPO_ROOT}/lfs-pkg/wifi-firmware.sh"
+}
+__LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/sealstore"
     cat > "${_ees_dst}/sealstore/Cargo.toml" << '__LFS_AIO_EOF__'
 [package]
@@ -3601,7 +3644,7 @@ fn print_help() {
     println!("        panels: display | audio | network | bluetooth | power | appearance | keyboard | datetime | users | sddm | about");
     println!("    seal-settings display [list|set|scale|rotate|primary|enable|disable|brightness|nightlight|gui]");
     println!("    seal-settings audio [status|volume <0-150%>|mute|gui]");
-    println!("    seal-settings network [status|scan|connect <ssid> <pass>|gui]");
+    println!("    seal-settings network [status|wifi <on|off>|scan|connect <ssid> <pass>|saved|forget <name>|gui]");
     println!("    seal-settings bluetooth [status|on|off|scan|gui]");
     println!("    seal-settings power [status|profile <performance|balanced|power-saver>|gui]");
     println!("    seal-settings appearance [status|icons <theme>|rice-reset|baloo <on|off>|gui]");
@@ -3994,6 +4037,22 @@ fn cmd_network(args: &[String]) -> i32 {
             eprintln!("seal-settings: NetworkManager (`nmcli`) not installed.");
             1
         }
+        "wifi" => {
+            let mode = args.get(1).map(|s| s.as_str()).unwrap_or("status");
+            if !has_cmd("nmcli") {
+                eprintln!("seal-settings: NetworkManager (`nmcli`) not installed.");
+                return 1;
+            }
+            match mode {
+                "on" | "enable" => run_cmd("nmcli", &["radio", "wifi", "on"]),
+                "off" | "disable" => run_cmd("nmcli", &["radio", "wifi", "off"]),
+                "status" => run_cmd("nmcli", &["radio", "wifi"]),
+                _ => {
+                    eprintln!("Usage: seal-settings network wifi <on|off|status>");
+                    2
+                }
+            }
+        }
         "connect" => {
             if args.len() < 3 {
                 eprintln!("Usage: seal-settings network connect <SSID> <password>");
@@ -4008,9 +4067,27 @@ fn cmd_network(args: &[String]) -> i32 {
             eprintln!("seal-settings: NetworkManager (`nmcli`) not installed.");
             1
         }
+        "saved" | "connections" => {
+            if has_cmd("nmcli") {
+                return run_cmd("nmcli", &["connection", "show"]);
+            }
+            eprintln!("seal-settings: NetworkManager (`nmcli`) not installed.");
+            1
+        }
+        "forget" | "delete" => {
+            let Some(name) = args.get(1) else {
+                eprintln!("Usage: seal-settings network forget <connection-name>");
+                return 2;
+            };
+            if has_cmd("nmcli") {
+                return run_cmd("nmcli", &["connection", "delete", name]);
+            }
+            eprintln!("seal-settings: NetworkManager (`nmcli`) not installed.");
+            1
+        }
         "gui" => cmd_gui(Some("network")),
         _ => {
-            eprintln!("Usage: seal-settings network [status|scan|connect <ssid> <pass>|gui]");
+            eprintln!("Usage: seal-settings network [status|wifi <on|off>|scan|connect <ssid> <pass>|saved|forget <name>|gui]");
             2
         }
     }
@@ -4896,6 +4973,113 @@ fi
 echo "==> Installed Papirus + Papirus-Dark icon themes to ${ICON_ROOT}"
 __LFS_AIO_EOF__
     chmod 755 "${_ees_dst}/lfs-pkg/papirus-icons.sh"
+    mkdir -p "${_ees_dst}/lfs-pkg"
+    cat > "${_ees_dst}/lfs-pkg/wifi-firmware.sh" << '__LFS_AIO_EOF__'
+#!/bin/sh
+# Install official Linux Wi-Fi & Bluetooth hardware firmware + wireless-regdb
+# into ${DESTDIR}/usr/lib/firmware for Seal Linux.
+#
+# Installs:
+#   - wireless-regdb (regulatory.db + regulatory.db.p7s)
+#   - Wi-Fi & Bluetooth firmware from linux-firmware (Intel iwlwifi/ibt,
+#     Realtek rtw88/rtw89/rtlwifi/rtl_bt, Qualcomm ath10k/ath11k/ath12k/qca,
+#     MediaTek mediatek/mt76, Broadcom brcm)
+#
+# Usage:
+#   sh lfs-pkg/wifi-firmware.sh [--all] [--dry-run]
+#   sudo DESTDIR=/mnt/lfs sh lfs-pkg/wifi-firmware.sh
+
+set -eu
+
+DESTDIR="${DESTDIR:-}"
+FW_DIR="${DESTDIR}/usr/lib/firmware"
+REGDB_VER="${REGDB_VER:-2026.09.03}"
+LFW_VER="${LFW_VER:-20261019}"
+REGDB_URL="https://mirrors.edge.kernel.org/pub/software/network/wireless-regdb/wireless-regdb-${REGDB_VER}.tar.xz"
+LFW_URL="https://mirrors.edge.kernel.org/pub/linux/kernel/firmware/linux-firmware-${LFW_VER}.tar.xz"
+ALL_FIRMWARE=0
+DRY_RUN="${DRY_RUN:-0}"
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --all)     ALL_FIRMWARE=1; shift ;;
+        --dry-run) DRY_RUN=1; shift ;;
+        -h|--help)
+            echo "Usage: [DESTDIR=/mnt/lfs] sh wifi-firmware.sh [--all] [--dry-run]"
+            exit 0
+            ;;
+        *)
+            echo "error: unknown option '$1'" >&2
+            exit 2
+            ;;
+    esac
+done
+
+log() { printf '==> [wifi-fw] %s\n' "$*"; }
+
+if [ "${DRY_RUN}" = "1" ]; then
+    log "DRY-RUN: would install wireless-regdb ${REGDB_VER} + linux-firmware ${LFW_VER} (all=${ALL_FIRMWARE}) -> ${FW_DIR}"
+    exit 0
+fi
+
+TMPDIR_FW="$(mktemp -d /tmp/seal-wifi-fw.XXXXXX)"
+cleanup() { rm -rf "${TMPDIR_FW}"; }
+trap cleanup EXIT INT TERM
+
+mkdir -p "${FW_DIR}"
+
+fetch_file() {
+    _url="$1"
+    _out="$2"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fL --retry 3 -o "${_out}" "${_url}"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -T 30 -t 3 -O "${_out}" "${_url}"
+    else
+        echo "error: neither curl nor wget found" >&2
+        exit 1
+    fi
+}
+
+log "Downloading wireless-regdb-${REGDB_VER}..."
+fetch_file "${REGDB_URL}" "${TMPDIR_FW}/regdb.tar.xz"
+tar -xf "${TMPDIR_FW}/regdb.tar.xz" -C "${TMPDIR_FW}"
+install -vm644 "${TMPDIR_FW}/wireless-regdb-${REGDB_VER}/regulatory.db" "${FW_DIR}/regulatory.db"
+install -vm644 "${TMPDIR_FW}/wireless-regdb-${REGDB_VER}/regulatory.db.p7s" "${FW_DIR}/regulatory.db.p7s"
+
+log "Downloading linux-firmware-${LFW_VER} (Wi-Fi & Bluetooth hardware blobs)..."
+fetch_file "${LFW_URL}" "${TMPDIR_FW}/linux-firmware.tar.xz"
+
+if [ "${ALL_FIRMWARE}" = "1" ]; then
+    log "Extracting full linux-firmware archive -> ${FW_DIR}..."
+    tar -xf "${TMPDIR_FW}/linux-firmware.tar.xz" --strip-components=1 -C "${FW_DIR}"
+else
+    log "Extracting Wi-Fi & Bluetooth firmware subsets -> ${FW_DIR}..."
+    _prefix="linux-firmware-${LFW_VER}"
+    tar -xf "${TMPDIR_FW}/linux-firmware.tar.xz" -C "${TMPDIR_FW}" --wildcards --no-anchored \
+        "${_prefix}/iwlwifi*" \
+        "${_prefix}/intel/ibt*" \
+        "${_prefix}/rtw88/*" \
+        "${_prefix}/rtw89/*" \
+        "${_prefix}/rtlwifi/*" \
+        "${_prefix}/rtl_bt/*" \
+        "${_prefix}/ath10k/*" \
+        "${_prefix}/ath11k/*" \
+        "${_prefix}/ath12k/*" \
+        "${_prefix}/qca/*" \
+        "${_prefix}/brcm/*" \
+        "${_prefix}/mediatek/*" \
+        "${_prefix}/LICENCE.*" \
+        "${_prefix}/LICENSE.*" 2>/dev/null || true
+    if [ -d "${TMPDIR_FW}/${_prefix}" ]; then
+        cp -a "${TMPDIR_FW}/${_prefix}/." "${FW_DIR}/"
+    fi
+fi
+
+log "Wi-Fi & Bluetooth firmware installed in ${FW_DIR}:"
+du -sh "${FW_DIR}"
+__LFS_AIO_EOF__
+    chmod 755 "${_ees_dst}/lfs-pkg/wifi-firmware.sh"
     mkdir -p "${_ees_dst}/sealinstall"
     cat > "${_ees_dst}/sealinstall/Cargo.toml" << '__LFS_AIO_EOF__'
 [package]

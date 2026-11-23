@@ -309,6 +309,9 @@ mount_vkfs() {
     mountpoint -q "${LFS}/proc"    || mount -vt proc proc "${LFS}/proc"
     mountpoint -q "${LFS}/sys"     || mount -vt sysfs sysfs "${LFS}/sys"
     mountpoint -q "${LFS}/run"     || mount -vt tmpfs tmpfs "${LFS}/run"
+    if [ -e /etc/resolv.conf ] && [ -d "${LFS}/etc" ]; then
+        cp -fL /etc/resolv.conf "${LFS}/etc/resolv.conf" 2>/dev/null || true
+    fi
 }
 
 unmount_vkfs() {
@@ -321,9 +324,6 @@ unmount_vkfs() {
         mountpoint -q "${LFS}" 2>/dev/null && umount -l "${LFS}" || true
         losetup -d "${BUILD_LOOP_DEV}" 2>/dev/null || true
         BUILD_LOOP_DEV=""
-    fi
-    if [ -e /etc/resolv.conf ] && [ -d "${LFS}/etc" ]; then
-        cp -L /etc/resolv.conf "${LFS}/etc/resolv.conf" 2>/dev/null || true
     fi
 }
 
@@ -637,61 +637,65 @@ EOF
     [ "${AUTO_BUILD}" = "1" ] || die "Safety guard: re-run with --yes (AUTO_BUILD=1) to execute base LFS build into ${LFS}."
     [ -d "${LFS_WORK}/jhalfs" ] || die "jhalfs not found at ${LFS_WORK}/jhalfs; run stage 'fetch' first."
 
-    # jhalfs refuses root UID (ck_UID) and checks terminal size on make;
-    # grant temporary passwordless sudo to ${_jhalfs_user}, generate Makefile, then run make on real TTY.
-    _tmp_sudoers="/etc/sudoers.d/99-seal-jhalfs-build"
-    printf '%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "${_jhalfs_user}" > "${_tmp_sudoers}"
-    chmod 0440 "${_tmp_sudoers}"
-    chown -R "${_jhalfs_user}" "${LFS_WORK}/jhalfs"
+    if [ -f "${LFS}/jhalfs/mk_BLFS_TOOL" ]; then
+        log "Stage 02: Base LFS + BLFS bootstrap already complete (${LFS}/jhalfs/mk_BLFS_TOOL present); skipping jhalfs."
+    else
+        # jhalfs refuses root UID (ck_UID) and checks terminal size on make;
+        # grant temporary passwordless sudo to ${_jhalfs_user}, generate Makefile, then run make on real TTY.
+        _tmp_sudoers="/etc/sudoers.d/99-seal-jhalfs-build"
+        printf '%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "${_jhalfs_user}" > "${_tmp_sudoers}"
+        chmod 0440 "${_tmp_sudoers}"
+        chown -R "${_jhalfs_user}" "${LFS_WORK}/jhalfs"
 
-    cp -f "${LFS_WORK}/jhalfs.configuration" "${LFS_WORK}/jhalfs/configuration"
-    touch -d '-60 seconds' "${LFS_WORK}/jhalfs/configuration.old"
-    chown "${_jhalfs_user}" "${LFS_WORK}/jhalfs/configuration" "${LFS_WORK}/jhalfs/configuration.old"
+        cp -f "${LFS_WORK}/jhalfs.configuration" "${LFS_WORK}/jhalfs/configuration"
+        touch -d '-60 seconds' "${LFS_WORK}/jhalfs/configuration.old"
+        chown "${_jhalfs_user}" "${LFS_WORK}/jhalfs/configuration" "${LFS_WORK}/jhalfs/configuration.old"
 
-    log "Stage 02: Generating jhalfs LFS (${_lfs_tag}, ${LFS_INIT}, -j${JOBS}) Makefile as user '${_jhalfs_user}'..."
-    _jh_rc=0
-    if [ ! -f "${LFS}/jhalfs/Makefile" ]; then
-        rm -rf "${LFS}/jhalfs" "${LFS}/blfs_root"
-        su - "${_jhalfs_user}" -c "cd '${LFS_WORK}/jhalfs' && printf 'yes\n' | ./jhalfs run" || _jh_rc=$?
-    fi
-    if [ "${_jh_rc}" -eq 0 ]; then
-        # Upstream BLFS release tags (e.g. r13.1) still point patch URLs at /patches/blfs/svn/,
-        # where release-pinned patches like llvm-22.1.8-upstream_fix-1.patch return 404.
-        # Rewrite /patches/blfs/svn/ -> /patches/blfs/<ver>/ (e.g. 13.1) before downloading/building.
-        _blfs_ver="${_lfs_tag#r}"
-        if [ -n "${_blfs_ver}" ] && [ "${_blfs_ver}" != "trunk" ]; then
-            for _pf in "${LFS}/sources/download_script" "${LFS}/blfs_root/blfs-xml/tmp/blfs-full.xml"; do
-                if [ -f "${_pf}" ]; then
-                    sed -i "s|/patches/blfs/svn/|/patches/blfs/${_blfs_ver}/|g" "${_pf}"
+        log "Stage 02: Generating jhalfs LFS (${_lfs_tag}, ${LFS_INIT}, -j${JOBS}) Makefile as user '${_jhalfs_user}'..."
+        _jh_rc=0
+        if [ ! -f "${LFS}/jhalfs/Makefile" ]; then
+            rm -rf "${LFS}/jhalfs" "${LFS}/blfs_root"
+            su - "${_jhalfs_user}" -c "cd '${LFS_WORK}/jhalfs' && printf 'yes\n' | ./jhalfs run" || _jh_rc=$?
+        fi
+        if [ "${_jh_rc}" -eq 0 ]; then
+            # Upstream BLFS release tags (e.g. r13.1) still point patch URLs at /patches/blfs/svn/,
+            # where release-pinned patches like llvm-22.1.8-upstream_fix-1.patch return 404.
+            # Rewrite /patches/blfs/svn/ -> /patches/blfs/<ver>/ (e.g. 13.1) before downloading/building.
+            _blfs_ver="${_lfs_tag#r}"
+            if [ -n "${_blfs_ver}" ] && [ "${_blfs_ver}" != "trunk" ]; then
+                for _pf in "${LFS}/sources/download_script" "${LFS}/blfs_root/blfs-xml/tmp/blfs-full.xml"; do
+                    if [ -f "${_pf}" ]; then
+                        sed -i "s|/patches/blfs/svn/|/patches/blfs/${_blfs_ver}/|g" "${_pf}"
+                    fi
+                done
+                if [ -d "${LFS}/blfs_root/scripts" ]; then
+                    find "${LFS}/blfs_root/scripts" -maxdepth 1 -type f -exec \
+                        sed -i "s|/patches/blfs/svn/|/patches/blfs/${_blfs_ver}/|g" {} +
                 fi
-            done
-            if [ -d "${LFS}/blfs_root/scripts" ]; then
-                find "${LFS}/blfs_root/scripts" -maxdepth 1 -type f -exec \
-                    sed -i "s|/patches/blfs/svn/|/patches/blfs/${_blfs_ver}/|g" {} +
             fi
-        fi
-        # Pre-download BLFS tool tarballs (icu, libxml2, curl, cmake, llvm, rust, wget, git, sudo)
-        # on the host while host `wget` is available, before entering chroot mk_BLFS_TOOL.
-        if [ -x "${LFS}/sources/download_script" ]; then
-            log "Stage 02: Pre-fetching BLFS bootstrap tarballs (icu, curl, cmake, llvm, rust, git, wget, sudo)..."
-            (cd "${LFS}/sources" && JH_SRC_ARCHIVE="${LFS}/sources" bash ./download_script) || \
-                die "Failed downloading BLFS bootstrap tarballs via ${LFS}/sources/download_script"
-        fi
-        # If Chapter 4 SETUP has not completed yet, ensure no stale lfs user/group or bin/lib/sbin symlinks block 401/402
-        if [ ! -f "${LFS}/jhalfs/mk_SETUP" ]; then
-            if id lfs >/dev/null 2>&1; then
-                userdel -r lfs >/dev/null 2>&1 || true
+            # Pre-download BLFS tool tarballs (icu, libxml2, curl, cmake, llvm, rust, wget, git, sudo)
+            # on the host while host `wget` is available, before entering chroot mk_BLFS_TOOL.
+            if [ -x "${LFS}/sources/download_script" ]; then
+                log "Stage 02: Pre-fetching BLFS bootstrap tarballs (icu, curl, cmake, llvm, rust, git, wget, sudo)..."
+                (cd "${LFS}/sources" && JH_SRC_ARCHIVE="${LFS}/sources" bash ./download_script) || \
+                    die "Failed downloading BLFS bootstrap tarballs via ${LFS}/sources/download_script"
             fi
-            if getent group lfs >/dev/null 2>&1; then
-                groupdel lfs >/dev/null 2>&1 || true
+            # If Chapter 4 SETUP has not completed yet, ensure no stale lfs user/group or bin/lib/sbin symlinks block 401/402
+            if [ ! -f "${LFS}/jhalfs/mk_SETUP" ]; then
+                if id lfs >/dev/null 2>&1; then
+                    userdel -r lfs >/dev/null 2>&1 || true
+                fi
+                if getent group lfs >/dev/null 2>&1; then
+                    groupdel lfs >/dev/null 2>&1 || true
+                fi
+                rm -f "${LFS}/bin" "${LFS}/lib" "${LFS}/sbin"
             fi
-            rm -f "${LFS}/bin" "${LFS}/lib" "${LFS}/sbin"
+            log "Stage 02: Compiling base LFS Chapters 5-8 + BLFS bootstrap tools via jhalfs (~1.5h on i7-12700K)..."
+            su - "${_jhalfs_user}" -c "make -C '${LFS}/jhalfs'" || _jh_rc=$?
         fi
-        log "Stage 02: Compiling base LFS Chapters 5-8 + BLFS bootstrap tools via jhalfs (~1.5h on i7-12700K)..."
-        su - "${_jhalfs_user}" -c "make -C '${LFS}/jhalfs'" || _jh_rc=$?
+        rm -f "${_tmp_sudoers}"
+        [ "${_jh_rc}" -eq 0 ] || die "jhalfs base LFS build failed (exit ${_jh_rc}). Check ${LFS}/jhalfs/logs."
     fi
-    rm -f "${_tmp_sudoers}"
-    [ "${_jh_rc}" -eq 0 ] || die "jhalfs base LFS build failed (exit ${_jh_rc}). Check ${LFS}/jhalfs/logs."
 
     mount_vkfs
 
@@ -721,9 +725,9 @@ tmpfs /tmp tmpfs defaults,nosuid,nodev 0 0
 EOF
     fi
 
-    # Build a bootable x86_64 Seal Linux kernel (EFI stub + NVMe/AHCI/USB/ext4/squashfs/zram/simpledrm/virtio) if absent
-    if ! ls "${LFS}"/boot/vmlinuz-* >/dev/null 2>&1; then
-        log "Stage 02: Compiling bootable Linux kernel inside LFS chroot (-j${JOBS})..."
+    # Build a bootable x86_64 Seal Linux kernel (EFI stub + Wi-Fi/BT + NVMe/AHCI/USB/ext4/squashfs/zram/simpledrm/virtio) if absent or missing Wi-Fi drivers
+    if ! ls "${LFS}"/boot/vmlinuz-* >/dev/null 2>&1 || ! grep -q '^CONFIG_IWLWIFI=[ym]' "${LFS}"/boot/config-* 2>/dev/null; then
+        log "Stage 02: Compiling bootable Linux kernel (with Wi-Fi & Bluetooth hardware drivers) inside LFS chroot (-j${JOBS})..."
         lfs_chroot '
             set -eu
             KTAR="$(ls /sources/linux-*.tar.* 2>/dev/null | head -n 1)"
@@ -812,15 +816,28 @@ EOF
     lfs_chroot "
         set -eu
         cd /blfs_root
+        # Refresh packages.xml from instpkg.xml so already-installed packages (llvm, rust, cmake,
+        # icu, Stage 03 deps, etc.) get <inst-version> and are NEVER rebuilt redundantly!
+        xsltproc --stringparam installed-packages /var/lib/jhalfs/BLFS/instpkg.xml \
+            --stringparam lfs-full /blfs_root/lfs-xml/tmp/lfs-full.xml \
+            -o /blfs_root/packages.xml.tmp /blfs_root/xsl/gen_pkg_list.xsl \
+            /blfs_root/blfs-xml/tmp/blfs-full.xml
+        xmllint --postvalid --format -o /blfs_root/packages.xml /blfs_root/packages.xml.tmp
+        rm -f /blfs_root/packages.xml.tmp
+
         rm -rf /blfs_root/scripts /blfs_root/work
         yes 'yes' | ./gen_pkg_book.sh /var/lib/jhalfs/BLFS/instpkg.xml /blfs_root
         if [ -n '${_blfs_ver}' ] && [ -d /blfs_root/scripts ]; then
             find /blfs_root/scripts -maxdepth 1 -type f -exec sed -i 's|/patches/blfs/svn/|/patches/blfs/${_blfs_ver}/|g' {} +
         fi
-        mkdir -p /blfs_root/work
-        cd /blfs_root/work
-        ../gen-makefile.sh
-        make
+        if ls /blfs_root/scripts/* >/dev/null 2>&1; then
+            mkdir -p /blfs_root/work
+            cd /blfs_root/work
+            ../gen-makefile.sh
+            make
+        else
+            echo 'All requested BLFS targets are already installed.'
+        fi
     "
 }
 
