@@ -257,7 +257,7 @@ stage_host() {
                 diffutils findutils wget curl git ca-certificates \
                 libxml2-utils xsltproc docbook-xsl cmake meson ninja-build pkg-config \
                 libncurses-dev libssl-dev libx11-dev bc rsync parted dosfstools e2fsprogs \
-                xorriso grub-pc-bin grub-efi-amd64-bin mtools squashfs-tools </dev/null
+                xorriso grub-pc-bin grub-efi-amd64-bin mtools squashfs-tools cpio </dev/null
         elif command -v dnf >/dev/null 2>&1; then
             log "Stage 00: Installing Fedora/RHEL host build dependencies (dnf)..."
             run_cmd dnf install -y \
@@ -837,8 +837,11 @@ Session=plasma
 DisplayServer=wayland
 GreeterEnvironment=QT_WAYLAND_SHELL_INTEGRATION=layer-shell
 
+[Users]
+DefaultPath=/usr/local/bin:/usr/bin:/bin:/opt/kf6/bin:/opt/qt6/bin:/opt/rustc/bin
+
 [Wayland]
-CompositorCommand=kwin_wayland --drm --no-lockscreen --no-global-shortcuts --locale1
+CompositorCommand=/opt/kf6/bin/kwin_wayland --drm --no-lockscreen --no-global-shortcuts --locale1
 EOF
         lfs_chroot '
             set -eu
