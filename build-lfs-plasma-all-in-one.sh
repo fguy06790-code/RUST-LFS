@@ -12736,18 +12736,34 @@ SYS_RE = re.compile(
 )
 LDAP_RE = re.compile(r"^\s*ldapsearch\b")
 
-WGET_FALLBACK_SNIPPET = r'''# [seal-mirror-fallback] Retry failed/429/404 wget downloads against official BLFS mirrors
+WGET_FALLBACK_SNIPPET = r'''# [seal-mirror-fallback] Retry failed/429/404/HTML-interstitial wget downloads against official BLFS mirrors
+_seal_is_html_bogus() {
+    case "$1" in
+        *.html|*.htm) return 1 ;;
+    esac
+    [ -f "$1" ] || return 0
+    if head -c 512 "$1" 2>/dev/null | grep -qiE '<!doctype html|<html'; then
+        return 0
+    fi
+    return 1
+}
 wget() {
-    command wget "$@" && return 0
     local _url="" _arg _file _first _ver="${SEAL_BLFS_VER:-13.1}" _m
     for _arg in "$@"; do
         case "$_arg" in
             http://*|https://*|ftp://*) _url="$_arg" ;;
         esac
     done
-    [ -n "$_url" ] || return 1
     _file="${_url##*/}"
     _file="${_file%%\?*}"
+    if command wget "$@"; then
+        if [ -z "$_file" ] || ! _seal_is_html_bogus "$_file"; then
+            return 0
+        fi
+        echo "[seal-mirror-fallback] $_file looks like an HTML page, discarding & trying official BLFS ${_ver} mirrors..." >&2
+        rm -f "$_file"
+    fi
+    [ -n "$_url" ] || return 1
     _first="$(printf '%s' "$_file" | cut -c1 | tr 'A-Z' 'a-z')"
     echo "[seal-mirror-fallback] primary wget failed for $_file; trying official BLFS ${_ver} mirrors..." >&2
     for _m in \
@@ -12757,13 +12773,15 @@ wget() {
         "https://ftp.lfs-matrix.net/pub/blfs/${_ver}/${_first}/${_file}" \
         "https://www.linuxfromscratch.org/patches/blfs/${_ver}/${_file}" \
         "https://www.linuxfromscratch.org/blfs/downloads/${_ver}-systemd/${_file}"; do
-        if command wget -T 30 -t 2 -O "$_file" "$_m"; then
+        if command wget -T 30 -t 2 -O "$_file" "$_m" && ! _seal_is_html_bogus "$_file"; then
             return 0
         fi
         rm -f "$_file"
     done
     if command -v curl >/dev/null 2>&1; then
-        curl -fL --retry 3 -A "Mozilla/5.0" -o "$_file" "$_url" && return 0
+        if curl -fL --retry 3 -A "Mozilla/5.0" -o "$_file" "$_url" && ! _seal_is_html_bogus "$_file"; then
+            return 0
+        fi
         rm -f "$_file"
     fi
     return 1
@@ -12928,7 +12946,7 @@ def set_winsize(fd: int, src_fd: int) -> None:
 
 
 def run_wrapped(cmd: list[str]) -> int:
-    for p in (ERROR_PATH,):
+    for p in (LOG_PATH, STATUS_PATH, ERROR_PATH):
         try:
             os.remove(p)
         except OSError:
@@ -12940,6 +12958,10 @@ def run_wrapped(cmd: list[str]) -> int:
     last_status_ts = 0.0
     detected_err = None
 
+    log_f = open(LOG_PATH, "w", encoding="utf-8", buffering=1)
+    log_f.write(f"=== Seal Live Terminal Started: {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
+    log_f.write(f"=== Command: {' '.join(cmd)} ===\n")
+
     master_fd, slave_fd = pty.openpty()
     stdin_is_tty = os.isatty(sys.stdin.fileno())
     if stdin_is_tty:
@@ -12947,6 +12969,7 @@ def run_wrapped(cmd: list[str]) -> int:
 
     pid = os.fork()
     if pid == 0:
+        log_f.close()
         os.setsid()
         fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
         os.dup2(slave_fd, 0)
@@ -12966,10 +12989,6 @@ def run_wrapped(cmd: list[str]) -> int:
             set_winsize(master_fd, sys.stdin.fileno())
 
         signal.signal(signal.SIGWINCH, on_winch)
-
-    log_f = open(LOG_PATH, "w", encoding="utf-8", buffering=1)
-    log_f.write(f"=== Seal Live Terminal Started: {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
-    log_f.write(f"=== Command: {' '.join(cmd)} ===\n")
 
     write_status({
         "state": "running",
