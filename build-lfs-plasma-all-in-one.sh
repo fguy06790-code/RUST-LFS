@@ -817,7 +817,9 @@ stage_plasma() {
     # bluedevil, plasma-pa, plasma-nm, kinfocenter, sddm-kcm, kscreenlocker, plasma-disks,
     # plasma-firewall, plasma-systemmonitor, polkit-kde-agent-1, xdg-desktop-portal-kde, spectacle,
     # kmenuedit, print-manager, etc.). Selecting `plasma-post-install` builds all 58 in order!
-    blfs_build_targets "Stage 04" \
+    # Build leptonica first (required by tesseract for Spectacle OCR; missing from BLFS 13.1 tesseract XML deps)
+    blfs_build_targets "Stage 04a (Plasma prereqs)" leptonica
+    blfs_build_targets "Stage 04b (Plasma 6 + Apps)" \
         kf6-intro kf6-frameworks breeze-icons plasma-post-install \
         sddm konsole dolphin kate
 
