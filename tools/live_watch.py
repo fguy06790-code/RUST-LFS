@@ -97,7 +97,7 @@ def set_winsize(fd: int, src_fd: int) -> None:
 
 
 def run_wrapped(cmd: list[str]) -> int:
-    for p in (ERROR_PATH,):
+    for p in (LOG_PATH, STATUS_PATH, ERROR_PATH):
         try:
             os.remove(p)
         except OSError:
@@ -109,6 +109,10 @@ def run_wrapped(cmd: list[str]) -> int:
     last_status_ts = 0.0
     detected_err = None
 
+    log_f = open(LOG_PATH, "w", encoding="utf-8", buffering=1)
+    log_f.write(f"=== Seal Live Terminal Started: {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
+    log_f.write(f"=== Command: {' '.join(cmd)} ===\n")
+
     master_fd, slave_fd = pty.openpty()
     stdin_is_tty = os.isatty(sys.stdin.fileno())
     if stdin_is_tty:
@@ -116,6 +120,7 @@ def run_wrapped(cmd: list[str]) -> int:
 
     pid = os.fork()
     if pid == 0:
+        log_f.close()
         os.setsid()
         fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
         os.dup2(slave_fd, 0)
@@ -135,10 +140,6 @@ def run_wrapped(cmd: list[str]) -> int:
             set_winsize(master_fd, sys.stdin.fileno())
 
         signal.signal(signal.SIGWINCH, on_winch)
-
-    log_f = open(LOG_PATH, "w", encoding="utf-8", buffering=1)
-    log_f.write(f"=== Seal Live Terminal Started: {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
-    log_f.write(f"=== Command: {' '.join(cmd)} ===\n")
 
     write_status({
         "state": "running",
