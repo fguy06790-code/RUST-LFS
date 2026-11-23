@@ -37,6 +37,7 @@ EMBED_FILES = [
     ("seal/recipes/sealsettings/Sealfile", "seal/recipes/sealsettings/Sealfile", 0o644),
     ("seal/recipes/libernt-dlls/Sealfile", "seal/recipes/libernt-dlls/Sealfile", 0o644),
     ("seal/recipes/papirus-icon-theme/Sealfile", "seal/recipes/papirus-icon-theme/Sealfile", 0o644),
+    ("seal/recipes/wifi-firmware/Sealfile", "seal/recipes/wifi-firmware/Sealfile", 0o644),
     ("sealstore/Cargo.toml", "sealstore/Cargo.toml", 0o644),
     ("sealstore/src/main.rs", "sealstore/src/main.rs", 0o644),
     ("sealsettings/Cargo.toml", "sealsettings/Cargo.toml", 0o644),
@@ -44,6 +45,7 @@ EMBED_FILES = [
     ("lfs-pkg/seal-settings.desktop", "lfs-pkg/seal-settings.desktop", 0o644),
     ("lfs-pkg/libernt-dlls.sh", "lfs-pkg/libernt-dlls.sh", 0o755),
     ("lfs-pkg/papirus-icons.sh", "lfs-pkg/papirus-icons.sh", 0o755),
+    ("lfs-pkg/wifi-firmware.sh", "lfs-pkg/wifi-firmware.sh", 0o755),
     ("sealinstall/Cargo.toml", "sealinstall/Cargo.toml", 0o644),
     ("sealinstall/src/main.rs", "sealinstall/src/main.rs", 0o644),
     ("sealinstall/src/config.rs", "sealinstall/src/config.rs", 0o644),
@@ -733,6 +735,11 @@ EOF
             for opt in EFI EFI_STUB FB_EFI DRM DRM_SIMPLEDRM DRM_VIRTIO_GPU DRM_BOCHS DRM_QXL FRAMEBUFFER_CONSOLE \
                        BLK_DEV_NVME SATA_AHCI USB_XHCI_HCD USB_STORAGE BLK_DEV_LOOP BLK_DEV_SR \
                        VIRTIO_PCI VIRTIO_BLK VIRTIO_SCSI VIRTIO_NET VIRTIO_CONSOLE \
+                       RFKILL WLAN CFG80211 MAC80211 WLAN_VENDOR_INTEL IWLWIFI IWLMVM IWLDVM \
+                       WLAN_VENDOR_REALTEK RTW88 RTW88_PCI RTW88_8822BE RTW88_8822CE RTW89 RTW89_PCI \
+                       WLAN_VENDOR_ATH ATH9K ATH10K ATH10K_PCI ATH11K ATH11K_PCI \
+                       WLAN_VENDOR_MEDIATEK MT76 MT7921E WLAN_VENDOR_BROADCOM BRCMFMAC \
+                       BT BT_RFCOMM BT_BNEP BT_HIDP BT_HCIBTUSB \
                        EXT4_FS VFAT_FS ISO9660_FS JOLIET ZISOFS SQUASHFS SQUASHFS_ZSTD OVERLAY_FS \
                        ZRAM ZRAM_BACKEND_ZSTD DEVTMPFS DEVTMPFS_MOUNT TMPFS BINFMT_MISC; do
                 ./scripts/config --enable "CONFIG_${opt}" || true
@@ -830,13 +837,13 @@ stage_deps() {
                                libdisplay-info, libxcvt, mesa (Wayland+Vulkan),
                                xwayland, xorg-server
   [Layer 3] Audio/Net/Plumb  : boost, ffmpeg, pipewire, wireplumber, gst10-plugins-base,
-                               libpwquality, libqalculate, taglib, libnl, NetworkManager,
-                               bluez, upower, udisks2, gtk3, sassc, xdotool
+                               libpwquality, libqalculate, taglib, libnl, wpa_supplicant, iw,
+                               NetworkManager, bluez, upower, udisks2, gtk3, sassc, xdotool
   [Layer 4] Qt6 & KDE Base   : qt6, extra-cmake-modules, phonon, polkit-qt, qca, qcoro,
                                plasma-wayland-protocols, kirigami-addons, pulseaudio-qt, rust
 EOF
 
-    _deps_targets="linux-pam shadow dbus polkit seatd cmake llvm libdrm wayland wayland-protocols xorg7-lib xorg7-app libxkbcommon libinput libdisplay-info libxcvt mesa xwayland xorg-server boost ffmpeg pipewire wireplumber gst10-plugins-base libpwquality libqalculate taglib libnl NetworkManager bluez upower udisks2 gtk3 sassc xdotool qt6 extra-cmake-modules phonon polkit-qt qca qcoro plasma-wayland-protocols kirigami-addons pulseaudio-qt"
+    _deps_targets="linux-pam shadow dbus polkit seatd cmake llvm libdrm wayland wayland-protocols xorg7-lib xorg7-app libxkbcommon libinput libdisplay-info libxcvt mesa xwayland xorg-server boost ffmpeg pipewire wireplumber gst10-plugins-base libpwquality libqalculate taglib libnl wpa_supplicant iw NetworkManager bluez upower udisks2 gtk3 sassc xdotool qt6 extra-cmake-modules phonon polkit-qt qca qcoro plasma-wayland-protocols kirigami-addons pulseaudio-qt"
     if [ "${WITH_RUST_LFS}" = "1" ] || [ "${WITH_PELOADER}" = "1" ]; then
         _deps_targets="${_deps_targets} rust"
     fi
@@ -929,7 +936,7 @@ EOF
             printf "%%wheel ALL=(ALL:ALL) NOPASSWD: ALL\n" > /etc/sudoers.d/10-seal-wheel
             chmod 0440 /etc/sudoers.d/10-seal-wheel
             if [ "${LFS_INIT}" = "systemd" ]; then
-                systemctl enable dbus NetworkManager bluetooth sddm || true
+                systemctl enable dbus NetworkManager wpa_supplicant bluetooth sddm || true
             fi
         '
     fi
@@ -950,6 +957,8 @@ EOF
         DESTDIR="${LFS}" PREFIX="/usr" sh "${LFS}/opt/src/lfs-peloader/branding/install-branding.sh"
         DESTDIR="${LFS}" PREFIX="/usr" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/papirus-icons.sh" || \
             warn "Papirus icon download skipped/failed; run /usr/share/seal/papirus-icons.sh later."
+        DESTDIR="${LFS}" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/wifi-firmware.sh" || \
+            warn "Wi-Fi firmware download skipped/failed; run /usr/share/seal/wifi-firmware.sh later."
     fi
     log "Stage 04 complete."
 }
@@ -989,6 +998,7 @@ fi
 cp -a "${SRC_ROOT}/seal/recipes/." "${DESTDIR}${PREFIX}/share/seal/recipes/"
 install -vm755 "${SRC_ROOT}/lfs-pkg/libernt-dlls.sh" "${DESTDIR}${PREFIX}/share/seal/libernt-dlls.sh"
 install -vm755 "${SRC_ROOT}/lfs-pkg/papirus-icons.sh" "${DESTDIR}${PREFIX}/share/seal/papirus-icons.sh"
+install -vm755 "${SRC_ROOT}/lfs-pkg/wifi-firmware.sh" "${DESTDIR}${PREFIX}/share/seal/wifi-firmware.sh"
 
 # Self-register core Seal tools in /var/lib/seal/db when installing live into /
 if [ -z "${DESTDIR}" ] && [ -x "${PREFIX}/bin/seal" ]; then

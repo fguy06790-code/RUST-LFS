@@ -58,7 +58,7 @@ fn print_help() {
     println!("        panels: display | audio | network | bluetooth | power | appearance | keyboard | datetime | users | sddm | about");
     println!("    seal-settings display [list|set|scale|rotate|primary|enable|disable|brightness|nightlight|gui]");
     println!("    seal-settings audio [status|volume <0-150%>|mute|gui]");
-    println!("    seal-settings network [status|scan|connect <ssid> <pass>|gui]");
+    println!("    seal-settings network [status|wifi <on|off>|scan|connect <ssid> <pass>|saved|forget <name>|gui]");
     println!("    seal-settings bluetooth [status|on|off|scan|gui]");
     println!("    seal-settings power [status|profile <performance|balanced|power-saver>|gui]");
     println!("    seal-settings appearance [status|icons <theme>|rice-reset|baloo <on|off>|gui]");
@@ -451,6 +451,22 @@ fn cmd_network(args: &[String]) -> i32 {
             eprintln!("seal-settings: NetworkManager (`nmcli`) not installed.");
             1
         }
+        "wifi" => {
+            let mode = args.get(1).map(|s| s.as_str()).unwrap_or("status");
+            if !has_cmd("nmcli") {
+                eprintln!("seal-settings: NetworkManager (`nmcli`) not installed.");
+                return 1;
+            }
+            match mode {
+                "on" | "enable" => run_cmd("nmcli", &["radio", "wifi", "on"]),
+                "off" | "disable" => run_cmd("nmcli", &["radio", "wifi", "off"]),
+                "status" => run_cmd("nmcli", &["radio", "wifi"]),
+                _ => {
+                    eprintln!("Usage: seal-settings network wifi <on|off|status>");
+                    2
+                }
+            }
+        }
         "connect" => {
             if args.len() < 3 {
                 eprintln!("Usage: seal-settings network connect <SSID> <password>");
@@ -465,9 +481,27 @@ fn cmd_network(args: &[String]) -> i32 {
             eprintln!("seal-settings: NetworkManager (`nmcli`) not installed.");
             1
         }
+        "saved" | "connections" => {
+            if has_cmd("nmcli") {
+                return run_cmd("nmcli", &["connection", "show"]);
+            }
+            eprintln!("seal-settings: NetworkManager (`nmcli`) not installed.");
+            1
+        }
+        "forget" | "delete" => {
+            let Some(name) = args.get(1) else {
+                eprintln!("Usage: seal-settings network forget <connection-name>");
+                return 2;
+            };
+            if has_cmd("nmcli") {
+                return run_cmd("nmcli", &["connection", "delete", name]);
+            }
+            eprintln!("seal-settings: NetworkManager (`nmcli`) not installed.");
+            1
+        }
         "gui" => cmd_gui(Some("network")),
         _ => {
-            eprintln!("Usage: seal-settings network [status|scan|connect <ssid> <pass>|gui]");
+            eprintln!("Usage: seal-settings network [status|wifi <on|off>|scan|connect <ssid> <pass>|saved|forget <name>|gui]");
             2
         }
     }

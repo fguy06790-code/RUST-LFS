@@ -1,0 +1,15 @@
+# Sealfile recipe: wifi-firmware (wireless-regdb + Linux Wi-Fi & Bluetooth firmware blobs)
+
+PKGNAME="wifi-firmware"
+PKGVER="20261019"
+PKGDESC="Official Linux wireless-regdb and Wi-Fi/Bluetooth hardware firmware (Intel, Realtek, Qualcomm, MediaTek, Broadcom)"
+DEPENDS=""
+
+build() {
+    : # Firmware blobs are architecture-independent binary data installed in package()
+}
+
+package() {
+    REPO_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}"
+    DESTDIR="${PKGDIR}" sh "${REPO_ROOT}/lfs-pkg/wifi-firmware.sh"
+}

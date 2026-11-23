@@ -150,7 +150,9 @@ deb ${DEBIAN_MIRROR} ${DEBIAN_SUITE} main contrib non-free-firmware
 deb ${DEBIAN_MIRROR} ${DEBIAN_SUITE}-updates main contrib non-free-firmware
 EOF
 
-BASE_PKGS="linux-image-amd64 live-boot systemd-sysv dbus network-manager sudo \
+BASE_PKGS="linux-image-amd64 live-boot systemd-sysv dbus network-manager wpasupplicant \
+iw rfkill wireless-regdb firmware-linux-free firmware-iwlwifi firmware-realtek \
+firmware-atheros firmware-misc-nonfree sudo \
 ca-certificates parted dosfstools e2fsprogs btrfs-progs rsync grub-common \
 grub-efi-amd64-bin systemd-zram-generator xz-utils zstd tar nano less procps kmod"
 
