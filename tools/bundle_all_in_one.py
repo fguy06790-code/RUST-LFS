@@ -162,7 +162,7 @@ set -eu
 : "${LFS:=/mnt/lfs}"
 : "${LFS_TGT:=x86_64-lfs-linux-gnu}"
 : "${LFS_INIT:=systemd}"          # systemd or sysv
-: "${KF6_PREFIX:=/usr}"
+: "${KF6_PREFIX:=/opt/kf6}"
 : "${QT6DIR:=/opt/qt6}"
 : "${PREFIX:=/usr}"
 : "${DESTDIR:=}"
@@ -887,18 +887,35 @@ EOF
             cp -a "${LFS_WORK}/blfs-book" "${LFS}/blfs_root/blfs-xml"
         fi
         mkdir -p "${LFS}/etc/profile.d"
-        cat > "${LFS}/etc/profile.d/qt6.sh" << EOF
-export QT6DIR="${QT6DIR}"
-export PATH="\${PATH}:${QT6DIR}/bin"
-export PKG_CONFIG_PATH="\${PKG_CONFIG_PATH:+:\${PKG_CONFIG_PATH}}:${QT6DIR}/lib/pkgconfig"
-export QT_PLUGIN_PATH="${QT6DIR}/plugins:${KF6_PREFIX}/lib/plugins"
-export QML2_IMPORT_PATH="${QT6DIR}/qml:${KF6_PREFIX}/lib/qml"
+        if [ ! -f "${LFS}/etc/profile.d/qt6.sh" ] || ! grep -q "pathappend" "${LFS}/etc/profile.d/qt6.sh" 2>/dev/null; then
+            cat > "${LFS}/etc/profile.d/qt6.sh" << 'EOF'
+# Begin /etc/profile.d/qt6.sh
+export QT6DIR=/opt/qt6
+pathappend $QT6DIR/bin                 PATH
+pathappend $QT6DIR/lib/pkgconfig       PKG_CONFIG_PATH
+pathappend /usr/lib/plugins            QT_PLUGIN_PATH
+pathappend $QT6DIR/plugins             QT_PLUGIN_PATH
+pathappend $QT6DIR/qml                 QML2_IMPORT_PATH
+# End /etc/profile.d/qt6.sh
 EOF
-        cat > "${LFS}/etc/profile.d/kf6.sh" << EOF
-export KF6_PREFIX="${KF6_PREFIX}"
-export XDG_DATA_DIRS="${KF6_PREFIX}/share:/usr/share"
-export XDG_CONFIG_DIRS="/etc/xdg"
+        fi
+        if [ ! -f "${LFS}/etc/profile.d/kf6.sh" ] || ! grep -q "${KF6_PREFIX}" "${LFS}/etc/profile.d/kf6.sh" 2>/dev/null; then
+            cat > "${LFS}/etc/profile.d/kf6.sh" << EOF
+# Begin /etc/profile.d/kf6.sh
+export KF6_PREFIX=${KF6_PREFIX}
+pathappend \$KF6_PREFIX/bin              PATH
+pathappend \$KF6_PREFIX/lib/pkgconfig    PKG_CONFIG_PATH
+pathappend \$KF6_PREFIX/etc/xdg          XDG_CONFIG_DIRS
+pathappend \$KF6_PREFIX/share            XDG_DATA_DIRS
+pathappend \$KF6_PREFIX/lib/plugins      QT_PLUGIN_PATH
+pathappend \$KF6_PREFIX/lib/plugins/kcms QT_PLUGIN_PATH
+pathappend \$KF6_PREFIX/lib/qml          QML2_IMPORT_PATH
+pathappend \$KF6_PREFIX/lib/python3.14/site-packages PYTHONPATH
+pathappend \$KF6_PREFIX/include          CPLUS_INCLUDE_PATH
+pathappend \$KF6_PREFIX/lib/gtk-3.0      GTK_PATH
+# End /etc/profile.d/kf6.sh
 EOF
+        fi
     fi
 
     # Build Linux-PAM + Shadow FIRST so /etc/pam.d/login and base PAM configs exist
@@ -929,13 +946,14 @@ EOF
 stage_plasma() {
     require_root
     log "Stage 04: Building KDE Frameworks 6, full Plasma 6 (incl. System Settings, KScreen Display, PowerDevil, BlueDevil, Audio/Net/Info KCMs), SDDM, Konsole, Dolphin, and Kate via BLFS 13.1..."
-    # Note: In BLFS 13.1, `plasma-build` builds all 75 Plasma 6.7.4 modules in dependency order
-    # (kwin, kwin-x11, plasma-workspace, plasma-desktop, systemsettings, kscreen, libkscreen, kgamma,
-    # powerdevil, bluedevil, plasma-pa, plasma-nm, kinfocenter, sddm-kcm, kscreenlocker, plasma-disks,
-    # plasma-firewall, plasma-systemmonitor, polkit-kde-agent-1, xdg-desktop-portal-kde, breeze,
-    # breeze-gtk, discover, spectacle, kmenuedit, etc.).
+    # Note: In BLFS 13.1 packages.xml, `plasma-build` is a container of 58 chained <module>s ending
+    # in `plasma-post-install` (kdecoration, libkscreen, libksysguard, breeze, breeze-gtk, kwin,
+    # kwin-x11, plasma-workspace, plasma-desktop, systemsettings, kscreen, kgamma, powerdevil,
+    # bluedevil, plasma-pa, plasma-nm, kinfocenter, sddm-kcm, kscreenlocker, plasma-disks,
+    # plasma-firewall, plasma-systemmonitor, polkit-kde-agent-1, xdg-desktop-portal-kde, spectacle,
+    # kmenuedit, print-manager, etc.). Selecting `plasma-post-install` builds all 58 in order!
     blfs_build_targets "Stage 04" \
-        kf6-intro kf6-frameworks breeze-icons plasma-build \
+        kf6-intro kf6-frameworks breeze-icons plasma-post-install \
         sddm konsole dolphin kate
 
     log "Stage 04: Configuring SDDM Wayland session, default user 'seal', & enabling desktop services (${LFS_INIT})..."
