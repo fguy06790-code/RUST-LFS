@@ -301,12 +301,12 @@ set default=0
 set timeout=5
 
 menuentry "Seal Linux 1.0 Live (KDE Plasma 6 + Papirus-Dark)" {
-    linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rw quiet splash
+    linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rw
     initrd /boot/initrd.img
 }
 
-menuentry "Seal Linux 1.0 Live (Verbose Console)" {
-    linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rw
+menuentry "Seal Linux 1.0 Live (Safe Graphics / nomodeset)" {
+    linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rw nomodeset
     initrd /boot/initrd.img
 }
 EOF

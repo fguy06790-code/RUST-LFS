@@ -6,7 +6,7 @@
 //   - Startup desktop widgets (Clock, CPU, Memory, Disk Usage) neatly aligned on the right
 
 var SEAL_ICON = "/usr/share/pixmaps/seal-logo.png";
-var SEAL_WALLPAPER = "/usr/share/wallpapers/SealLinux/";
+var SEAL_WALLPAPER = "/usr/share/wallpapers/SealLinux/contents/images/1920x1080.jpg";
 
 // 1. Apply Seal Linux wallpaper & add clean startup widgets to primary desktop
 var allDesktops = desktops();

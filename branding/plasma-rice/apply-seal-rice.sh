@@ -5,8 +5,10 @@
 
 set -eu
 
+export PATH="/opt/kf6/bin:/opt/qt6/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
 MARKER="${HOME}/.config/.seal-riced"
 LAYOUT_JS="/usr/share/seal/plasma-rice/seal-layout.js"
+WALLPAPER_IMG="/usr/share/wallpapers/SealLinux/contents/images/1920x1080.jpg"
 
 if [ "${1:-}" != "--reset" ] && [ -f "${MARKER}" ]; then
     exit 0
@@ -53,9 +55,10 @@ if command -v plasma-apply-icon-theme >/dev/null 2>&1; then
 fi
 
 # 2. Wait briefly for plasmashell D-Bus service on first login, then evaluate layout script
+_applied=0
 if [ -n "${QDBUS}" ] && [ -f "${LAYOUT_JS}" ]; then
     _tries=0
-    while [ "${_tries}" -lt 25 ]; do
+    while [ "${_tries}" -lt 45 ]; do
         if "${QDBUS}" org.kde.plasmashell /PlasmaShell >/dev/null 2>&1; then
             break
         fi
@@ -64,8 +67,12 @@ if [ -n "${QDBUS}" ] && [ -f "${LAYOUT_JS}" ]; then
     done
 
     if "${QDBUS}" org.kde.plasmashell /PlasmaShell >/dev/null 2>&1; then
-        "${QDBUS}" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$(cat "${LAYOUT_JS}")" >/dev/null 2>&1 || true
+        "${QDBUS}" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$(cat "${LAYOUT_JS}")" >/dev/null 2>&1 && _applied=1 || true
     fi
+fi
+
+if [ -f "${WALLPAPER_IMG}" ] && command -v plasma-apply-wallpaperimage >/dev/null 2>&1; then
+    plasma-apply-wallpaperimage "${WALLPAPER_IMG}" >/dev/null 2>&1 || true
 fi
 
 # Reconfigure KWin if running
@@ -73,5 +80,7 @@ if [ -n "${QDBUS}" ]; then
     "${QDBUS}" org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true
 fi
 
-mkdir -p "${HOME}/.config"
-touch "${MARKER}"
+if [ "${_applied}" = "1" ]; then
+    mkdir -p "${HOME}/.config"
+    touch "${MARKER}"
+fi

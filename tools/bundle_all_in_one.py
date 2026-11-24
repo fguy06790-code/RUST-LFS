@@ -738,7 +738,8 @@ EOF
             tar -xf "${KTAR}" -C /tmp/kbuild --strip-components=1
             cd /tmp/kbuild
             make defconfig
-            for opt in EFI EFI_STUB FB_EFI DRM DRM_SIMPLEDRM DRM_VIRTIO_GPU DRM_BOCHS DRM_QXL FRAMEBUFFER_CONSOLE \
+            for opt in EFI EFI_STUB FB_EFI SYSFB SYSFB_SIMPLEFB DRM DRM_SIMPLEDRM DRM_VIRTIO_GPU DRM_BOCHS DRM_QXL \
+                       DRM_VMWGFX DRM_VBOXVIDEO DRM_I915 DRM_AMDGPU DRM_NOUVEAU FRAMEBUFFER_CONSOLE \
                        BLK_DEV_NVME SATA_AHCI USB_XHCI_HCD USB_STORAGE BLK_DEV_LOOP BLK_DEV_SR \
                        VIRTIO_PCI VIRTIO_BLK VIRTIO_SCSI VIRTIO_NET VIRTIO_CONSOLE \
                        RFKILL WLAN CFG80211 MAC80211 WLAN_VENDOR_INTEL IWLWIFI IWLMVM IWLDVM \
@@ -962,21 +963,30 @@ stage_plasma() {
     if [ "${DRY_RUN}" = "1" ]; then
         printf '[dry-run] write %s/etc/sddm.conf.d/10-plasma-wayland.conf, create user seal, and enable dbus/NetworkManager/bluetooth/sddm\n' "${LFS}"
     else
+        # Remove default /etc/sddm.conf (which overrides /etc/sddm.conf.d/ and disables Autologin & /opt/kf6/bin PATH)
+        rm -f "${LFS}/etc/sddm.conf"
         mkdir -p "${LFS}/etc/sddm.conf.d"
         cat > "${LFS}/etc/sddm.conf.d/10-plasma-wayland.conf" << 'EOF'
 [Autologin]
 User=seal
 Session=plasma
+Relogin=false
 
-[General]
-DisplayServer=wayland
-GreeterEnvironment=QT_WAYLAND_SHELL_INTEGRATION=layer-shell
+[Theme]
+Current=breeze
 
 [Users]
 DefaultPath=/usr/local/bin:/usr/bin:/bin:/opt/kf6/bin:/opt/qt6/bin:/opt/rustc/bin
+MinimumUid=1000
+MaximumUid=60000
 
 [Wayland]
-CompositorCommand=/opt/kf6/bin/kwin_wayland --drm --no-lockscreen --no-global-shortcuts --locale1
+EnableHiDPI=true
+SessionDir=/usr/local/share/wayland-sessions,/usr/share/wayland-sessions
+
+[X11]
+EnableHiDPI=true
+SessionDir=/usr/local/share/xsessions,/usr/share/xsessions
 EOF
         lfs_chroot '
             set -eu

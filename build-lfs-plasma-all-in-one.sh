@@ -603,7 +603,8 @@ EOF
             tar -xf "${KTAR}" -C /tmp/kbuild --strip-components=1
             cd /tmp/kbuild
             make defconfig
-            for opt in EFI EFI_STUB FB_EFI DRM DRM_SIMPLEDRM DRM_VIRTIO_GPU DRM_BOCHS DRM_QXL FRAMEBUFFER_CONSOLE \
+            for opt in EFI EFI_STUB FB_EFI SYSFB SYSFB_SIMPLEFB DRM DRM_SIMPLEDRM DRM_VIRTIO_GPU DRM_BOCHS DRM_QXL \
+                       DRM_VMWGFX DRM_VBOXVIDEO DRM_I915 DRM_AMDGPU DRM_NOUVEAU FRAMEBUFFER_CONSOLE \
                        BLK_DEV_NVME SATA_AHCI USB_XHCI_HCD USB_STORAGE BLK_DEV_LOOP BLK_DEV_SR \
                        VIRTIO_PCI VIRTIO_BLK VIRTIO_SCSI VIRTIO_NET VIRTIO_CONSOLE \
                        RFKILL WLAN CFG80211 MAC80211 WLAN_VENDOR_INTEL IWLWIFI IWLMVM IWLDVM \
@@ -827,21 +828,30 @@ stage_plasma() {
     if [ "${DRY_RUN}" = "1" ]; then
         printf '[dry-run] write %s/etc/sddm.conf.d/10-plasma-wayland.conf, create user seal, and enable dbus/NetworkManager/bluetooth/sddm\n' "${LFS}"
     else
+        # Remove default /etc/sddm.conf (which overrides /etc/sddm.conf.d/ and disables Autologin & /opt/kf6/bin PATH)
+        rm -f "${LFS}/etc/sddm.conf"
         mkdir -p "${LFS}/etc/sddm.conf.d"
         cat > "${LFS}/etc/sddm.conf.d/10-plasma-wayland.conf" << 'EOF'
 [Autologin]
 User=seal
 Session=plasma
+Relogin=false
 
-[General]
-DisplayServer=wayland
-GreeterEnvironment=QT_WAYLAND_SHELL_INTEGRATION=layer-shell
+[Theme]
+Current=breeze
 
 [Users]
 DefaultPath=/usr/local/bin:/usr/bin:/bin:/opt/kf6/bin:/opt/qt6/bin:/opt/rustc/bin
+MinimumUid=1000
+MaximumUid=60000
 
 [Wayland]
-CompositorCommand=/opt/kf6/bin/kwin_wayland --drm --no-lockscreen --no-global-shortcuts --locale1
+EnableHiDPI=true
+SessionDir=/usr/local/share/wayland-sessions,/usr/share/wayland-sessions
+
+[X11]
+EnableHiDPI=true
+SessionDir=/usr/local/share/xsessions,/usr/share/xsessions
 EOF
         lfs_chroot '
             set -eu
@@ -13773,7 +13783,7 @@ __LFS_AIO_EOF__
 //   - Startup desktop widgets (Clock, CPU, Memory, Disk Usage) neatly aligned on the right
 
 var SEAL_ICON = "/usr/share/pixmaps/seal-logo.png";
-var SEAL_WALLPAPER = "/usr/share/wallpapers/SealLinux/";
+var SEAL_WALLPAPER = "/usr/share/wallpapers/SealLinux/contents/images/1920x1080.jpg";
 
 // 1. Apply Seal Linux wallpaper & add clean startup widgets to primary desktop
 var allDesktops = desktops();
@@ -13906,8 +13916,10 @@ __LFS_AIO_EOF__
 
 set -eu
 
+export PATH="/opt/kf6/bin:/opt/qt6/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
 MARKER="${HOME}/.config/.seal-riced"
 LAYOUT_JS="/usr/share/seal/plasma-rice/seal-layout.js"
+WALLPAPER_IMG="/usr/share/wallpapers/SealLinux/contents/images/1920x1080.jpg"
 
 if [ "${1:-}" != "--reset" ] && [ -f "${MARKER}" ]; then
     exit 0
@@ -13954,9 +13966,10 @@ if command -v plasma-apply-icon-theme >/dev/null 2>&1; then
 fi
 
 # 2. Wait briefly for plasmashell D-Bus service on first login, then evaluate layout script
+_applied=0
 if [ -n "${QDBUS}" ] && [ -f "${LAYOUT_JS}" ]; then
     _tries=0
-    while [ "${_tries}" -lt 25 ]; do
+    while [ "${_tries}" -lt 45 ]; do
         if "${QDBUS}" org.kde.plasmashell /PlasmaShell >/dev/null 2>&1; then
             break
         fi
@@ -13965,8 +13978,12 @@ if [ -n "${QDBUS}" ] && [ -f "${LAYOUT_JS}" ]; then
     done
 
     if "${QDBUS}" org.kde.plasmashell /PlasmaShell >/dev/null 2>&1; then
-        "${QDBUS}" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$(cat "${LAYOUT_JS}")" >/dev/null 2>&1 || true
+        "${QDBUS}" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$(cat "${LAYOUT_JS}")" >/dev/null 2>&1 && _applied=1 || true
     fi
+fi
+
+if [ -f "${WALLPAPER_IMG}" ] && command -v plasma-apply-wallpaperimage >/dev/null 2>&1; then
+    plasma-apply-wallpaperimage "${WALLPAPER_IMG}" >/dev/null 2>&1 || true
 fi
 
 # Reconfigure KWin if running
@@ -13974,8 +13991,10 @@ if [ -n "${QDBUS}" ]; then
     "${QDBUS}" org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true
 fi
 
-mkdir -p "${HOME}/.config"
-touch "${MARKER}"
+if [ "${_applied}" = "1" ]; then
+    mkdir -p "${HOME}/.config"
+    touch "${MARKER}"
+fi
 __LFS_AIO_EOF__
     chmod 755 "${_ees_dst}/branding/plasma-rice/apply-seal-rice.sh"
     mkdir -p "${_ees_dst}/branding/plasma-rice"
@@ -14507,12 +14526,12 @@ set default=0
 set timeout=5
 
 menuentry "Seal Linux 1.0 Live (KDE Plasma 6 + Papirus-Dark)" {
-    linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rw quiet splash
+    linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rw
     initrd /boot/initrd.img
 }
 
-menuentry "Seal Linux 1.0 Live (Verbose Console)" {
-    linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rw
+menuentry "Seal Linux 1.0 Live (Safe Graphics / nomodeset)" {
+    linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rw nomodeset
     initrd /boot/initrd.img
 }
 EOF
