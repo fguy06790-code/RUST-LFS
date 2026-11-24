@@ -6,6 +6,7 @@
 set -eu
 
 export PATH="/opt/kf6/bin:/opt/qt6/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
+export XDG_DATA_DIRS="/opt/kf6/share:/usr/local/share:/usr/share${XDG_DATA_DIRS:+:${XDG_DATA_DIRS}}"
 MARKER="${HOME}/.config/.seal-riced"
 LAYOUT_JS="/usr/share/seal/plasma-rice/seal-layout.js"
 WALLPAPER_IMG="/usr/share/wallpapers/SealLinux/contents/images/1920x1080.jpg"
@@ -25,19 +26,30 @@ fi
 QDBUS=""
 if command -v qdbus6 >/dev/null 2>&1; then
     QDBUS="qdbus6"
-elif command -v qdbus-qt5 >/dev/null 2>&1; then
-    QDBUS="qdbus-qt5"
 elif command -v qdbus >/dev/null 2>&1; then
     QDBUS="qdbus"
+elif command -v qdbus-qt5 >/dev/null 2>&1; then
+    QDBUS="qdbus-qt5"
 fi
 
-# 1. Apply SealArctic dark theme, Papirus-Dark icons, Breeze Dark plasma theme, KWin blur, and macOS left-side window buttons
+# 1. Switch base look-and-feel to Breeze Dark, then overlay SealArctic colors & Papirus-Dark icons
+if command -v plasma-apply-lookandfeel >/dev/null 2>&1; then
+    plasma-apply-lookandfeel -a org.kde.breezedark.desktop >/dev/null 2>&1 || true
+fi
+if command -v plasma-apply-desktoptheme >/dev/null 2>&1; then
+    plasma-apply-desktoptheme breeze-dark >/dev/null 2>&1 || true
+fi
+if command -v plasma-apply-colorscheme >/dev/null 2>&1; then
+    plasma-apply-colorscheme SealArctic >/dev/null 2>&1 || true
+fi
+
 if [ -n "${KWRITE}" ]; then
     "${KWRITE}" --file kdeglobals --group General --key ColorScheme SealArctic
     "${KWRITE}" --file kdeglobals --group General --key AccentColor "56,189,248"
     "${KWRITE}" --file kdeglobals --group Icons --key Theme Papirus-Dark
     "${KWRITE}" --file kdeglobals --group KDE --key AnimationDurationFactor 0.5
     "${KWRITE}" --file baloofilerc --group "Basic Settings" --key Indexing-Enabled false
+    "${KWRITE}" --file plasma-welcomerc --group General --key LastSeenVersion "6.7.4"
     "${KWRITE}" --file plasmarc --group Theme --key name breeze-dark
     "${KWRITE}" --file kwinrc --group Plugins --key blurEnabled true
     "${KWRITE}" --file kwinrc --group Plugins --key contrastEnabled true
@@ -47,9 +59,6 @@ if [ -n "${KWRITE}" ]; then
     "${KWRITE}" --file kwinrc --group "org.kde.kdecoration2" --key BorderSize "None"
 fi
 
-if command -v plasma-apply-colorscheme >/dev/null 2>&1; then
-    plasma-apply-colorscheme SealArctic >/dev/null 2>&1 || true
-fi
 if command -v plasma-apply-icon-theme >/dev/null 2>&1; then
     plasma-apply-icon-theme Papirus-Dark >/dev/null 2>&1 || true
 fi
@@ -67,6 +76,7 @@ if [ -n "${QDBUS}" ] && [ -f "${LAYOUT_JS}" ]; then
     done
 
     if "${QDBUS}" org.kde.plasmashell /PlasmaShell >/dev/null 2>&1; then
+        sleep 2
         "${QDBUS}" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$(cat "${LAYOUT_JS}")" >/dev/null 2>&1 && _applied=1 || true
     fi
 fi
