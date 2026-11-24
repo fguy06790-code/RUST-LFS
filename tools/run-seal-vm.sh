@@ -35,7 +35,7 @@ cp -f "${OVMF_VARS}" "${VARS_COPY}"
 
 KVM_ARGS=""
 if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
-    KVM_ARGS="-enable-kvm"
+    KVM_ARGS="-enable-kvm -cpu host"
 fi
 
 echo "==> Launching Seal Linux 1.0 UEFI VM (RAM=${MEM}, CPUs=${CPUS}, VGA=${VGA})"

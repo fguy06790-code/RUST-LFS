@@ -31,7 +31,9 @@ fn main() {
         "network" | "wifi" | "net" => cmd_network(&args[2..]),
         "bluetooth" | "bt" => cmd_bluetooth(&args[2..]),
         "power" | "battery" => cmd_power(&args[2..]),
-        "appearance" | "theme" | "icons" => cmd_appearance(&args[2..]),
+        "customize" | "appearance" | "theme" | "icons" | "widgets" | "dock" | "browser" => {
+            cmd_appearance(&args[2..])
+        }
         "system" | "sys" | "time" | "keyboard" | "hostname" => cmd_system(&args[2..]),
         "bootloader" | "boot" => cmd_bootloader(&args[2..]),
         "win32" | "peloader" => cmd_win32(&args[2..]),
@@ -61,7 +63,7 @@ fn print_help() {
     println!("    seal-settings network [status|wifi <on|off>|scan|connect <ssid> <pass>|saved|forget <name>|gui]");
     println!("    seal-settings bluetooth [status|on|off|scan|gui]");
     println!("    seal-settings power [status|profile <performance|balanced|power-saver>|gui]");
-    println!("    seal-settings appearance [status|icons <theme>|rice-reset|baloo <on|off>|gui]");
+    println!("    seal-settings customize [status|widgets <on|off|edit>|dock <bottom|left|right>|browser [app]|icons <theme>|rice-reset|baloo <on|off>|gui]");
     println!("    seal-settings system [status|hostname [name]|timezone [tz]|keyboard [layout]|disk|services]");
     println!("    seal-settings bootloader [status|timeout <sec>|default <idx>]");
     println!("    seal-settings win32 [status|install-libernt]");
@@ -618,19 +620,53 @@ fn cmd_power(args: &[String]) -> i32 {
 }
 
 // ---------------------------------------------------------------------------
-// Appearance, Papirus-Dark Icons, Arctic Rice & Baloo Indexer
+// Customize Desktop, Widgets, Dock, Default Browser & Appearance
 // ---------------------------------------------------------------------------
+
+fn find_qdbus() -> Option<&'static str> {
+    for c in &["/opt/qt6/bin/qdbus", "qdbus6", "qdbus", "qdbus-qt5"] {
+        if Path::new(c).is_file() || has_cmd(c) {
+            return Some(c);
+        }
+    }
+    None
+}
+
+fn eval_plasma_js(js: &str) -> i32 {
+    let Some(qdbus) = find_qdbus() else {
+        eprintln!("seal-settings: Qt qdbus not found.");
+        return 1;
+    };
+    run_cmd(
+        qdbus,
+        &[
+            "org.kde.plasmashell",
+            "/PlasmaShell",
+            "org.kde.PlasmaShell.evaluateScript",
+            js,
+        ],
+    )
+}
 
 fn cmd_appearance(args: &[String]) -> i32 {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
     match sub {
         "status" => {
-            println!("=== Appearance & Desktop Rice ===");
-            println!("  Color Scheme : SealArctic (Cyan/Frost Dark)");
-            println!("  Icon Theme   : Papirus-Dark (https://github.com/PapirusDevelopmentTeam/papirus-icon-theme)");
-            println!("  Desktop Rice : macOS Top Menu Bar + Floating Dock + Right Startup Widgets");
+            println!("=== Customize Desktop, Widgets, Dock & Default Browser ===");
+            println!("  Color Scheme    : SealArctic (Cyan/Frost Dark)");
+            println!("  Icon Theme      : Papirus-Dark");
+            println!("  Desktop Layout  : Top Menu Launcher + Centered Floating App Dock (Widgets optional)");
+            println!("  Default Browser : Google Chrome (google-chrome.desktop)");
             println!(
-                "  Papirus Path : {}",
+                "  Google Chrome   : {}",
+                if Path::new("/opt/google/chrome/chrome").is_file() || has_cmd("google-chrome") {
+                    "installed (/usr/bin/google-chrome)"
+                } else {
+                    "not installed (run /usr/share/seal/google-chrome.sh)"
+                }
+            );
+            println!(
+                "  Papirus Path    : {}",
                 if Path::new("/usr/share/icons/Papirus-Dark").is_dir() {
                     "installed (/usr/share/icons/Papirus-Dark)"
                 } else {
@@ -638,7 +674,7 @@ fn cmd_appearance(args: &[String]) -> i32 {
                 }
             );
             println!(
-                "  Logo Image   : {}",
+                "  Logo Image      : {}",
                 if Path::new("/usr/share/pixmaps/seal-logo.jpg").is_file() {
                     "/usr/share/pixmaps/seal-logo.jpg"
                 } else {
@@ -647,12 +683,141 @@ fn cmd_appearance(args: &[String]) -> i32 {
             );
             0
         }
+        "widgets" => {
+            let mode = args.get(1).map(|s| s.as_str()).unwrap_or("on");
+            match mode {
+                "on" | "add" | "enable" => {
+                    let js = r#"
+var allDesktops = desktops();
+if (allDesktops.length > 0) {
+    var d = allDesktops[0];
+    var olds = d.widgets();
+    for (var k = 0; k < olds.length; k++) { olds[k].remove(); }
+    var g = screenGeometry(d.screen);
+    var wx = Math.max(60, ((g && g.width) ? g.width : 1280) - 290);
+    try { d.addWidget("org.kde.plasma.analogclock", wx, 48, 240, 240); } catch (e) {}
+    try { d.addWidget("org.kde.plasma.systemmonitor.cpu", wx, 304, 240, 160); } catch (e) {}
+    try { d.addWidget("org.kde.plasma.systemmonitor.memory", wx, 480, 240, 160); } catch (e) {}
+    try { d.addWidget("org.kde.plasma.systemmonitor.diskusage", wx, 656, 240, 140); } catch (e) {}
+}
+"#;
+                    let rc = eval_plasma_js(js);
+                    if rc == 0 {
+                        println!("Enabled desktop widgets (Clock, CPU, Memory, Storage).");
+                    }
+                    rc
+                }
+                "off" | "remove" | "disable" | "clear" => {
+                    let js = r#"
+var allDesktops = desktops();
+for (var i = 0; i < allDesktops.length; i++) {
+    var ws = allDesktops[i].widgets();
+    for (var j = 0; j < ws.length; j++) {
+        ws[j].remove();
+    }
+}
+"#;
+                    let rc = eval_plasma_js(js);
+                    if rc == 0 {
+                        println!("Removed all desktop widgets.");
+                    }
+                    rc
+                }
+                "edit" | "explorer" => {
+                    let js = r#"
+var allDesktops = desktops();
+if (allDesktops.length > 0) {
+    allDesktops[0].showWidgetExplorer();
+}
+"#;
+                    eval_plasma_js(js)
+                }
+                _ => {
+                    eprintln!("Usage: seal-settings customize widgets <on|off|edit>");
+                    2
+                }
+            }
+        }
+        "dock" => {
+            let loc = args.get(1).map(|s| s.as_str()).unwrap_or("bottom");
+            match loc {
+                "bottom" | "left" | "right" => {
+                    let js = format!(
+                        "var ps = panels(); for (var i = 0; i < ps.length; i++) {{ if (ps[i].location !== 'top') {{ ps[i].location = '{}'; ps[i].floating = true; }} }}",
+                        loc
+                    );
+                    let rc = eval_plasma_js(&js);
+                    if rc == 0 {
+                        println!("Moved floating app dock to '{}'.", loc);
+                    }
+                    rc
+                }
+                "floating" | "full" => {
+                    let fl = if loc == "floating" { "true" } else { "false" };
+                    let lm = if loc == "floating" { "fit" } else { "fill" };
+                    let js = format!(
+                        "var ps = panels(); for (var i = 0; i < ps.length; i++) {{ if (ps[i].location !== 'top') {{ ps[i].floating = {}; ps[i].lengthMode = '{}'; }} }}",
+                        fl, lm
+                    );
+                    eval_plasma_js(&js)
+                }
+                _ => {
+                    eprintln!("Usage: seal-settings customize dock <bottom|left|right|floating|full>");
+                    2
+                }
+            }
+        }
+        "browser" => {
+            let desktop = args.get(1).map(|s| s.as_str()).unwrap_or("google-chrome.desktop");
+            let desk_file = if desktop.ends_with(".desktop") {
+                desktop.to_string()
+            } else {
+                format!("{}.desktop", desktop)
+            };
+            if let Ok(home) = env::var("HOME") {
+                let cfg_dir = format!("{}/.config", home);
+                let _ = fs::create_dir_all(&cfg_dir);
+                let mime = format!(
+                    "[Default Applications]\ntext/html={d}\napplication/xhtml+xml={d}\nx-scheme-handler/http={d}\nx-scheme-handler/https={d}\n",
+                    d = desk_file
+                );
+                let _ = fs::write(format!("{}/mimeapps.list", cfg_dir), mime);
+            }
+            let kwrite = if Path::new("/opt/kf6/bin/kwriteconfig6").is_file() {
+                "/opt/kf6/bin/kwriteconfig6"
+            } else if has_cmd("kwriteconfig6") {
+                "kwriteconfig6"
+            } else {
+                ""
+            };
+            if !kwrite.is_empty() {
+                let _ = run_cmd(
+                    kwrite,
+                    &[
+                        "--file",
+                        "kdeglobals",
+                        "--group",
+                        "General",
+                        "--key",
+                        "BrowserApplication",
+                        &desk_file,
+                    ],
+                );
+            }
+            if has_cmd("xdg-settings") {
+                let _ = run_cmd("xdg-settings", &["set", "default-web-browser", &desk_file]);
+            }
+            println!("Default web browser set to '{}'.", desk_file);
+            0
+        }
         "icons" => {
             let theme = args.get(1).map(|s| s.as_str()).unwrap_or("Papirus-Dark");
             if has_cmd("plasma-apply-icon-theme") {
                 return run_cmd("plasma-apply-icon-theme", &[theme]);
             }
-            let kwrite = if has_cmd("kwriteconfig6") {
+            let kwrite = if Path::new("/opt/kf6/bin/kwriteconfig6").is_file() {
+                "/opt/kf6/bin/kwriteconfig6"
+            } else if has_cmd("kwriteconfig6") {
                 "kwriteconfig6"
             } else if has_cmd("kwriteconfig5") {
                 "kwriteconfig5"
@@ -662,7 +827,22 @@ fn cmd_appearance(args: &[String]) -> i32 {
             };
             run_cmd(kwrite, &["--file", "kdeglobals", "--group", "Icons", "--key", "Theme", theme])
         }
-        "rice-reset" => {
+        "theme" => {
+            let mode = args.get(1).map(|s| s.as_str()).unwrap_or("dark");
+            let lnf = if mode == "light" {
+                "org.kde.breeze.desktop"
+            } else {
+                "org.kde.breezedark.desktop"
+            };
+            if Path::new("/opt/kf6/bin/plasma-apply-lookandfeel").is_file() {
+                return run_cmd("/opt/kf6/bin/plasma-apply-lookandfeel", &["-a", lnf]);
+            }
+            if has_cmd("plasma-apply-lookandfeel") {
+                return run_cmd("plasma-apply-lookandfeel", &["-a", lnf]);
+            }
+            1
+        }
+        "rice-reset" | "reset" => {
             let script = "/usr/share/seal/plasma-rice/apply-seal-rice.sh";
             if Path::new(script).is_file() {
                 return run_cmd("sh", &[script, "--reset"]);
@@ -673,7 +853,9 @@ fn cmd_appearance(args: &[String]) -> i32 {
         "baloo" => {
             let mode = args.get(1).map(|s| s.as_str()).unwrap_or("off");
             let val = if mode == "on" { "true" } else { "false" };
-            let kwrite = if has_cmd("kwriteconfig6") {
+            let kwrite = if Path::new("/opt/kf6/bin/kwriteconfig6").is_file() {
+                "/opt/kf6/bin/kwriteconfig6"
+            } else if has_cmd("kwriteconfig6") {
                 "kwriteconfig6"
             } else if has_cmd("kwriteconfig5") {
                 "kwriteconfig5"
@@ -692,7 +874,7 @@ fn cmd_appearance(args: &[String]) -> i32 {
         }
         "gui" => cmd_gui(Some("appearance")),
         _ => {
-            eprintln!("Usage: seal-settings appearance [status|icons <theme>|rice-reset|baloo <on|off>|gui]");
+            eprintln!("Usage: seal-settings customize [status|widgets <on|off|edit>|dock <bottom|left|right|floating|full>|browser [app]|icons <theme>|theme <dark|light>|rice-reset|baloo <on|off>|gui]");
             2
         }
     }
@@ -1016,7 +1198,7 @@ fn run_interactive_menu() {
         println!("  [3] Network & Wi-Fi (NetworkManager)");
         println!("  [4] Bluetooth");
         println!("  [5] Power, CPU Profile & zram Swap");
-        println!("  [6] Appearance (Papirus-Dark Icons, Arctic Rice, Baloo)");
+        println!("  [6] Customize Desktop (Widgets On/Off, App Dock, Default Browser, Theme, Icons)");
         println!("  [7] System (Hostname, Timezone, Keyboard, Storage, Services)");
         println!("  [8] SealBoot UEFI Bootloader (Default OS & Timeout)");
         println!("  [9] Windows .exe Compatibility (peloader & LiberNT DLLs)");
@@ -1069,7 +1251,7 @@ fn run_interactive_menu() {
             }
             "6" => {
                 let _ = cmd_appearance(&["status".into()]);
-                let sub = prompt("Action (enter=back, `icons Papirus-Dark`, `rice-reset`, `baloo on|off`, `gui`): ");
+                let sub = prompt("Action (enter=back, `widgets on|off|edit`, `dock bottom|left|right`, `browser google-chrome`, `icons Papirus-Dark`, `theme dark|light`, `rice-reset`, `gui`): ");
                 if !sub.is_empty() {
                     let parts: Vec<String> = sub.split_whitespace().map(|s| s.to_string()).collect();
                     let _ = cmd_appearance(&parts);

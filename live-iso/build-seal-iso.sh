@@ -209,6 +209,10 @@ install -vm755 "${ROOT_DIR}/sealinstall/target/release/sealinstall" "${CHROOT_DI
         "${CHROOT_DIR}/usr/share/seal/sealboot.efi"
 install -vm755 "${ROOT_DIR}/lfs-pkg/libernt-dlls.sh" "${CHROOT_DIR}/usr/share/seal/libernt-dlls.sh"
 install -vm755 "${ROOT_DIR}/lfs-pkg/papirus-icons.sh" "${CHROOT_DIR}/usr/share/seal/papirus-icons.sh"
+install -vm755 "${ROOT_DIR}/lfs-pkg/google-chrome.sh" "${CHROOT_DIR}/usr/share/seal/google-chrome.sh"
+if [ "${PROFILE}" = "plasma-lite" ]; then
+    DESTDIR="${CHROOT_DIR}" sh "${ROOT_DIR}/lfs-pkg/google-chrome.sh" || true
+fi
 install -vm755 "${ROOT_DIR}/peloader/target/release/peloader" "${CHROOT_DIR}/usr/bin/peloader"
 install -vm644 "${ROOT_DIR}/lfs-pkg/peloader-binfmt.conf" "${CHROOT_DIR}/usr/lib/binfmt.d/peloader.conf"
 cp -a "${ROOT_DIR}/seal/recipes/." "${CHROOT_DIR}/usr/share/seal/recipes/"

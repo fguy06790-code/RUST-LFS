@@ -38,6 +38,7 @@ EMBED_FILES = [
     ("seal/recipes/libernt-dlls/Sealfile", "seal/recipes/libernt-dlls/Sealfile", 0o644),
     ("seal/recipes/papirus-icon-theme/Sealfile", "seal/recipes/papirus-icon-theme/Sealfile", 0o644),
     ("seal/recipes/wifi-firmware/Sealfile", "seal/recipes/wifi-firmware/Sealfile", 0o644),
+    ("seal/recipes/google-chrome/Sealfile", "seal/recipes/google-chrome/Sealfile", 0o644),
     ("sealstore/Cargo.toml", "sealstore/Cargo.toml", 0o644),
     ("sealstore/src/main.rs", "sealstore/src/main.rs", 0o644),
     ("sealsettings/Cargo.toml", "sealsettings/Cargo.toml", 0o644),
@@ -46,6 +47,7 @@ EMBED_FILES = [
     ("lfs-pkg/libernt-dlls.sh", "lfs-pkg/libernt-dlls.sh", 0o755),
     ("lfs-pkg/papirus-icons.sh", "lfs-pkg/papirus-icons.sh", 0o755),
     ("lfs-pkg/wifi-firmware.sh", "lfs-pkg/wifi-firmware.sh", 0o755),
+    ("lfs-pkg/google-chrome.sh", "lfs-pkg/google-chrome.sh", 0o755),
     ("sealinstall/Cargo.toml", "sealinstall/Cargo.toml", 0o644),
     ("sealinstall/src/main.rs", "sealinstall/src/main.rs", 0o644),
     ("sealinstall/src/config.rs", "sealinstall/src/config.rs", 0o644),
@@ -93,6 +95,7 @@ EMBED_FILES = [
     ("branding/neofetch.conf", "branding/neofetch.conf", 0o644),
     ("branding/sealfetch.sh", "branding/sealfetch.sh", 0o755),
     ("branding/plasma-rice/metadata.json", "branding/plasma-rice/metadata.json", 0o644),
+    ("branding/plasma-rice/defaults", "branding/plasma-rice/defaults", 0o644),
     ("branding/plasma-rice/SealArctic.colors", "branding/plasma-rice/SealArctic.colors", 0o644),
     ("branding/plasma-rice/seal-layout.js", "branding/plasma-rice/seal-layout.js", 0o644),
     ("branding/plasma-rice/apply-seal-rice.sh", "branding/plasma-rice/apply-seal-rice.sh", 0o755),
@@ -1027,6 +1030,8 @@ EOF
             warn "Papirus icon download skipped/failed; run /usr/share/seal/papirus-icons.sh later."
         DESTDIR="${LFS}" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/wifi-firmware.sh" || \
             warn "Wi-Fi firmware download skipped/failed; run /usr/share/seal/wifi-firmware.sh later."
+        DESTDIR="${LFS}" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/google-chrome.sh" || \
+            warn "Google Chrome download skipped/failed; run /usr/share/seal/google-chrome.sh later."
     fi
     log "Stage 04 complete."
 }
@@ -1067,6 +1072,7 @@ cp -a "${SRC_ROOT}/seal/recipes/." "${DESTDIR}${PREFIX}/share/seal/recipes/"
 install -vm755 "${SRC_ROOT}/lfs-pkg/libernt-dlls.sh" "${DESTDIR}${PREFIX}/share/seal/libernt-dlls.sh"
 install -vm755 "${SRC_ROOT}/lfs-pkg/papirus-icons.sh" "${DESTDIR}${PREFIX}/share/seal/papirus-icons.sh"
 install -vm755 "${SRC_ROOT}/lfs-pkg/wifi-firmware.sh" "${DESTDIR}${PREFIX}/share/seal/wifi-firmware.sh"
+install -vm755 "${SRC_ROOT}/lfs-pkg/google-chrome.sh" "${DESTDIR}${PREFIX}/share/seal/google-chrome.sh"
 
 # Self-register core Seal tools in /var/lib/seal/db when installing live into /
 if [ -z "${DESTDIR}" ] && [ -x "${PREFIX}/bin/seal" ]; then

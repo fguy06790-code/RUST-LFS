@@ -1,0 +1,15 @@
+# Sealfile recipe: google-chrome (Official Google Chrome Stable x86_64 + Default Browser config)
+
+PKGNAME="google-chrome"
+PKGVER="stable"
+PKGDESC="Google Chrome Stable web browser configured as Seal Linux default browser"
+DEPENDS=""
+
+build() {
+    :
+}
+
+package() {
+    REPO_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}"
+    DESTDIR="${PKGDIR}" sh "${REPO_ROOT}/lfs-pkg/google-chrome.sh"
+}

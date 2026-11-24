@@ -92,7 +92,25 @@ if [ -f "${SCRIPT_DIR}/sealfetch.sh" ]; then
     fi
 fi
 
-# 4. KDE Plasma Rice (SealArctic colors + macOS floating dock + startup widgets + Seal menu icon)
+# 4. KDE Plasma Rice (native org.kde.seal.arctic LookAndFeel + Floating App Dock + Menu Launcher)
+LNF_REL="share/plasma/look-and-feel/org.kde.seal.arctic"
+install -vdm755 "${DESTDIR}${PREFIX}/${LNF_REL}/contents/layouts"
+cat > "${DESTDIR}${PREFIX}/${LNF_REL}/metadata.json" << 'EOF'
+{
+    "KPackageStructure": "Plasma/LookAndFeel",
+    "KPlugin": {
+        "Authors": [{ "Name": "Seal Linux" }],
+        "Comment": "Seal Linux Arctic Dark Desktop with Top Menu Launcher & Floating App Dock",
+        "Id": "org.kde.seal.arctic",
+        "License": "MIT",
+        "Name": "Seal Arctic"
+    }
+}
+EOF
+if [ -f "${SCRIPT_DIR}/plasma-rice/defaults" ]; then
+    install -vm644 "${SCRIPT_DIR}/plasma-rice/defaults" \
+        "${DESTDIR}${PREFIX}/${LNF_REL}/contents/defaults"
+fi
 if [ -f "${SCRIPT_DIR}/plasma-rice/SealArctic.colors" ]; then
     install -vm644 "${SCRIPT_DIR}/plasma-rice/SealArctic.colors" \
         "${DESTDIR}${PREFIX}/share/color-schemes/SealArctic.colors"
@@ -100,6 +118,8 @@ fi
 if [ -f "${SCRIPT_DIR}/plasma-rice/seal-layout.js" ]; then
     install -vm644 "${SCRIPT_DIR}/plasma-rice/seal-layout.js" \
         "${DESTDIR}${PREFIX}/share/seal/plasma-rice/seal-layout.js"
+    install -vm644 "${SCRIPT_DIR}/plasma-rice/seal-layout.js" \
+        "${DESTDIR}${PREFIX}/${LNF_REL}/contents/layouts/org.kde.plasma.desktop-layout.js"
 fi
 if [ -f "${SCRIPT_DIR}/plasma-rice/apply-seal-rice.sh" ]; then
     install -vm755 "${SCRIPT_DIR}/plasma-rice/apply-seal-rice.sh" \
@@ -109,6 +129,29 @@ if [ -f "${SCRIPT_DIR}/plasma-rice/seal-rice-setup.desktop" ]; then
     install -vm644 "${SCRIPT_DIR}/plasma-rice/seal-rice-setup.desktop" \
         "${DESTDIR}/etc/xdg/autostart/seal-rice-setup.desktop"
 fi
+
+# Mirror LookAndFeel, color-scheme, wallpaper, and icons into /opt/kf6 when BLFS KF6 is in /opt/kf6
+if [ -d "${DESTDIR}/opt/kf6/share" ]; then
+    install -vdm755 \
+        "${DESTDIR}/opt/kf6/${LNF_REL}" \
+        "${DESTDIR}/opt/kf6/share/color-schemes" \
+        "${DESTDIR}/opt/kf6/share/wallpapers" \
+        "${DESTDIR}/opt/kf6/etc/xdg/autostart"
+    cp -af "${DESTDIR}${PREFIX}/${LNF_REL}/." "${DESTDIR}/opt/kf6/${LNF_REL}/"
+    [ -f "${DESTDIR}${PREFIX}/share/color-schemes/SealArctic.colors" ] && \
+        cp -f "${DESTDIR}${PREFIX}/share/color-schemes/SealArctic.colors" "${DESTDIR}/opt/kf6/share/color-schemes/SealArctic.colors"
+    [ -d "${DESTDIR}${PREFIX}/share/wallpapers/SealLinux" ] && \
+        cp -af "${DESTDIR}${PREFIX}/share/wallpapers/SealLinux" "${DESTDIR}/opt/kf6/share/wallpapers/"
+    [ -f "${DESTDIR}/etc/xdg/autostart/seal-rice-setup.desktop" ] && \
+        cp -f "${DESTDIR}/etc/xdg/autostart/seal-rice-setup.desktop" "${DESTDIR}/opt/kf6/etc/xdg/autostart/seal-rice-setup.desktop"
+fi
+
+# Ensure systemd user session (plasmashell, kickoff launcher, dock) sees both /opt/kf6/share and /usr/share
+install -vdm755 "${DESTDIR}/etc/systemd/user.conf.d"
+cat > "${DESTDIR}/etc/systemd/user.conf.d/10-seal-env.conf" << 'EOF'
+[Manager]
+DefaultEnvironment="PATH=/usr/local/bin:/usr/bin:/bin:/opt/kf6/bin:/opt/qt6/bin:/opt/rustc/bin" "XDG_DATA_DIRS=/opt/kf6/share:/usr/local/share:/usr/share" "XDG_CONFIG_DIRS=/opt/kf6/etc/xdg:/etc/xdg"
+EOF
 
 # 5. OS metadata, login banner, and KDE System Settings -> "About This System"
 install -vm644 "${SCRIPT_DIR}/os-release" "${DESTDIR}/etc/os-release"
@@ -123,16 +166,39 @@ Variant=LFS + Lightweight KDE Plasma + Papirus-Dark + Rust (seal)
 EOF
 chmod 644 "${DESTDIR}/etc/xdg/kcm-about-distrorc"
 
-# System-wide default KDE icon theme -> Papirus-Dark (PapirusDevelopmentTeam/papirus-icon-theme)
+# System-wide default KDE LookAndFeel, Papirus-Dark icons, SealArctic dark colors, & Google Chrome default browser
 cat > "${DESTDIR}/etc/xdg/kdeglobals" << EOF
+[KDE]
+LookAndFeelPackage=org.kde.seal.arctic
+widgetStyle=Breeze
+
 [Icons]
 Theme=Papirus-Dark
 
 [General]
 ColorScheme=SealArctic
 AccentColor=56,189,248
+BrowserApplication=google-chrome.desktop
 EOF
 chmod 644 "${DESTDIR}/etc/xdg/kdeglobals"
+if [ -d "${DESTDIR}/opt/kf6/etc/xdg" ]; then
+    cp -f "${DESTDIR}/etc/xdg/kdeglobals" "${DESTDIR}/opt/kf6/etc/xdg/kdeglobals"
+fi
+cat > "${DESTDIR}/etc/xdg/plasmarc" << 'EOF'
+[Theme]
+name=breeze-dark
+EOF
+cat > "${DESTDIR}/etc/xdg/kwinrc" << 'EOF'
+[Plugins]
+blurEnabled=true
+contrastEnabled=true
+magiclampEnabled=true
+
+[org.kde.kdecoration2]
+ButtonsOnLeft=XIA
+ButtonsOnRight=M
+BorderSize=None
+EOF
 
 if [ -z "${DESTDIR}" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t "${PREFIX}/share/icons/hicolor" >/dev/null 2>&1 || true
