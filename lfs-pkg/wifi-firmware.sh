@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install official Linux Wi-Fi & Bluetooth hardware firmware + wireless-regdb
+# Install official Linux Wi-Fi, Bluetooth, & bare-metal GPU hardware firmware + wireless-regdb
 # into ${DESTDIR}/usr/lib/firmware for Seal Linux.
 #
 # Installs:
@@ -7,9 +7,10 @@
 #   - Wi-Fi & Bluetooth firmware from linux-firmware (Intel iwlwifi/ibt,
 #     Realtek rtw88/rtw89/rtlwifi/rtl_bt, Qualcomm ath10k/ath11k/ath12k/qca,
 #     MediaTek mediatek/mt76, Broadcom brcm)
+#   - Bare-metal GPU KMS/GSP firmware (AMD amdgpu/radeon, Intel i915/xe, NVIDIA nvidia)
 #
 # Usage:
-#   sh lfs-pkg/wifi-firmware.sh [--all] [--dry-run]
+#   sh lfs-pkg/wifi-firmware.sh [--all] [--no-gpu] [--dry-run]
 #   sudo DESTDIR=/mnt/lfs sh lfs-pkg/wifi-firmware.sh
 
 set -eu
@@ -21,14 +22,16 @@ LFW_VER="${LFW_VER:-20261019}"
 REGDB_URL="https://mirrors.edge.kernel.org/pub/software/network/wireless-regdb/wireless-regdb-${REGDB_VER}.tar.xz"
 LFW_URL="https://mirrors.edge.kernel.org/pub/linux/kernel/firmware/linux-firmware-${LFW_VER}.tar.xz"
 ALL_FIRMWARE=0
+WITH_GPU_FW="${WITH_GPU_FW:-1}"
 DRY_RUN="${DRY_RUN:-0}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --all)     ALL_FIRMWARE=1; shift ;;
+        --no-gpu)  WITH_GPU_FW=0; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help)
-            echo "Usage: [DESTDIR=/mnt/lfs] sh wifi-firmware.sh [--all] [--dry-run]"
+            echo "Usage: [DESTDIR=/mnt/lfs] sh wifi-firmware.sh [--all] [--no-gpu] [--dry-run]"
             exit 0
             ;;
         *)
@@ -38,10 +41,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-log() { printf '==> [wifi-fw] %s\n' "$*"; }
+log() { printf '==> [hw-fw] %s\n' "$*"; }
 
 if [ "${DRY_RUN}" = "1" ]; then
-    log "DRY-RUN: would install wireless-regdb ${REGDB_VER} + linux-firmware ${LFW_VER} (all=${ALL_FIRMWARE}) -> ${FW_DIR}"
+    log "DRY-RUN: would install wireless-regdb ${REGDB_VER} + linux-firmware ${LFW_VER} (all=${ALL_FIRMWARE}, gpu=${WITH_GPU_FW}) -> ${FW_DIR}"
     exit 0
 fi
 
@@ -70,34 +73,67 @@ tar -xf "${TMPDIR_FW}/regdb.tar.xz" -C "${TMPDIR_FW}"
 install -vm644 "${TMPDIR_FW}/wireless-regdb-${REGDB_VER}/regulatory.db" "${FW_DIR}/regulatory.db"
 install -vm644 "${TMPDIR_FW}/wireless-regdb-${REGDB_VER}/regulatory.db.p7s" "${FW_DIR}/regulatory.db.p7s"
 
-log "Downloading linux-firmware-${LFW_VER} (Wi-Fi & Bluetooth hardware blobs)..."
-fetch_file "${LFW_URL}" "${TMPDIR_FW}/linux-firmware.tar.xz"
+LFW_TAR="${TMPDIR_FW}/linux-firmware.tar.xz"
+if [ -n "${DESTDIR}" ] && [ -s "${DESTDIR}/sources/linux-firmware-${LFW_VER}.tar.xz" ]; then
+    log "Using cached ${DESTDIR}/sources/linux-firmware-${LFW_VER}.tar.xz..."
+    LFW_TAR="${DESTDIR}/sources/linux-firmware-${LFW_VER}.tar.xz"
+elif [ -s "/var/tmp/linux-firmware-${LFW_VER}.tar.xz" ]; then
+    log "Using cached /var/tmp/linux-firmware-${LFW_VER}.tar.xz..."
+    LFW_TAR="/var/tmp/linux-firmware-${LFW_VER}.tar.xz"
+else
+    log "Downloading linux-firmware-${LFW_VER} (Wi-Fi, Bluetooth & GPU hardware blobs)..."
+    fetch_file "${LFW_URL}" "/var/tmp/linux-firmware-${LFW_VER}.tar.xz"
+    LFW_TAR="/var/tmp/linux-firmware-${LFW_VER}.tar.xz"
+fi
 
 if [ "${ALL_FIRMWARE}" = "1" ]; then
     log "Extracting full linux-firmware archive -> ${FW_DIR}..."
-    tar -xf "${TMPDIR_FW}/linux-firmware.tar.xz" --strip-components=1 -C "${FW_DIR}"
+    tar -xf "${LFW_TAR}" --strip-components=1 -C "${FW_DIR}"
 else
-    log "Extracting Wi-Fi & Bluetooth firmware subsets -> ${FW_DIR}..."
+    log "Extracting Wi-Fi, Bluetooth & GPU (gpu=${WITH_GPU_FW}) firmware subsets -> ${FW_DIR}..."
     _prefix="linux-firmware-${LFW_VER}"
-    tar -xf "${TMPDIR_FW}/linux-firmware.tar.xz" -C "${TMPDIR_FW}" --wildcards --no-anchored \
-        "${_prefix}/iwlwifi*" \
-        "${_prefix}/intel/ibt*" \
-        "${_prefix}/rtw88/*" \
-        "${_prefix}/rtw89/*" \
-        "${_prefix}/rtlwifi/*" \
-        "${_prefix}/rtl_bt/*" \
-        "${_prefix}/ath10k/*" \
-        "${_prefix}/ath11k/*" \
-        "${_prefix}/ath12k/*" \
-        "${_prefix}/qca/*" \
-        "${_prefix}/brcm/*" \
-        "${_prefix}/mediatek/*" \
-        "${_prefix}/LICENCE.*" \
-        "${_prefix}/LICENSE.*" 2>/dev/null || true
+    if [ "${WITH_GPU_FW}" = "1" ]; then
+        tar -xf "${LFW_TAR}" -C "${TMPDIR_FW}" --wildcards --no-anchored \
+            "${_prefix}/iwlwifi*" \
+            "${_prefix}/intel/ibt*" \
+            "${_prefix}/rtw88/*" \
+            "${_prefix}/rtw89/*" \
+            "${_prefix}/rtlwifi/*" \
+            "${_prefix}/rtl_bt/*" \
+            "${_prefix}/ath10k/*" \
+            "${_prefix}/ath11k/*" \
+            "${_prefix}/ath12k/*" \
+            "${_prefix}/qca/*" \
+            "${_prefix}/brcm/*" \
+            "${_prefix}/mediatek/*" \
+            "${_prefix}/amdgpu/*" \
+            "${_prefix}/radeon/*" \
+            "${_prefix}/i915/*" \
+            "${_prefix}/xe/*" \
+            "${_prefix}/nvidia/*" \
+            "${_prefix}/LICENCE.*" \
+            "${_prefix}/LICENSE.*" 2>/dev/null || true
+    else
+        tar -xf "${LFW_TAR}" -C "${TMPDIR_FW}" --wildcards --no-anchored \
+            "${_prefix}/iwlwifi*" \
+            "${_prefix}/intel/ibt*" \
+            "${_prefix}/rtw88/*" \
+            "${_prefix}/rtw89/*" \
+            "${_prefix}/rtlwifi/*" \
+            "${_prefix}/rtl_bt/*" \
+            "${_prefix}/ath10k/*" \
+            "${_prefix}/ath11k/*" \
+            "${_prefix}/ath12k/*" \
+            "${_prefix}/qca/*" \
+            "${_prefix}/brcm/*" \
+            "${_prefix}/mediatek/*" \
+            "${_prefix}/LICENCE.*" \
+            "${_prefix}/LICENSE.*" 2>/dev/null || true
+    fi
     if [ -d "${TMPDIR_FW}/${_prefix}" ]; then
         cp -a "${TMPDIR_FW}/${_prefix}/." "${FW_DIR}/"
     fi
 fi
 
-log "Wi-Fi & Bluetooth firmware installed in ${FW_DIR}:"
+log "Hardware firmware installed in ${FW_DIR}:"
 du -sh "${FW_DIR}"

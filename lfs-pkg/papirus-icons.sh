@@ -65,9 +65,44 @@ if [ -f "${SRC_DIR}/LICENSE" ]; then
     install -vm644 "${SRC_DIR}/LICENSE" "${ICON_ROOT}/Papirus/LICENSE"
 fi
 
-if [ -z "${DESTDIR}" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
+# Ensure Papirus-Dark inherits full Papirus BEFORE breeze-dark so 16px/22px/24px apps,
+# categories, places, and mimetypes resolve to genuine Papirus icons instead of Breeze!
+if [ -f "${ICON_ROOT}/Papirus-Dark/index.theme" ]; then
+    sed -i 's/^Inherits=.*/Inherits=Papirus,breeze-dark,hicolor/' "${ICON_ROOT}/Papirus-Dark/index.theme"
+fi
+
+# Switch default Papirus blue folder symlinks to Arctic Cyan (`folder-cyan*`, `user-cyan*`)
+# to match the SealArctic modern desktop accent (#38bdf8)
+SEAL_FOLDER_COLOR="${SEAL_FOLDER_COLOR:-cyan}"
+if [ -n "${SEAL_FOLDER_COLOR}" ] && [ "${SEAL_FOLDER_COLOR}" != "blue" ]; then
+    echo "==> Applying Papirus '${SEAL_FOLDER_COLOR}' folder palette..."
+    for _pdir in "${ICON_ROOT}/Papirus"/*/places; do
+        [ -d "${_pdir}" ] || continue
+        for _lnk in "${_pdir}"/*.svg; do
+            [ -L "${_lnk}" ] || continue
+            _tgt="$(readlink "${_lnk}")"
+            case "${_tgt}" in
+                *-blue-*.svg|*-blue.svg)
+                    _new_tgt="$(printf '%s' "${_tgt}" | sed "s/-blue/-${SEAL_FOLDER_COLOR}/")"
+                    if [ -e "${_pdir}/${_new_tgt}" ]; then
+                        ln -sfn "${_new_tgt}" "${_lnk}"
+                    fi
+                    ;;
+            esac
+        done
+    done
+fi
+
+# Mirror symlinks into /opt/kf6/share/icons so all KF6/Plasma 6 components find Papirus directly
+if [ -d "${DESTDIR}/opt/kf6/share" ]; then
+    mkdir -p "${DESTDIR}/opt/kf6/share/icons"
+    ln -sfn "${PREFIX}/share/icons/Papirus" "${DESTDIR}/opt/kf6/share/icons/Papirus"
+    ln -sfn "${PREFIX}/share/icons/Papirus-Dark" "${DESTDIR}/opt/kf6/share/icons/Papirus-Dark"
+fi
+
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t "${ICON_ROOT}/Papirus" >/dev/null 2>&1 || true
     gtk-update-icon-cache -f -t "${ICON_ROOT}/Papirus-Dark" >/dev/null 2>&1 || true
 fi
 
-echo "==> Installed Papirus + Papirus-Dark icon themes to ${ICON_ROOT}"
+echo "==> Installed Papirus + Papirus-Dark (${SEAL_FOLDER_COLOR} folders) icon themes to ${ICON_ROOT}"

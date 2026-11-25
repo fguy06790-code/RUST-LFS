@@ -1,6 +1,7 @@
 #!/bin/sh
-# Applies the Seal Linux KDE Plasma rice (SealArctic colors, KWin blur + macOS-style
-# window buttons, custom Seal wallpaper, macOS floating dock, Seal menu logo, and startup widgets).
+# Applies the Seal Linux Modern KDE Plasma 6 rice (SealArctic colors, Inter + JetBrains Mono fonts,
+# Bibata-Modern-Ice cursors, Papirus-Dark cyan icons, KWin blur + sleek window outlines,
+# floating pill top bar + centered floating app dock).
 # Runs once per user on first login (re-run with `--reset` anytime to reapply).
 
 set -eu
@@ -15,7 +16,6 @@ if [ "${1:-}" != "--reset" ] && [ -f "${MARKER}" ]; then
     exit 0
 fi
 
-# Detect Plasma 6 vs Plasma 5 CLI tools
 KWRITE=""
 if command -v kwriteconfig6 >/dev/null 2>&1; then
     KWRITE="kwriteconfig6"
@@ -32,22 +32,36 @@ elif command -v qdbus-qt5 >/dev/null 2>&1; then
     QDBUS="qdbus-qt5"
 fi
 
-# 1. Switch base look-and-feel to Breeze Dark, then overlay SealArctic colors & Papirus-Dark icons
-if command -v plasma-apply-lookandfeel >/dev/null 2>&1; then
-    plasma-apply-lookandfeel -a org.kde.breezedark.desktop >/dev/null 2>&1 || true
-fi
 if command -v plasma-apply-desktoptheme >/dev/null 2>&1; then
     plasma-apply-desktoptheme breeze-dark >/dev/null 2>&1 || true
 fi
 if command -v plasma-apply-colorscheme >/dev/null 2>&1; then
     plasma-apply-colorscheme SealArctic >/dev/null 2>&1 || true
 fi
+if command -v plasma-apply-cursortheme >/dev/null 2>&1; then
+    plasma-apply-cursortheme Bibata-Modern-Ice >/dev/null 2>&1 || true
+fi
 
 if [ -n "${KWRITE}" ]; then
     "${KWRITE}" --file kdeglobals --group General --key ColorScheme SealArctic
     "${KWRITE}" --file kdeglobals --group General --key AccentColor "56,189,248"
+    "${KWRITE}" --file kdeglobals --group General --key BrowserApplication "google-chrome.desktop"
+    "${KWRITE}" --file kdeglobals --group General --key font "Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"
+    "${KWRITE}" --file kdeglobals --group General --key fixed "JetBrains Mono,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"
+    "${KWRITE}" --file kdeglobals --group General --key smallestReadableFont "Inter,8.5,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"
+    "${KWRITE}" --file kdeglobals --group General --key toolBarFont "Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"
+    "${KWRITE}" --file kdeglobals --group General --key menuFont "Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"
+    "${KWRITE}" --file kdeglobals --group WM --key activeFont "Inter,10,-1,5,600,0,0,0,0,0,0,0,0,0,0,1"
     "${KWRITE}" --file kdeglobals --group Icons --key Theme Papirus-Dark
     "${KWRITE}" --file kdeglobals --group KDE --key AnimationDurationFactor 0.5
+    "${KWRITE}" --file kcminputrc --group Mouse --key cursorTheme Bibata-Modern-Ice
+    "${KWRITE}" --file kcminputrc --group Mouse --key cursorSize 24
+    "${KWRITE}" --file breezerc --group Common --key OutlineIntensity OutlineMedium
+    "${KWRITE}" --file breezerc --group Common --key ShadowSize ShadowLarge
+    "${KWRITE}" --file breezerc --group Common --key ShadowStrength 180
+    "${KWRITE}" --file breezerc --group Windeco --key DrawBackgroundGradient false
+    "${KWRITE}" --file breezerc --group Windeco --key DrawBorderOnMaximizedWindows false
+    "${KWRITE}" --file breezerc --group Style --key MenuOpacity 88
     "${KWRITE}" --file baloofilerc --group "Basic Settings" --key Indexing-Enabled false
     "${KWRITE}" --file plasma-welcomerc --group General --key LastSeenVersion "6.7.4"
     "${KWRITE}" --file plasmarc --group Theme --key name breeze-dark
@@ -63,7 +77,6 @@ if command -v plasma-apply-icon-theme >/dev/null 2>&1; then
     plasma-apply-icon-theme Papirus-Dark >/dev/null 2>&1 || true
 fi
 
-# 2. Wait briefly for plasmashell D-Bus service on first login, then evaluate layout script
 _applied=0
 if [ -n "${QDBUS}" ] && [ -f "${LAYOUT_JS}" ]; then
     _tries=0
@@ -85,7 +98,6 @@ if [ -f "${WALLPAPER_IMG}" ] && command -v plasma-apply-wallpaperimage >/dev/nul
     plasma-apply-wallpaperimage "${WALLPAPER_IMG}" >/dev/null 2>&1 || true
 fi
 
-# Reconfigure KWin if running
 if [ -n "${QDBUS}" ]; then
     "${QDBUS}" org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true
 fi

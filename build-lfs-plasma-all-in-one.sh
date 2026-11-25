@@ -592,9 +592,9 @@ tmpfs /tmp tmpfs defaults,nosuid,nodev 0 0
 EOF
     fi
 
-    # Build a bootable x86_64 Seal Linux kernel (EFI stub + Wi-Fi/BT + NVMe/AHCI/USB/ext4/squashfs/zram/simpledrm/virtio) if absent or missing Wi-Fi drivers
-    if ! ls "${LFS}"/boot/vmlinuz-* >/dev/null 2>&1 || ! grep -q '^CONFIG_IWLWIFI=[ym]' "${LFS}"/boot/config-* 2>/dev/null; then
-        log "Stage 02: Compiling bootable Linux kernel (with Wi-Fi & Bluetooth hardware drivers) inside LFS chroot (-j${JOBS})..."
+    # Build a universal bootable x86_64 Seal Linux kernel (bare-metal + Hyper-V/VMware/VBox/QEMU + Intel VMD + USB-UAS + SD/eMMC + I2C touchpads + Wi-Fi/BT + modular GPU KMS)
+    if ! ls "${LFS}"/boot/vmlinuz-* >/dev/null 2>&1 || ! grep -q '^CONFIG_HYPERV=[ym]' "${LFS}"/boot/config-* 2>/dev/null || ! grep -q '^CONFIG_VMD=[ym]' "${LFS}"/boot/config-* 2>/dev/null; then
+        log "Stage 02: Compiling universal x86_64 Seal Linux kernel inside LFS chroot (-j${JOBS})..."
         lfs_chroot '
             set -eu
             KTAR="$(ls /sources/linux-*.tar.* 2>/dev/null | head -n 1)"
@@ -603,18 +603,32 @@ EOF
             tar -xf "${KTAR}" -C /tmp/kbuild --strip-components=1
             cd /tmp/kbuild
             make defconfig
-            for opt in EFI EFI_STUB FB_EFI SYSFB SYSFB_SIMPLEFB DRM DRM_SIMPLEDRM DRM_VIRTIO_GPU DRM_BOCHS DRM_QXL \
-                       DRM_VMWGFX DRM_VBOXVIDEO DRM_I915 DRM_AMDGPU DRM_NOUVEAU FRAMEBUFFER_CONSOLE \
-                       BLK_DEV_NVME SATA_AHCI USB_XHCI_HCD USB_STORAGE BLK_DEV_LOOP BLK_DEV_SR \
-                       VIRTIO_PCI VIRTIO_BLK VIRTIO_SCSI VIRTIO_NET VIRTIO_CONSOLE \
-                       RFKILL WLAN CFG80211 MAC80211 WLAN_VENDOR_INTEL IWLWIFI IWLMVM IWLDVM \
-                       WLAN_VENDOR_REALTEK RTW88 RTW88_PCI RTW88_8822BE RTW88_8822CE RTW89 RTW89_PCI \
-                       WLAN_VENDOR_ATH ATH9K ATH10K ATH10K_PCI ATH11K ATH11K_PCI \
-                       WLAN_VENDOR_MEDIATEK MT76 MT7921E WLAN_VENDOR_BROADCOM BRCMFMAC \
+            for opt in EFI EFI_STUB FB FB_EFI FB_VESA FB_SIMPLE SYSFB SYSFB_SIMPLEFB \
+                       DRM DRM_SIMPLEDRM DRM_VIRTIO_GPU DRM_BOCHS DRM_QXL DRM_CIRRUS_QEMU \
+                       DRM_VMWGFX DRM_VBOXVIDEO HYPERV HYPERV_STORAGE HYPERV_NET HYPERV_KEYBOARD HID_HYPERV_MOUSE DRM_HYPERV \
+                       FRAMEBUFFER_CONSOLE VMD BLK_DEV_NVME SATA_AHCI ATA_PIIX \
+                       USB_XHCI_HCD USB_XHCI_PCI USB_EHCI_HCD USB_EHCI_PCI USB_OHCI_HCD USB_OHCI_PCI USB_UHCI_HCD \
+                       USB_STORAGE USB_UAS MMC MMC_BLOCK MMC_SDHCI MMC_SDHCI_PCI MMC_SDHCI_ACPI \
+                       BLK_DEV_LOOP BLK_DEV_SR BLK_DEV_DM \
+                       VIRTIO_PCI VIRTIO_BLK VIRTIO_SCSI VIRTIO_NET VIRTIO_CONSOLE VIRTIO_INPUT \
+                       VMWARE_PVSCSI VMXNET3 FUSION_SAS MEGARAID_SAS E1000 E1000E IGB IGC R8169 \
+                       INPUT_EVDEV USB_HID HID_GENERIC HID_MULTITOUCH I2C_HID_ACPI \
+                       I2C_DESIGNWARE_CORE I2C_DESIGNWARE_PLATFORM I2C_DESIGNWARE_PCI \
+                       INTEL_LPSS INTEL_LPSS_PCI INTEL_LPSS_ACPI PINCTRL_INTEL PINCTRL_AMD \
+                       RFKILL WLAN CFG80211 MAC80211 WLAN_VENDOR_INTEL \
+                       WLAN_VENDOR_REALTEK WLAN_VENDOR_ATH WLAN_VENDOR_MEDIATEK WLAN_VENDOR_BROADCOM \
                        BT BT_RFCOMM BT_BNEP BT_HIDP BT_HCIBTUSB \
-                       EXT4_FS VFAT_FS ISO9660_FS JOLIET ZISOFS SQUASHFS SQUASHFS_ZSTD OVERLAY_FS \
+                       EXT4_FS VFAT_FS EXFAT_FS NTFS3_FS ISO9660_FS JOLIET ZISOFS NLS_UTF8 NLS_ISO8859_1 \
+                       SQUASHFS SQUASHFS_ZSTD OVERLAY_FS \
                        ZRAM ZRAM_BACKEND_ZSTD DEVTMPFS DEVTMPFS_MOUNT TMPFS BINFMT_MISC; do
                 ./scripts/config --enable "CONFIG_${opt}" || true
+            done
+            # Build firmware-backed bare-metal GPU, Wi-Fi & HDA audio drivers as modules so udev loads them AFTER switch_root mounts /usr/lib/firmware
+            for mod in DRM_I915 DRM_XE DRM_AMDGPU DRM_RADEON DRM_NOUVEAU \
+                       IWLWIFI IWLMVM IWLDVM RTW88 RTW88_PCI RTW88_8822BE RTW88_8822CE RTW89 RTW89_PCI \
+                       ATH9K ATH10K ATH10K_PCI ATH11K ATH11K_PCI MT76 MT7921E BRCMFMAC \
+                       SND_HDA_INTEL SND_HDA_CODEC_REALTEK SND_HDA_CODEC_HDMI SND_HDA_GENERIC SND_USB_AUDIO; do
+                ./scripts/config --module "CONFIG_${mod}" || true
             done
             make olddefconfig
             make -j"${JOBS}" bzImage modules
@@ -890,8 +904,12 @@ EOF
         DESTDIR="${LFS}" PREFIX="/usr" sh "${LFS}/opt/src/lfs-peloader/branding/install-branding.sh"
         DESTDIR="${LFS}" PREFIX="/usr" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/papirus-icons.sh" || \
             warn "Papirus icon download skipped/failed; run /usr/share/seal/papirus-icons.sh later."
+        DESTDIR="${LFS}" PREFIX="/usr" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/modern-desktop.sh" || \
+            warn "Modern desktop fonts/cursors download skipped/failed; run /usr/share/seal/modern-desktop.sh later."
+        lfs_chroot 'sh /opt/src/lfs-peloader/lfs-pkg/xorg-fallback-drivers.sh' || \
+            warn "Xorg fallback driver build skipped/failed."
         DESTDIR="${LFS}" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/wifi-firmware.sh" || \
-            warn "Wi-Fi firmware download skipped/failed; run /usr/share/seal/wifi-firmware.sh later."
+            warn "Hardware firmware download skipped/failed; run /usr/share/seal/wifi-firmware.sh later."
         DESTDIR="${LFS}" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/google-chrome.sh" || \
             warn "Google Chrome download skipped/failed; run /usr/share/seal/google-chrome.sh later."
     fi
@@ -933,6 +951,8 @@ fi
 cp -a "${SRC_ROOT}/seal/recipes/." "${DESTDIR}${PREFIX}/share/seal/recipes/"
 install -vm755 "${SRC_ROOT}/lfs-pkg/libernt-dlls.sh" "${DESTDIR}${PREFIX}/share/seal/libernt-dlls.sh"
 install -vm755 "${SRC_ROOT}/lfs-pkg/papirus-icons.sh" "${DESTDIR}${PREFIX}/share/seal/papirus-icons.sh"
+install -vm755 "${SRC_ROOT}/lfs-pkg/modern-desktop.sh" "${DESTDIR}${PREFIX}/share/seal/modern-desktop.sh"
+install -vm755 "${SRC_ROOT}/lfs-pkg/xorg-fallback-drivers.sh" "${DESTDIR}${PREFIX}/share/seal/xorg-fallback-drivers.sh"
 install -vm755 "${SRC_ROOT}/lfs-pkg/wifi-firmware.sh" "${DESTDIR}${PREFIX}/share/seal/wifi-firmware.sh"
 install -vm755 "${SRC_ROOT}/lfs-pkg/google-chrome.sh" "${DESTDIR}${PREFIX}/share/seal/google-chrome.sh"
 
@@ -1246,7 +1266,7 @@ stage_image() {
 extract_embedded_sources() {
     _ees_dst="$1"
     if [ "${DRY_RUN}" = "1" ]; then
-        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 81 "${_ees_dst}"
+        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 84 "${_ees_dst}"
         return 0
     fi
     mkdir -p "${_ees_dst}"
@@ -3195,6 +3215,24 @@ package() {
     DESTDIR="${PKGDIR}" PREFIX="/usr" sh "${REPO_ROOT}/lfs-pkg/papirus-icons.sh"
 }
 __LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/seal/recipes/modern-desktop"
+    cat > "${_ees_dst}/seal/recipes/modern-desktop/Sealfile" << '__LFS_AIO_EOF__'
+name = "modern-desktop"
+version = "1.0.0"
+release = "1"
+arch = "x86_64"
+summary = "Inter + JetBrains Mono + Noto Emoji fonts, Bibata-Modern-Ice cursors, and modern GTK/Konsole/Dolphin configs"
+license = "OFL-1.1 AND GPL-3.0-only AND MIT"
+depends = ["papirus-icon-theme"]
+
+build() {
+    :
+}
+
+package() {
+    DESTDIR="${PKGDIR}" PREFIX="/usr" sh "${SEAL_REPO_ROOT}/lfs-pkg/modern-desktop.sh"
+}
+__LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/seal/recipes/wifi-firmware"
     cat > "${_ees_dst}/seal/recipes/wifi-firmware/Sealfile" << '__LFS_AIO_EOF__'
 # Sealfile recipe: wifi-firmware (wireless-regdb + Linux Wi-Fi & Bluetooth firmware blobs)
@@ -4963,7 +5001,7 @@ Type=Application
 Name=Seal Settings Center
 Comment=Configure Display, Audio, Network, Bluetooth, Power, Appearance, System, Bootloader, and Win32
 Exec=seal-settings
-Icon=preferences-system
+Icon=preferences-desktop-tweaks
 Terminal=true
 Categories=Settings;System;
 Keywords=display;monitor;resolution;refresh;scale;brightness;audio;wifi;bluetooth;power;settings;
@@ -5226,18 +5264,653 @@ if [ -f "${SRC_DIR}/LICENSE" ]; then
     install -vm644 "${SRC_DIR}/LICENSE" "${ICON_ROOT}/Papirus/LICENSE"
 fi
 
-if [ -z "${DESTDIR}" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
+# Ensure Papirus-Dark inherits full Papirus BEFORE breeze-dark so 16px/22px/24px apps,
+# categories, places, and mimetypes resolve to genuine Papirus icons instead of Breeze!
+if [ -f "${ICON_ROOT}/Papirus-Dark/index.theme" ]; then
+    sed -i 's/^Inherits=.*/Inherits=Papirus,breeze-dark,hicolor/' "${ICON_ROOT}/Papirus-Dark/index.theme"
+fi
+
+# Switch default Papirus blue folder symlinks to Arctic Cyan (`folder-cyan*`, `user-cyan*`)
+# to match the SealArctic modern desktop accent (#38bdf8)
+SEAL_FOLDER_COLOR="${SEAL_FOLDER_COLOR:-cyan}"
+if [ -n "${SEAL_FOLDER_COLOR}" ] && [ "${SEAL_FOLDER_COLOR}" != "blue" ]; then
+    echo "==> Applying Papirus '${SEAL_FOLDER_COLOR}' folder palette..."
+    for _pdir in "${ICON_ROOT}/Papirus"/*/places; do
+        [ -d "${_pdir}" ] || continue
+        for _lnk in "${_pdir}"/*.svg; do
+            [ -L "${_lnk}" ] || continue
+            _tgt="$(readlink "${_lnk}")"
+            case "${_tgt}" in
+                *-blue-*.svg|*-blue.svg)
+                    _new_tgt="$(printf '%s' "${_tgt}" | sed "s/-blue/-${SEAL_FOLDER_COLOR}/")"
+                    if [ -e "${_pdir}/${_new_tgt}" ]; then
+                        ln -sfn "${_new_tgt}" "${_lnk}"
+                    fi
+                    ;;
+            esac
+        done
+    done
+fi
+
+# Mirror symlinks into /opt/kf6/share/icons so all KF6/Plasma 6 components find Papirus directly
+if [ -d "${DESTDIR}/opt/kf6/share" ]; then
+    mkdir -p "${DESTDIR}/opt/kf6/share/icons"
+    ln -sfn "${PREFIX}/share/icons/Papirus" "${DESTDIR}/opt/kf6/share/icons/Papirus"
+    ln -sfn "${PREFIX}/share/icons/Papirus-Dark" "${DESTDIR}/opt/kf6/share/icons/Papirus-Dark"
+fi
+
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t "${ICON_ROOT}/Papirus" >/dev/null 2>&1 || true
     gtk-update-icon-cache -f -t "${ICON_ROOT}/Papirus-Dark" >/dev/null 2>&1 || true
 fi
 
-echo "==> Installed Papirus + Papirus-Dark icon themes to ${ICON_ROOT}"
+echo "==> Installed Papirus + Papirus-Dark (${SEAL_FOLDER_COLOR} folders) icon themes to ${ICON_ROOT}"
 __LFS_AIO_EOF__
     chmod 755 "${_ees_dst}/lfs-pkg/papirus-icons.sh"
     mkdir -p "${_ees_dst}/lfs-pkg"
+    cat > "${_ees_dst}/lfs-pkg/modern-desktop.sh" << '__LFS_AIO_EOF__'
+#!/bin/sh
+# Install Seal Linux Modern Desktop Typography, Cursors, GTK3/4 Dark Styling,
+# Translucent Blurred Konsole Profile, Unified-Header Dolphin, & Modern Prompt:
+#   - Inter v4.1 UI Font + JetBrains Mono v2.304 Monospace + Noto Color Emoji
+#   - Subpixel RGB FreeType fontconfig (/etc/fonts/local.conf)
+#   - Bibata-Modern-Ice v2.0.7 smooth cursor theme
+#   - Seamless GTK3 & GTK4 Breeze-Dark + Papirus-Dark + Inter + Bibata config
+#   - Konsole SealArctic blurred glass profile + modern 2-line cyan prompt
+#
+# Usage:
+#   sh lfs-pkg/modern-desktop.sh
+#   sudo DESTDIR=/mnt/lfs sh lfs-pkg/modern-desktop.sh
+
+set -eu
+
+DESTDIR="${DESTDIR:-}"
+PREFIX="${PREFIX:-/usr}"
+INTER_VER="${INTER_VER:-4.1}"
+JBM_VER="${JBM_VER:-2.304}"
+BIBATA_VER="${BIBATA_VER:-2.0.7}"
+EMOJI_TAG="${EMOJI_TAG:-v2.051}"
+
+INTER_URL="https://github.com/rsms/inter/releases/download/v${INTER_VER}/Inter-${INTER_VER}.zip"
+JBM_URL="https://github.com/JetBrains/JetBrainsMono/releases/download/v${JBM_VER}/JetBrainsMono-${JBM_VER}.zip"
+BIBATA_URL="https://github.com/ful1e5/Bibata_Cursor/releases/download/v${BIBATA_VER}/Bibata-Modern-Ice.tar.xz"
+EMOJI_URL="https://github.com/googlefonts/noto-emoji/raw/${EMOJI_TAG}/fonts/NotoColorEmoji.ttf"
+DRY_RUN="${DRY_RUN:-0}"
+
+for arg in "$@"; do
+    case "${arg}" in
+        --dry-run) DRY_RUN=1 ;;
+        -h|--help)
+            echo "Usage: [DESTDIR=/mnt/lfs] sh $0 [--dry-run]"
+            exit 0
+            ;;
+    esac
+done
+
+log() { printf '==> [modern-desktop] %s\n' "$*"; }
+
+if [ "${DRY_RUN}" = "1" ]; then
+    log "DRY-RUN: would install Inter ${INTER_VER}, JetBrains Mono ${JBM_VER}, Noto Color Emoji, Bibata-Modern-Ice ${BIBATA_VER}, fontconfig, GTK3/4, Konsole & Dolphin modern configs -> ${DESTDIR}${PREFIX}"
+    exit 0
+fi
+
+TMP_MD="$(mktemp -d /tmp/seal-modern.XXXXXX)"
+trap 'rm -rf "${TMP_MD}"' EXIT INT TERM
+
+fetch() {
+    if command -v curl >/dev/null 2>&1; then
+        curl -fL --retry 3 -o "$2" "$1"
+    else
+        wget -T 30 -t 3 -O "$2" "$1"
+    fi
+}
+
+# 1. Modern Crisp Fonts: Inter + JetBrains Mono + Noto Color Emoji
+FONT_ROOT="${DESTDIR}${PREFIX}/share/fonts"
+install -vdm755 "${FONT_ROOT}/inter" "${FONT_ROOT}/jetbrains-mono" "${FONT_ROOT}/noto" "${DESTDIR}/etc/fonts"
+
+log "Installing Inter v${INTER_VER} UI font family..."
+fetch "${INTER_URL}" "${TMP_MD}/inter.zip"
+python3 - "${TMP_MD}/inter.zip" "${FONT_ROOT}/inter" << 'PYEOF'
+import os, sys, zipfile
+zpath, outdir = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(zpath) as zf:
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        base = os.path.basename(info.filename)
+        # Extract static Inter-*.ttf / extras/ttf/Inter-*.ttf + InterVariable*.ttf
+        if base.endswith(".ttf") and (base.startswith("Inter-") or base.startswith("InterVariable")):
+            with zf.open(info) as src, open(os.path.join(outdir, base), "wb") as dst:
+                dst.write(src.read())
+PYEOF
+
+log "Installing JetBrains Mono v${JBM_VER} monospace font family..."
+fetch "${JBM_URL}" "${TMP_MD}/jbm.zip"
+python3 - "${TMP_MD}/jbm.zip" "${FONT_ROOT}/jetbrains-mono" << 'PYEOF'
+import os, sys, zipfile
+zpath, outdir = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(zpath) as zf:
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        base = os.path.basename(info.filename)
+        if "/ttf/" in info.filename and base.startswith("JetBrainsMono-") and base.endswith(".ttf"):
+            with zf.open(info) as src, open(os.path.join(outdir, base), "wb") as dst:
+                dst.write(src.read())
+PYEOF
+
+log "Installing Noto Color Emoji..."
+if [ -f /usr/share/fonts/truetype/noto/NotoColorEmoji.ttf ] && [ -n "${DESTDIR}" ]; then
+    cp -f /usr/share/fonts/truetype/noto/NotoColorEmoji.ttf "${FONT_ROOT}/noto/NotoColorEmoji.ttf"
+else
+    fetch "${EMOJI_URL}" "${FONT_ROOT}/noto/NotoColorEmoji.ttf" || true
+fi
+
+# Write crisp modern FreeType subpixel + slight-hinting + emoji fontconfig
+cat > "${DESTDIR}/etc/fonts/local.conf" << 'EOF'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <match target="font">
+    <edit name="antialias" mode="assign"><bool>true</bool></edit>
+    <edit name="hinting" mode="assign"><bool>true</bool></edit>
+    <edit name="hintstyle" mode="assign"><const>hintslight</const></edit>
+    <edit name="rgba" mode="assign"><const>rgb</const></edit>
+    <edit name="lcdfilter" mode="assign"><const>lcddefault</const></edit>
+    <edit name="embeddedbitmap" mode="assign"><bool>false</bool></edit>
+  </match>
+
+  <match target="font">
+    <test name="family" compare="eq"><string>Noto Color Emoji</string></test>
+    <edit name="embeddedbitmap" mode="assign"><bool>true</bool></edit>
+    <edit name="scalable" mode="assign"><bool>true</bool></edit>
+  </match>
+
+  <alias>
+    <family>system-ui</family>
+    <prefer>
+      <family>Inter</family>
+      <family>Noto Color Emoji</family>
+    </prefer>
+  </alias>
+  <alias>
+    <family>sans-serif</family>
+    <prefer>
+      <family>Inter</family>
+      <family>Noto Color Emoji</family>
+    </prefer>
+  </alias>
+  <alias>
+    <family>serif</family>
+    <prefer>
+      <family>Inter</family>
+      <family>Noto Color Emoji</family>
+    </prefer>
+  </alias>
+  <alias>
+    <family>monospace</family>
+    <prefer>
+      <family>JetBrains Mono</family>
+      <family>Noto Color Emoji</family>
+    </prefer>
+  </alias>
+</fontconfig>
+EOF
+
+# Rebuild fontconfig cache (inside chroot if DESTDIR is mounted, else directly)
+if [ -z "${DESTDIR}" ] && command -v fc-cache >/dev/null 2>&1; then
+    fc-cache -fv >/dev/null 2>&1 || true
+elif [ -n "${DESTDIR}" ] && [ -x "${DESTDIR}/usr/bin/fc-cache" ]; then
+    chroot "${DESTDIR}" /usr/bin/fc-cache -fv >/dev/null 2>&1 || true
+fi
+
+# 2. Modern Smooth Cursor Theme: Bibata-Modern-Ice
+log "Installing Bibata-Modern-Ice v${BIBATA_VER} cursor theme..."
+ICON_ROOT="${DESTDIR}${PREFIX}/share/icons"
+install -vdm755 "${ICON_ROOT}" "${ICON_ROOT}/default"
+fetch "${BIBATA_URL}" "${TMP_MD}/bibata.tar.xz"
+rm -rf "${ICON_ROOT}/Bibata-Modern-Ice"
+tar -xf "${TMP_MD}/bibata.tar.xz" -C "${ICON_ROOT}"
+
+cat > "${ICON_ROOT}/default/index.theme" << 'EOF'
+[Icon Theme]
+Name=Default
+Comment=Seal Linux Default Cursor Theme
+Inherits=Bibata-Modern-Ice
+EOF
+
+if [ -d "${DESTDIR}/opt/kf6/share" ]; then
+    mkdir -p "${DESTDIR}/opt/kf6/share/icons"
+    ln -sfn "${PREFIX}/share/icons/Bibata-Modern-Ice" "${DESTDIR}/opt/kf6/share/icons/Bibata-Modern-Ice"
+fi
+
+# 3. Seamless GTK3 & GTK4 Dark Theme + Papirus-Dark + Inter + Bibata
+if [ -d "${DESTDIR}/opt/kf6/share/themes" ]; then
+    install -vdm755 "${DESTDIR}${PREFIX}/share/themes"
+    for _th in Breeze Breeze-Dark; do
+        if [ -d "${DESTDIR}/opt/kf6/share/themes/${_th}" ] && [ ! -e "${DESTDIR}${PREFIX}/share/themes/${_th}" ]; then
+            ln -sfn "/opt/kf6/share/themes/${_th}" "${DESTDIR}${PREFIX}/share/themes/${_th}"
+        fi
+    done
+fi
+
+for _gtk_dir in \
+    "${DESTDIR}/etc/gtk-3.0" \
+    "${DESTDIR}/etc/gtk-4.0" \
+    "${DESTDIR}/etc/skel/.config/gtk-3.0" \
+    "${DESTDIR}/etc/skel/.config/gtk-4.0"; do
+    install -vdm755 "${_gtk_dir}"
+    cat > "${_gtk_dir}/settings.ini" << 'EOF'
+[Settings]
+gtk-application-prefer-dark-theme=1
+gtk-theme-name=Breeze-Dark
+gtk-icon-theme-name=Papirus-Dark
+gtk-font-name=Inter 10
+gtk-cursor-theme-name=Bibata-Modern-Ice
+gtk-cursor-theme-size=24
+gtk-enable-animations=1
+EOF
+done
+
+# 4. Modern Translucent Blurred Konsole Profile & Unified-Header Dolphin
+for _kshare in "${DESTDIR}${PREFIX}/share/konsole" "${DESTDIR}/opt/kf6/share/konsole" "${DESTDIR}/etc/skel/.local/share/konsole"; do
+    install -vdm755 "${_kshare}"
+    cat > "${_kshare}/SealArctic.colorscheme" << 'EOF'
+[Background]
+Color=11,16,26
+
+[BackgroundFaint]
+Color=11,16,26
+
+[BackgroundIntense]
+Color=17,24,39
+
+[Color0]
+Color=21,29,43
+
+[Color0Faint]
+Color=15,23,42
+
+[Color0Intense]
+Color=100,116,139
+
+[Color1]
+Color=248,113,113
+
+[Color1Faint]
+Color=220,38,38
+
+[Color1Intense]
+Color=252,165,165
+
+[Color2]
+Color=52,211,153
+
+[Color2Faint]
+Color=16,185,129
+
+[Color2Intense]
+Color=110,231,183
+
+[Color3]
+Color=251,191,36
+
+[Color3Faint]
+Color=217,119,6
+
+[Color3Intense]
+Color=253,224,71
+
+[Color4]
+Color=56,189,248
+
+[Color4Faint]
+Color=2,132,199
+
+[Color4Intense]
+Color=125,211,252
+
+[Color5]
+Color=192,132,252
+
+[Color5Faint]
+Color=147,51,234
+
+[Color5Intense]
+Color=216,180,254
+
+[Color6]
+Color=34,211,238
+
+[Color6Faint]
+Color=8,145,178
+
+[Color6Intense]
+Color=103,232,249
+
+[Color7]
+Color=226,232,240
+
+[Color7Faint]
+Color=148,163,184
+
+[Color7Intense]
+Color=248,250,252
+
+[Foreground]
+Color=230,237,243
+
+[ForegroundFaint]
+Color=148,163,184
+
+[ForegroundIntense]
+Color=248,250,252
+
+[General]
+Anchor=0.5,0.5
+Blur=true
+ColorRandomization=false
+Description=Seal Arctic Glass
+FillStyle=Tile
+Opacity=0.88
+Wallpaper=
+WallpaperFlipType=NoFlip
+WallpaperOpacity=1
+EOF
+
+    cat > "${_kshare}/SealArctic.profile" << 'EOF'
+[Appearance]
+ColorScheme=SealArctic
+Font=JetBrains Mono,10.5,-1,5,400,0,0,0,0,0,0,0,0,0,1
+LineSpacing=1
+UseFontLineCharacters=true
+
+[Cursor Options]
+BlinkingCursorEnabled=true
+CursorShape=0
+UseCustomCursorColor=true
+CustomCursorColor=56,189,248
+CustomCursorTextColor=11,16,26
+
+[General]
+Command=/bin/bash
+Name=Seal Arctic
+Parent=FALLBACK/
+TerminalColumns=110
+TerminalMargin=12
+TerminalRows=30
+
+[Interaction Options]
+OpenLinksByDirectClickEnabled=true
+
+[Scrolling]
+HistoryMode=1
+HistorySize=10000
+ScrollBarPosition=2
+EOF
+done
+
+for _xdg in "${DESTDIR}/etc/xdg" "${DESTDIR}/opt/kf6/etc/xdg" "${DESTDIR}/etc/skel/.config"; do
+    install -vdm755 "${_xdg}"
+    cat > "${_xdg}/konsolerc" << 'EOF'
+[Desktop Entry]
+DefaultProfile=SealArctic.profile
+
+[KonsoleWindow]
+ShowMenuBarByDefault=false
+RememberWindowSize=true
+
+[MainWindow]
+MenuBar=Disabled
+ToolBarsMovable=Disabled
+
+[TabBar]
+TabBarVisibility=ShowTabBarWhenNeeded
+TabBarPosition=Top
+EOF
+
+    cat > "${_xdg}/dolphinrc" << 'EOF'
+[General]
+ShowFullPath=false
+EditableUrl=false
+ShowZoomSlider=false
+
+[MainWindow]
+MenuBar=Disabled
+ToolBarsMovable=Disabled
+
+[IconsMode]
+IconSize=64
+PreviewSize=64
+EOF
+done
+
+# 5. Sleek Modern Bash Prompt & Color Aliases
+install -vdm755 "${DESTDIR}/etc/profile.d"
+cat > "${DESTDIR}/etc/profile.d/95-seal-modern-prompt.sh" << 'EOF'
+# Seal Linux modern interactive shell prompt & color aliases
+case "$-" in
+    *i*)
+        alias ls='ls --color=auto'
+        alias ll='ls -lah --color=auto'
+        alias grep='grep --color=auto'
+        PS1='\[\e[38;2;56;189;248m\]╭─\[\e[0m\] \[\e[1;38;2;230;237;243m\]\u\[\e[38;2;148;163;184m\]@\[\e[38;2;56;189;248m\]\h\[\e[0m\] \[\e[38;2;125;211;252m\]\w\[\e[0m\]\n\[\e[38;2;56;189;248m\]╰─❯\[\e[0m\] '
+        ;;
+esac
+EOF
+chmod 644 "${DESTDIR}/etc/profile.d/95-seal-modern-prompt.sh"
+
+cat > "${DESTDIR}/etc/skel/.bashrc" << 'EOF'
+# Seal Linux ~/.bashrc
+[ -f /etc/profile ] && . /etc/profile
+for _f in /etc/profile.d/*.sh; do
+    [ -r "${_f}" ] && . "${_f}"
+done
+unset _f
+EOF
+
+if [ -d "${DESTDIR}/home/seal" ]; then
+    install -vdm755 "${DESTDIR}/home/seal/.config/gtk-3.0" "${DESTDIR}/home/seal/.config/gtk-4.0" "${DESTDIR}/home/seal/.local/share/konsole"
+    cp -f "${DESTDIR}/etc/skel/.config/gtk-3.0/settings.ini" "${DESTDIR}/home/seal/.config/gtk-3.0/settings.ini"
+    cp -f "${DESTDIR}/etc/skel/.config/gtk-4.0/settings.ini" "${DESTDIR}/home/seal/.config/gtk-4.0/settings.ini"
+    cp -f "${DESTDIR}${PREFIX}/share/konsole/SealArctic.colorscheme" "${DESTDIR}/home/seal/.local/share/konsole/SealArctic.colorscheme"
+    cp -f "${DESTDIR}${PREFIX}/share/konsole/SealArctic.profile" "${DESTDIR}/home/seal/.local/share/konsole/SealArctic.profile"
+    cp -f "${DESTDIR}/etc/skel/.bashrc" "${DESTDIR}/home/seal/.bashrc"
+    if [ -n "${DESTDIR}" ]; then
+        chroot "${DESTDIR}" chown -R seal:seal /home/seal 2>/dev/null || chown -R 1000:1000 "${DESTDIR}/home/seal" 2>/dev/null || true
+    fi
+fi
+
+log "Modern desktop fonts, Bibata cursors, GTK3/4, Konsole & Dolphin styling installed."
+__LFS_AIO_EOF__
+    chmod 755 "${_ees_dst}/lfs-pkg/modern-desktop.sh"
+    mkdir -p "${_ees_dst}/lfs-pkg"
+    cat > "${_ees_dst}/lfs-pkg/xorg-fallback-drivers.sh" << '__LFS_AIO_EOF__'
+#!/bin/sh
+# Install universal Xorg fallback drivers (xf86-video-fbdev + xf86-video-vesa)
+# and Seal Linux automatic KMS Wayland / X11 Framebuffer session selector
+# (/usr/libexec/seal-display-init) so Seal Linux boots into graphical KDE Plasma 6
+# even with `nomodeset`, legacy VESA BIOS, or non-KMS VM display adapters.
+#
+# Usage:
+#   sh lfs-pkg/xorg-fallback-drivers.sh             # Run inside LFS chroot (compiles drivers + installs service)
+#   DESTDIR=/mnt/lfs sh lfs-pkg/xorg-fallback-drivers.sh --scripts-only
+
+set -eu
+
+DESTDIR="${DESTDIR:-}"
+PREFIX="${PREFIX:-/usr}"
+FBDEV_VER="${FBDEV_VER:-0.5.1}"
+VESA_VER="${VESA_VER:-2.6.0}"
+XORG_DRV_URL="https://www.x.org/archive/individual/driver"
+SCRIPTS_ONLY=0
+DRY_RUN=0
+
+for arg in "$@"; do
+    case "${arg}" in
+        --scripts-only) SCRIPTS_ONLY=1 ;;
+        --dry-run)      DRY_RUN=1 ;;
+        -h|--help)
+            echo "Usage: $0 [--scripts-only] [--dry-run]"
+            exit 0
+            ;;
+    esac
+done
+
+log() { printf '==> [display-fallback] %s\n' "$*"; }
+
+if [ "${DRY_RUN}" = "1" ]; then
+    log "DRY-RUN: would build xf86-video-fbdev-${FBDEV_VER} + xf86-video-vesa-${VESA_VER} and install /usr/libexec/seal-display-init"
+    exit 0
+fi
+
+# 1. Build xf86-video-fbdev and xf86-video-vesa when running inside target environment
+if [ "${SCRIPTS_ONLY}" = "0" ] && [ -z "${DESTDIR}" ] && pkg-config --exists xorg-server 2>/dev/null; then
+    TMP_XDRV="$(mktemp -d /tmp/seal-xdrv.XXXXXX)"
+    trap 'rm -rf "${TMP_XDRV}"' EXIT INT TERM
+
+    for _pkg in "xf86-video-fbdev-${FBDEV_VER}" "xf86-video-vesa-${VESA_VER}"; do
+        log "Building ${_pkg}..."
+        curl -fL --retry 3 -o "${TMP_XDRV}/${_pkg}.tar.xz" "${XORG_DRV_URL}/${_pkg}.tar.xz"
+        tar -xf "${TMP_XDRV}/${_pkg}.tar.xz" -C "${TMP_XDRV}"
+        (
+            cd "${TMP_XDRV}/${_pkg}"
+            ./configure --prefix="${PREFIX}" --sysconfdir=/etc --localstatedir=/var --disable-static
+            make -j"$(nproc 2>/dev/null || echo 2)"
+            make install
+        )
+    done
+    rm -f "${PREFIX}/lib/xorg/modules/drivers"/*.la 2>/dev/null || true
+fi
+
+# 2. Install /usr/libexec/seal-display-init + systemd sddm drop-in + X11 fallback profile hook
+install -vdm755 \
+    "${DESTDIR}${PREFIX}/libexec" \
+    "${DESTDIR}/etc/systemd/system/sddm.service.d" \
+    "${DESTDIR}/etc/profile.d" \
+    "${DESTDIR}/etc/X11/xorg.conf.d" \
+    "${DESTDIR}/etc/environment.d"
+
+cat > "${DESTDIR}${PREFIX}/libexec/seal-display-init" << 'EOF'
+#!/bin/sh
+# Seal Linux Universal Display Session Initializer (runs before sddm.service)
+# - Uses native KDE Plasma 6 Wayland (`Session=plasma`) whenever a KMS/DRM GPU (/dev/dri/card*) is active.
+# - Automatically switches to KDE Plasma 6 X11 (`Session=plasmax11`) over fbdev/vesa + LLVMpipe software GL
+#   when `nomodeset` / `seal.x11=1` is passed or no KMS driver bound (e.g. legacy VESA, non-KMS hypervisor VGA).
+
+set -u
+
+SDDM_CFG="/etc/sddm.conf.d/10-plasma-wayland.conf"
+XORG_FB_CFG="/etc/X11/xorg.conf.d/90-seal-fallback.conf"
+ENV_FALLBACK="/etc/environment.d/90-seal-x11-fallback.conf"
+ENV_VMCURSOR="/etc/environment.d/20-seal-vm-cursor.conf"
+FLAG_FALLBACK="/run/seal-x11-fallback"
+
+CMDLINE="$(cat /proc/cmdline 2>/dev/null || true)"
+FORCE_X11=0
+case " ${CMDLINE} " in
+    *" nomodeset "*|*" seal.x11=1 "*|*" vga=normal "*)
+        FORCE_X11=1
+        ;;
+esac
+
+if [ "${FORCE_X11}" = "0" ]; then
+    command -v udevadm >/dev/null 2>&1 && udevadm settle --timeout=5 >/dev/null 2>&1 || true
+    _w=0
+    while [ "${_w}" -lt 8 ]; do
+        if [ -e /dev/dri/card0 ] || [ -e /dev/dri/card1 ]; then
+            break
+        fi
+        sleep 0.5 2>/dev/null || sleep 1
+        _w=$((_w + 1))
+    done
+fi
+
+HAS_DRI=0
+if [ -e /dev/dri/card0 ] || [ -e /dev/dri/card1 ]; then
+    HAS_DRI=1
+fi
+
+mkdir -p /etc/sddm.conf.d /etc/X11/xorg.conf.d /etc/environment.d /run
+
+if [ "${HAS_DRI}" = "1" ] && [ "${FORCE_X11}" = "0" ]; then
+    # Native KMS/DRM path -> Plasma 6 Wayland
+    rm -f "${XORG_FB_CFG}" "${ENV_FALLBACK}" "${FLAG_FALLBACK}"
+    if [ -f "${SDDM_CFG}" ]; then
+        sed -i 's/^Session=.*/Session=plasma/' "${SDDM_CFG}"
+    fi
+    # Ensure hardware cursor planes never vanish on VirtualBox / VMware KMS drivers
+    _drv="$(readlink /sys/class/drm/card0/device/driver 2>/dev/null || true)"
+    case "${_drv}" in
+        *vboxvideo*|*vmwgfx*)
+            printf 'KWIN_FORCE_SW_CURSOR=1\n' > "${ENV_VMCURSOR}"
+            ;;
+        *)
+            rm -f "${ENV_VMCURSOR}"
+            ;;
+    esac
+    echo "seal-display-init: KMS GPU detected (${_drv:-drm}) -> Plasma Wayland"
+else
+    # Universal Framebuffer / VESA Fallback path -> Plasma 6 X11 + software OpenGL
+    rm -f "${ENV_VMCURSOR}"
+    touch "${FLAG_FALLBACK}"
+    if [ -f "${SDDM_CFG}" ]; then
+        sed -i 's/^Session=.*/Session=plasmax11/' "${SDDM_CFG}"
+    fi
+    cat > "${ENV_FALLBACK}" << 'ENVEOF'
+LIBGL_ALWAYS_SOFTWARE=1
+QT_XCB_FORCE_SOFTWARE_OPENGL=1
+KWIN_COMPOSE=Q
+ENVEOF
+    if [ -e /dev/fb0 ]; then
+        cat > "${XORG_FB_CFG}" << 'XEOF'
+Section "Device"
+    Identifier "SealLinuxFBDev"
+    Driver     "fbdev"
+    Option     "fbdev" "/dev/fb0"
+    Option     "ShadowFB" "true"
+EndSection
+XEOF
+        echo "seal-display-init: No KMS GPU (force_x11=${FORCE_X11}); using /dev/fb0 fbdev -> Plasma X11"
+    else
+        cat > "${XORG_FB_CFG}" << 'XEOF'
+Section "Device"
+    Identifier "SealLinuxVESA"
+    Driver     "vesa"
+    Option     "ShadowFB" "true"
+EndSection
+XEOF
+        echo "seal-display-init: No KMS GPU or /dev/fb0; using VESA -> Plasma X11"
+    fi
+fi
+exit 0
+EOF
+chmod 755 "${DESTDIR}${PREFIX}/libexec/seal-display-init"
+
+cat > "${DESTDIR}/etc/profile.d/90-seal-display-env.sh" << 'EOF'
+# Export software OpenGL automatically when booted in Safe Graphics / Framebuffer X11 fallback mode
+if [ -f /run/seal-x11-fallback ]; then
+    export LIBGL_ALWAYS_SOFTWARE=1
+    export QT_XCB_FORCE_SOFTWARE_OPENGL=1
+    export KWIN_COMPOSE=Q
+fi
+EOF
+chmod 644 "${DESTDIR}/etc/profile.d/90-seal-display-env.sh"
+
+cat > "${DESTDIR}/etc/systemd/system/sddm.service.d/10-seal-display-init.conf" << 'EOF'
+[Service]
+ExecStartPre=+/usr/libexec/seal-display-init
+EOF
+chmod 644 "${DESTDIR}/etc/systemd/system/sddm.service.d/10-seal-display-init.conf"
+
+log "Installed universal display fallback (/usr/libexec/seal-display-init + sddm drop-in)."
+__LFS_AIO_EOF__
+    chmod 755 "${_ees_dst}/lfs-pkg/xorg-fallback-drivers.sh"
+    mkdir -p "${_ees_dst}/lfs-pkg"
     cat > "${_ees_dst}/lfs-pkg/wifi-firmware.sh" << '__LFS_AIO_EOF__'
 #!/bin/sh
-# Install official Linux Wi-Fi & Bluetooth hardware firmware + wireless-regdb
+# Install official Linux Wi-Fi, Bluetooth, & bare-metal GPU hardware firmware + wireless-regdb
 # into ${DESTDIR}/usr/lib/firmware for Seal Linux.
 #
 # Installs:
@@ -5245,9 +5918,10 @@ __LFS_AIO_EOF__
 #   - Wi-Fi & Bluetooth firmware from linux-firmware (Intel iwlwifi/ibt,
 #     Realtek rtw88/rtw89/rtlwifi/rtl_bt, Qualcomm ath10k/ath11k/ath12k/qca,
 #     MediaTek mediatek/mt76, Broadcom brcm)
+#   - Bare-metal GPU KMS/GSP firmware (AMD amdgpu/radeon, Intel i915/xe, NVIDIA nvidia)
 #
 # Usage:
-#   sh lfs-pkg/wifi-firmware.sh [--all] [--dry-run]
+#   sh lfs-pkg/wifi-firmware.sh [--all] [--no-gpu] [--dry-run]
 #   sudo DESTDIR=/mnt/lfs sh lfs-pkg/wifi-firmware.sh
 
 set -eu
@@ -5259,14 +5933,16 @@ LFW_VER="${LFW_VER:-20261019}"
 REGDB_URL="https://mirrors.edge.kernel.org/pub/software/network/wireless-regdb/wireless-regdb-${REGDB_VER}.tar.xz"
 LFW_URL="https://mirrors.edge.kernel.org/pub/linux/kernel/firmware/linux-firmware-${LFW_VER}.tar.xz"
 ALL_FIRMWARE=0
+WITH_GPU_FW="${WITH_GPU_FW:-1}"
 DRY_RUN="${DRY_RUN:-0}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --all)     ALL_FIRMWARE=1; shift ;;
+        --no-gpu)  WITH_GPU_FW=0; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help)
-            echo "Usage: [DESTDIR=/mnt/lfs] sh wifi-firmware.sh [--all] [--dry-run]"
+            echo "Usage: [DESTDIR=/mnt/lfs] sh wifi-firmware.sh [--all] [--no-gpu] [--dry-run]"
             exit 0
             ;;
         *)
@@ -5276,10 +5952,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-log() { printf '==> [wifi-fw] %s\n' "$*"; }
+log() { printf '==> [hw-fw] %s\n' "$*"; }
 
 if [ "${DRY_RUN}" = "1" ]; then
-    log "DRY-RUN: would install wireless-regdb ${REGDB_VER} + linux-firmware ${LFW_VER} (all=${ALL_FIRMWARE}) -> ${FW_DIR}"
+    log "DRY-RUN: would install wireless-regdb ${REGDB_VER} + linux-firmware ${LFW_VER} (all=${ALL_FIRMWARE}, gpu=${WITH_GPU_FW}) -> ${FW_DIR}"
     exit 0
 fi
 
@@ -5308,36 +5984,69 @@ tar -xf "${TMPDIR_FW}/regdb.tar.xz" -C "${TMPDIR_FW}"
 install -vm644 "${TMPDIR_FW}/wireless-regdb-${REGDB_VER}/regulatory.db" "${FW_DIR}/regulatory.db"
 install -vm644 "${TMPDIR_FW}/wireless-regdb-${REGDB_VER}/regulatory.db.p7s" "${FW_DIR}/regulatory.db.p7s"
 
-log "Downloading linux-firmware-${LFW_VER} (Wi-Fi & Bluetooth hardware blobs)..."
-fetch_file "${LFW_URL}" "${TMPDIR_FW}/linux-firmware.tar.xz"
+LFW_TAR="${TMPDIR_FW}/linux-firmware.tar.xz"
+if [ -n "${DESTDIR}" ] && [ -s "${DESTDIR}/sources/linux-firmware-${LFW_VER}.tar.xz" ]; then
+    log "Using cached ${DESTDIR}/sources/linux-firmware-${LFW_VER}.tar.xz..."
+    LFW_TAR="${DESTDIR}/sources/linux-firmware-${LFW_VER}.tar.xz"
+elif [ -s "/var/tmp/linux-firmware-${LFW_VER}.tar.xz" ]; then
+    log "Using cached /var/tmp/linux-firmware-${LFW_VER}.tar.xz..."
+    LFW_TAR="/var/tmp/linux-firmware-${LFW_VER}.tar.xz"
+else
+    log "Downloading linux-firmware-${LFW_VER} (Wi-Fi, Bluetooth & GPU hardware blobs)..."
+    fetch_file "${LFW_URL}" "/var/tmp/linux-firmware-${LFW_VER}.tar.xz"
+    LFW_TAR="/var/tmp/linux-firmware-${LFW_VER}.tar.xz"
+fi
 
 if [ "${ALL_FIRMWARE}" = "1" ]; then
     log "Extracting full linux-firmware archive -> ${FW_DIR}..."
-    tar -xf "${TMPDIR_FW}/linux-firmware.tar.xz" --strip-components=1 -C "${FW_DIR}"
+    tar -xf "${LFW_TAR}" --strip-components=1 -C "${FW_DIR}"
 else
-    log "Extracting Wi-Fi & Bluetooth firmware subsets -> ${FW_DIR}..."
+    log "Extracting Wi-Fi, Bluetooth & GPU (gpu=${WITH_GPU_FW}) firmware subsets -> ${FW_DIR}..."
     _prefix="linux-firmware-${LFW_VER}"
-    tar -xf "${TMPDIR_FW}/linux-firmware.tar.xz" -C "${TMPDIR_FW}" --wildcards --no-anchored \
-        "${_prefix}/iwlwifi*" \
-        "${_prefix}/intel/ibt*" \
-        "${_prefix}/rtw88/*" \
-        "${_prefix}/rtw89/*" \
-        "${_prefix}/rtlwifi/*" \
-        "${_prefix}/rtl_bt/*" \
-        "${_prefix}/ath10k/*" \
-        "${_prefix}/ath11k/*" \
-        "${_prefix}/ath12k/*" \
-        "${_prefix}/qca/*" \
-        "${_prefix}/brcm/*" \
-        "${_prefix}/mediatek/*" \
-        "${_prefix}/LICENCE.*" \
-        "${_prefix}/LICENSE.*" 2>/dev/null || true
+    if [ "${WITH_GPU_FW}" = "1" ]; then
+        tar -xf "${LFW_TAR}" -C "${TMPDIR_FW}" --wildcards --no-anchored \
+            "${_prefix}/iwlwifi*" \
+            "${_prefix}/intel/ibt*" \
+            "${_prefix}/rtw88/*" \
+            "${_prefix}/rtw89/*" \
+            "${_prefix}/rtlwifi/*" \
+            "${_prefix}/rtl_bt/*" \
+            "${_prefix}/ath10k/*" \
+            "${_prefix}/ath11k/*" \
+            "${_prefix}/ath12k/*" \
+            "${_prefix}/qca/*" \
+            "${_prefix}/brcm/*" \
+            "${_prefix}/mediatek/*" \
+            "${_prefix}/amdgpu/*" \
+            "${_prefix}/radeon/*" \
+            "${_prefix}/i915/*" \
+            "${_prefix}/xe/*" \
+            "${_prefix}/nvidia/*" \
+            "${_prefix}/LICENCE.*" \
+            "${_prefix}/LICENSE.*" 2>/dev/null || true
+    else
+        tar -xf "${LFW_TAR}" -C "${TMPDIR_FW}" --wildcards --no-anchored \
+            "${_prefix}/iwlwifi*" \
+            "${_prefix}/intel/ibt*" \
+            "${_prefix}/rtw88/*" \
+            "${_prefix}/rtw89/*" \
+            "${_prefix}/rtlwifi/*" \
+            "${_prefix}/rtl_bt/*" \
+            "${_prefix}/ath10k/*" \
+            "${_prefix}/ath11k/*" \
+            "${_prefix}/ath12k/*" \
+            "${_prefix}/qca/*" \
+            "${_prefix}/brcm/*" \
+            "${_prefix}/mediatek/*" \
+            "${_prefix}/LICENCE.*" \
+            "${_prefix}/LICENSE.*" 2>/dev/null || true
+    fi
     if [ -d "${TMPDIR_FW}/${_prefix}" ]; then
         cp -a "${TMPDIR_FW}/${_prefix}/." "${FW_DIR}/"
     fi
 fi
 
-log "Wi-Fi & Bluetooth firmware installed in ${FW_DIR}:"
+log "Hardware firmware installed in ${FW_DIR}:"
 du -sh "${FW_DIR}"
 __LFS_AIO_EOF__
     chmod 755 "${_ees_dst}/lfs-pkg/wifi-firmware.sh"
@@ -12213,6 +12922,7 @@ Type=Application
 Name=LFS PE Loader (GUI)
 Comment=Run minimal x86-64 Windows PE32+ graphical executables on LFS/BLFS
 Exec=/usr/bin/peloader %f
+Icon=wine
 Terminal=false
 Categories=System;Emulator;Utility;
 MimeType=application/x-ms-dos-executable;application/vnd.microsoft.portable-executable;
@@ -13958,6 +14668,14 @@ widgetStyle=Breeze
 ColorScheme=SealArctic
 AccentColor=56,189,248
 BrowserApplication=google-chrome.desktop
+font=Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+fixed=JetBrains Mono,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+smallestReadableFont=Inter,8.5,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+toolBarFont=Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+menuFont=Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+
+[kdeglobals][WM]
+activeFont=Inter,10,-1,5,600,0,0,0,0,0,0,0,0,0,0,1
 
 [kdeglobals][Icons]
 Theme=Papirus-Dark
@@ -13969,7 +14687,8 @@ name=breeze-dark
 Image=/usr/share/wallpapers/SealLinux/contents/images/1920x1080.jpg
 
 [kcminputrc][Mouse]
-cursorTheme=breeze_cursors
+cursorTheme=Bibata-Modern-Ice
+cursorSize=24
 
 [kwinrc][org.kde.kdecoration2]
 library=org.kde.breeze
@@ -13991,7 +14710,7 @@ IntensityEffect=2
 
 [ColorEffects:Inactive]
 ChangeSelectionColor=true
-Color=15,23,42
+Color=13,18,27
 ColorAmount=0.025
 ColorEffect=2
 ContrastAmount=0.1
@@ -14002,29 +14721,43 @@ IntensityEffect=0
 
 [Colors:Button]
 BackgroundAlternate=30,41,59
-BackgroundNormal=23,37,62
+BackgroundNormal=24,34,50
 DecorationFocus=56,189,248
-DecorationHover=249,115,22
+DecorationHover=125,211,252
 ForegroundActive=56,189,248
 ForegroundInactive=148,163,184
 ForegroundLink=56,189,248
 ForegroundNegative=248,113,113
-ForegroundNeutral=251,146,60
-ForegroundNormal=248,250,252
+ForegroundNeutral=251,191,36
+ForegroundNormal=241,245,249
 ForegroundPositive=52,211,153
 ForegroundVisited=125,211,252
 
 [Colors:Header]
-BackgroundAlternate=15,23,42
-BackgroundNormal=15,23,42
+BackgroundAlternate=17,24,36
+BackgroundNormal=17,24,36
 DecorationFocus=56,189,248
-DecorationHover=249,115,22
+DecorationHover=125,211,252
 ForegroundActive=56,189,248
 ForegroundInactive=148,163,184
 ForegroundLink=56,189,248
 ForegroundNegative=248,113,113
-ForegroundNeutral=251,146,60
-ForegroundNormal=248,250,252
+ForegroundNeutral=251,191,36
+ForegroundNormal=241,245,249
+ForegroundPositive=52,211,153
+ForegroundVisited=125,211,252
+
+[Colors:Header][Inactive]
+BackgroundAlternate=15,21,32
+BackgroundNormal=15,21,32
+DecorationFocus=56,189,248
+DecorationHover=125,211,252
+ForegroundActive=56,189,248
+ForegroundInactive=100,116,139
+ForegroundLink=56,189,248
+ForegroundNegative=248,113,113
+ForegroundNeutral=251,191,36
+ForegroundNormal=148,163,184
 ForegroundPositive=52,211,153
 ForegroundVisited=125,211,252
 
@@ -14032,55 +14765,55 @@ ForegroundVisited=125,211,252
 BackgroundAlternate=2,132,199
 BackgroundNormal=14,165,233
 DecorationFocus=56,189,248
-DecorationHover=249,115,22
+DecorationHover=125,211,252
 ForegroundActive=248,250,252
 ForegroundInactive=226,232,240
-ForegroundLink=255,247,237
+ForegroundLink=224,242,254
 ForegroundNegative=254,202,202
-ForegroundNeutral=254,215,170
+ForegroundNeutral=254,243,199
 ForegroundNormal=248,250,252
 ForegroundPositive=167,243,208
 ForegroundVisited=224,242,254
 
 [Colors:Tooltip]
-BackgroundAlternate=15,23,42
-BackgroundNormal=15,23,42
+BackgroundAlternate=17,24,36
+BackgroundNormal=13,18,27
 DecorationFocus=56,189,248
-DecorationHover=249,115,22
+DecorationHover=125,211,252
 ForegroundActive=56,189,248
 ForegroundInactive=148,163,184
 ForegroundLink=56,189,248
 ForegroundNegative=248,113,113
-ForegroundNeutral=251,146,60
-ForegroundNormal=248,250,252
+ForegroundNeutral=251,191,36
+ForegroundNormal=241,245,249
 ForegroundPositive=52,211,153
 ForegroundVisited=125,211,252
 
 [Colors:View]
-BackgroundAlternate=17,27,49
-BackgroundNormal=11,19,36
+BackgroundAlternate=17,24,36
+BackgroundNormal=13,18,27
 DecorationFocus=56,189,248
-DecorationHover=249,115,22
+DecorationHover=125,211,252
 ForegroundActive=56,189,248
 ForegroundInactive=148,163,184
 ForegroundLink=56,189,248
 ForegroundNegative=248,113,113
-ForegroundNeutral=251,146,60
-ForegroundNormal=248,250,252
+ForegroundNeutral=251,191,36
+ForegroundNormal=241,245,249
 ForegroundPositive=52,211,153
 ForegroundVisited=125,211,252
 
 [Colors:Window]
-BackgroundAlternate=23,35,60
-BackgroundNormal=15,23,42
+BackgroundAlternate=22,31,46
+BackgroundNormal=17,24,36
 DecorationFocus=56,189,248
-DecorationHover=249,115,22
+DecorationHover=125,211,252
 ForegroundActive=56,189,248
 ForegroundInactive=148,163,184
 ForegroundLink=56,189,248
 ForegroundNegative=248,113,113
-ForegroundNeutral=251,146,60
-ForegroundNormal=248,250,252
+ForegroundNeutral=251,191,36
+ForegroundNormal=241,245,249
 ForegroundPositive=52,211,153
 ForegroundVisited=125,211,252
 
@@ -14090,20 +14823,19 @@ Name=Seal Arctic
 shadeSortColumn=true
 
 [WM]
-activeBackground=15,23,42
+activeBackground=17,24,36
 activeBlend=56,189,248
-activeForeground=248,250,252
-inactiveBackground=11,19,36
+activeForeground=241,245,249
+inactiveBackground=15,21,32
 inactiveBlend=30,41,59
-inactiveForeground=148,163,184
+inactiveForeground=100,116,139
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/branding/plasma-rice"
     cat > "${_ees_dst}/branding/plasma-rice/seal-layout.js" << '__LFS_AIO_EOF__'
-// Seal Linux KDE Plasma 6 Desktop Layout Script
+// Seal Linux Modern KDE Plasma 6 Desktop Layout Script
 //   - Clean Seal Linux Arctic wallpaper (NO default desktop widgets; enable anytime via `seal-settings customize widgets on`)
-//   - Top Menu Bar with Seal Application Launcher (Kickoff) + Global App Menu + Centered Date/Clock + System Tray
-//   - Centered Floating App Dock with Seal Launcher, Google Chrome (default browser), Dolphin, Konsole,
-//     Seal Store, System Settings, Seal Settings, Kate, VLC, Spectacle, Install Seal Linux, & Trash
+//   - Floating Modern Pill Top Bar with Seal Crest Menu Launcher + Global App Menu + Single-Line Date/Clock + System Tray
+//   - Centered Floating App Dock with transparent Seal Crest Launcher + genuine Papirus-Dark icons for all apps & Trash
 
 var SEAL_ICON = "/usr/share/pixmaps/seal-logo.png";
 var SEAL_WALLPAPER = "/usr/share/wallpapers/SealLinux/contents/images/1920x1080.jpg";
@@ -14121,18 +14853,18 @@ for (var i = 0; i < deskList.length; i++) {
     d.writeConfig("FillMode", 2);
 }
 
-// 2. Replace any default panel with Top Menu Launcher Bar + Bottom Floating App Dock
+// 2. Replace any default panel with Floating Pill Top Bar + Centered Floating App Dock
 var existingPanels = panels();
 for (var p = 0; p < existingPanels.length; p++) {
     existingPanels[p].remove();
 }
 
-// --- Top Menu Bar with Seal Menu Launcher ---
+// --- Modern Floating Pill Top Bar with Seal Menu Launcher ---
 var topBar = new Panel;
 topBar.location = "top";
-topBar.height = 30;
+topBar.height = 32;
 topBar.alignment = "center";
-try { topBar.floating = false; } catch (e) {}
+try { topBar.floating = true; } catch (e) {}
 try { topBar.lengthMode = "fill"; } catch (e) {}
 
 var topKickoff = topBar.addWidget("org.kde.plasma.kickoff");
@@ -14151,16 +14883,17 @@ topBar.addWidget("org.kde.plasma.panelspacer");
 var topClock = topBar.addWidget("org.kde.plasma.digitalclock");
 topClock.currentConfigGroup = ["Appearance"];
 topClock.writeConfig("showDate", true);
+topClock.writeConfig("dateDisplayFormat", "BesideTime");
 topClock.writeConfig("dateFormat", "custom");
 topClock.writeConfig("customDateFormat", "ddd MMM d");
 
 topBar.addWidget("org.kde.plasma.panelspacer");
 topBar.addWidget("org.kde.plasma.systemtray");
 
-// --- Bottom Centered Floating App Dock ---
+// --- Bottom Centered Floating App Dock (100% Papirus Icons) ---
 var dock = new Panel;
 dock.location = "bottom";
-dock.height = 58;
+dock.height = 56;
 dock.alignment = "center";
 try { dock.floating = true; } catch (e) {}
 try { dock.lengthMode = "fit"; } catch (e) {}
@@ -14184,18 +14917,17 @@ tasks.writeConfig("launchers", [
     "applications:org.kde.kate.desktop",
     "applications:vlc.desktop",
     "applications:org.kde.spectacle.desktop",
-    "applications:sealinstall.desktop"
+    "applications:sealinstall.desktop",
+    "applications:seal-trash.desktop"
 ]);
 tasks.writeConfig("indicateAudioStreams", true);
-
-try { dock.addWidget("org.kde.plasma.marginsseparator"); } catch (e) {}
-try { dock.addWidget("org.kde.plasma.trash"); } catch (e) {}
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/branding/plasma-rice"
     cat > "${_ees_dst}/branding/plasma-rice/apply-seal-rice.sh" << '__LFS_AIO_EOF__'
 #!/bin/sh
-# Applies the Seal Linux KDE Plasma rice (SealArctic colors, KWin blur + macOS-style
-# window buttons, custom Seal wallpaper, macOS floating dock, Seal menu logo, and startup widgets).
+# Applies the Seal Linux Modern KDE Plasma 6 rice (SealArctic colors, Inter + JetBrains Mono fonts,
+# Bibata-Modern-Ice cursors, Papirus-Dark cyan icons, KWin blur + sleek window outlines,
+# floating pill top bar + centered floating app dock).
 # Runs once per user on first login (re-run with `--reset` anytime to reapply).
 
 set -eu
@@ -14210,7 +14942,6 @@ if [ "${1:-}" != "--reset" ] && [ -f "${MARKER}" ]; then
     exit 0
 fi
 
-# Detect Plasma 6 vs Plasma 5 CLI tools
 KWRITE=""
 if command -v kwriteconfig6 >/dev/null 2>&1; then
     KWRITE="kwriteconfig6"
@@ -14227,22 +14958,36 @@ elif command -v qdbus-qt5 >/dev/null 2>&1; then
     QDBUS="qdbus-qt5"
 fi
 
-# 1. Switch base look-and-feel to Breeze Dark, then overlay SealArctic colors & Papirus-Dark icons
-if command -v plasma-apply-lookandfeel >/dev/null 2>&1; then
-    plasma-apply-lookandfeel -a org.kde.breezedark.desktop >/dev/null 2>&1 || true
-fi
 if command -v plasma-apply-desktoptheme >/dev/null 2>&1; then
     plasma-apply-desktoptheme breeze-dark >/dev/null 2>&1 || true
 fi
 if command -v plasma-apply-colorscheme >/dev/null 2>&1; then
     plasma-apply-colorscheme SealArctic >/dev/null 2>&1 || true
 fi
+if command -v plasma-apply-cursortheme >/dev/null 2>&1; then
+    plasma-apply-cursortheme Bibata-Modern-Ice >/dev/null 2>&1 || true
+fi
 
 if [ -n "${KWRITE}" ]; then
     "${KWRITE}" --file kdeglobals --group General --key ColorScheme SealArctic
     "${KWRITE}" --file kdeglobals --group General --key AccentColor "56,189,248"
+    "${KWRITE}" --file kdeglobals --group General --key BrowserApplication "google-chrome.desktop"
+    "${KWRITE}" --file kdeglobals --group General --key font "Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"
+    "${KWRITE}" --file kdeglobals --group General --key fixed "JetBrains Mono,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"
+    "${KWRITE}" --file kdeglobals --group General --key smallestReadableFont "Inter,8.5,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"
+    "${KWRITE}" --file kdeglobals --group General --key toolBarFont "Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"
+    "${KWRITE}" --file kdeglobals --group General --key menuFont "Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"
+    "${KWRITE}" --file kdeglobals --group WM --key activeFont "Inter,10,-1,5,600,0,0,0,0,0,0,0,0,0,0,1"
     "${KWRITE}" --file kdeglobals --group Icons --key Theme Papirus-Dark
     "${KWRITE}" --file kdeglobals --group KDE --key AnimationDurationFactor 0.5
+    "${KWRITE}" --file kcminputrc --group Mouse --key cursorTheme Bibata-Modern-Ice
+    "${KWRITE}" --file kcminputrc --group Mouse --key cursorSize 24
+    "${KWRITE}" --file breezerc --group Common --key OutlineIntensity OutlineMedium
+    "${KWRITE}" --file breezerc --group Common --key ShadowSize ShadowLarge
+    "${KWRITE}" --file breezerc --group Common --key ShadowStrength 180
+    "${KWRITE}" --file breezerc --group Windeco --key DrawBackgroundGradient false
+    "${KWRITE}" --file breezerc --group Windeco --key DrawBorderOnMaximizedWindows false
+    "${KWRITE}" --file breezerc --group Style --key MenuOpacity 88
     "${KWRITE}" --file baloofilerc --group "Basic Settings" --key Indexing-Enabled false
     "${KWRITE}" --file plasma-welcomerc --group General --key LastSeenVersion "6.7.4"
     "${KWRITE}" --file plasmarc --group Theme --key name breeze-dark
@@ -14258,7 +15003,6 @@ if command -v plasma-apply-icon-theme >/dev/null 2>&1; then
     plasma-apply-icon-theme Papirus-Dark >/dev/null 2>&1 || true
 fi
 
-# 2. Wait briefly for plasmashell D-Bus service on first login, then evaluate layout script
 _applied=0
 if [ -n "${QDBUS}" ] && [ -f "${LAYOUT_JS}" ]; then
     _tries=0
@@ -14280,7 +15024,6 @@ if [ -f "${WALLPAPER_IMG}" ] && command -v plasma-apply-wallpaperimage >/dev/nul
     plasma-apply-wallpaperimage "${WALLPAPER_IMG}" >/dev/null 2>&1 || true
 fi
 
-# Reconfigure KWin if running
 if [ -n "${QDBUS}" ]; then
     "${QDBUS}" org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true
 fi
@@ -14351,7 +15094,34 @@ fi
 if [ -f "${SCRIPT_DIR}/seal-logo.png" ]; then
     install -vm644 "${SCRIPT_DIR}/seal-logo.png" "${DESTDIR}${PREFIX}/share/pixmaps/seal-logo.png"
     install -vm644 "${SCRIPT_DIR}/seal-logo.png" "${DESTDIR}${PREFIX}/share/icons/hicolor/512x512/apps/seal-logo.png"
+    install -vdm755 "${DESTDIR}/etc/skel" "${DESTDIR}/var/lib/AccountsService/icons" "${DESTDIR}/var/lib/AccountsService/users"
+    install -vm644 "${SCRIPT_DIR}/seal-logo.png" "${DESTDIR}/etc/skel/.face.icon"
+    ln -sfn .face.icon "${DESTDIR}/etc/skel/.face"
+    install -vm644 "${SCRIPT_DIR}/seal-logo.png" "${DESTDIR}/var/lib/AccountsService/icons/seal"
+    cat > "${DESTDIR}/var/lib/AccountsService/users/seal" << 'ACEOF'
+[User]
+Icon=/var/lib/AccountsService/icons/seal
+SystemAccount=false
+ACEOF
+    if [ -d "${DESTDIR}/home/seal" ]; then
+        install -vm644 "${SCRIPT_DIR}/seal-logo.png" "${DESTDIR}/home/seal/.face.icon"
+        ln -sfn .face.icon "${DESTDIR}/home/seal/.face"
+    fi
 fi
+
+# Dock Trash desktop entry using genuine Papirus `user-trash` icon
+install -vdm755 "${DESTDIR}${PREFIX}/share/applications"
+cat > "${DESTDIR}${PREFIX}/share/applications/seal-trash.desktop" << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=Trash
+Comment=Open Trash in Dolphin
+Exec=dolphin trash:/
+Icon=user-trash
+Terminal=false
+Categories=System;FileTools;
+NoDisplay=true
+EOF
 
 if [ -f "${SCRIPT_DIR}/seal-logo.jpg" ]; then
     install -vm644 "${SCRIPT_DIR}/seal-logo.jpg" "${DESTDIR}${PREFIX}/share/pixmaps/seal-logo.jpg"
@@ -14472,11 +15242,12 @@ Variant=LFS + Lightweight KDE Plasma + Papirus-Dark + Rust (seal)
 EOF
 chmod 644 "${DESTDIR}/etc/xdg/kcm-about-distrorc"
 
-# System-wide default KDE LookAndFeel, Papirus-Dark icons, SealArctic dark colors, & Google Chrome default browser
+# System-wide default KDE LookAndFeel, Inter/JetBrains fonts, Bibata cursors, Papirus-Dark icons, SealArctic dark colors, & Chrome
 cat > "${DESTDIR}/etc/xdg/kdeglobals" << EOF
 [KDE]
 LookAndFeelPackage=org.kde.seal.arctic
 widgetStyle=Breeze
+AnimationDurationFactor=0.5
 
 [Icons]
 Theme=Papirus-Dark
@@ -14485,11 +15256,39 @@ Theme=Papirus-Dark
 ColorScheme=SealArctic
 AccentColor=56,189,248
 BrowserApplication=google-chrome.desktop
+font=Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+fixed=JetBrains Mono,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+smallestReadableFont=Inter,8.5,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+toolBarFont=Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+menuFont=Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+
+[WM]
+activeFont=Inter,10,-1,5,600,0,0,0,0,0,0,0,0,0,0,1
 EOF
 chmod 644 "${DESTDIR}/etc/xdg/kdeglobals"
-if [ -d "${DESTDIR}/opt/kf6/etc/xdg" ]; then
-    cp -f "${DESTDIR}/etc/xdg/kdeglobals" "${DESTDIR}/opt/kf6/etc/xdg/kdeglobals"
-fi
+
+cat > "${DESTDIR}/etc/xdg/kcminputrc" << 'EOF'
+[Mouse]
+cursorTheme=Bibata-Modern-Ice
+cursorSize=24
+EOF
+chmod 644 "${DESTDIR}/etc/xdg/kcminputrc"
+
+cat > "${DESTDIR}/etc/xdg/breezerc" << 'EOF'
+[Common]
+OutlineIntensity=OutlineMedium
+ShadowSize=ShadowLarge
+ShadowStrength=180
+
+[Style]
+MenuOpacity=88
+
+[Windeco]
+DrawBackgroundGradient=false
+DrawBorderOnMaximizedWindows=false
+EOF
+chmod 644 "${DESTDIR}/etc/xdg/breezerc"
+
 cat > "${DESTDIR}/etc/xdg/plasmarc" << 'EOF'
 [Theme]
 name=breeze-dark
@@ -14505,6 +15304,20 @@ ButtonsOnLeft=XIA
 ButtonsOnRight=M
 BorderSize=None
 EOF
+
+# Pre-populate Kickoff Menu Launcher Favorites so opening the launcher looks rich & complete
+cat > "${DESTDIR}/etc/xdg/kactivitymanagerd-statsrc" << 'EOF'
+[Favorites-org.kde.plasma.kickoff.favorites.instance-1-default]
+ordering=applications:google-chrome.desktop,applications:org.kde.dolphin.desktop,applications:org.kde.konsole.desktop,applications:seal-store.desktop,applications:seal-settings.desktop,applications:systemsettings.desktop,applications:org.kde.kate.desktop,applications:org.kde.spectacle.desktop,applications:sealinstall.desktop
+EOF
+install -vdm755 "${DESTDIR}/etc/skel/.config"
+cp -f "${DESTDIR}/etc/xdg/kactivitymanagerd-statsrc" "${DESTDIR}/etc/skel/.config/kactivitymanagerd-statsrc"
+
+if [ -d "${DESTDIR}/opt/kf6/etc/xdg" ]; then
+    for _rc in kdeglobals kcminputrc breezerc plasmarc kwinrc kactivitymanagerd-statsrc; do
+        cp -f "${DESTDIR}/etc/xdg/${_rc}" "${DESTDIR}/opt/kf6/etc/xdg/${_rc}"
+    done
+fi
 
 if [ -z "${DESTDIR}" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t "${PREFIX}/share/icons/hicolor" >/dev/null 2>&1 || true
@@ -14804,7 +15617,7 @@ build_live_initrd() {
         done
     }
 
-    for _bin in /usr/bin/bash /usr/bin/mount /usr/bin/umount /usr/bin/mkdir /usr/bin/sleep /usr/bin/cat /usr/bin/ls /usr/sbin/blkid /usr/sbin/losetup /usr/sbin/switch_root /usr/bin/blkid /usr/bin/losetup /usr/bin/switch_root; do
+    for _bin in /usr/bin/bash /usr/bin/mount /usr/bin/umount /usr/bin/mkdir /usr/bin/sleep /usr/bin/cat /usr/bin/ls /usr/bin/grep /usr/bin/sed /usr/bin/cp /usr/bin/rm /usr/sbin/blkid /usr/sbin/losetup /usr/sbin/switch_root /usr/bin/blkid /usr/bin/losetup /usr/bin/switch_root; do
         _copy_bin_and_libs "${_bin}"
     done
     ln -sf bash "${_ir}/bin/sh"
@@ -14816,23 +15629,89 @@ export PATH=/bin:/sbin
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
+mkdir -p /mnt/cdrom /mnt/iso /mnt/toram /mnt/ro /mnt/rw /mnt/newroot
 
-echo "==> Seal Linux Live Initramfs: locating SEAL_LINUX boot media..."
-DEV=""
-for _i in 1 2 3 4 5 6 7 8 9 10; do
-    DEV="$(blkid -L SEAL_LINUX 2>/dev/null || true)"
-    [ -n "${DEV}" ] && break
+CMDLINE="$(cat /proc/cmdline 2>/dev/null || true)"
+TORAM=0
+ISO_SCAN=""
+for _tok in ${CMDLINE}; do
+    case "${_tok}" in
+        toram|seal.toram=1) TORAM=1 ;;
+        iso-scan/filename=*|findiso=*) ISO_SCAN="${_tok#*=}" ;;
+    esac
+done
+
+echo "==> Seal Linux Universal Live Initramfs: scanning boot media (DVD / USB / NVMe / VirtIO / Hyper-V / Ventoy / Rufus)..."
+SQFS=""
+
+probe_live_source() {
+    # 1) Fast path: volume label SEAL_LINUX
+    _lbl="$(blkid -L SEAL_LINUX 2>/dev/null || true)"
+    if [ -n "${_lbl}" ] && mount -o ro "${_lbl}" /mnt/cdrom 2>/dev/null; then
+        if [ -f /mnt/cdrom/live/filesystem.squashfs ]; then
+            SQFS="/mnt/cdrom/live/filesystem.squashfs"
+            return 0
+        fi
+        umount /mnt/cdrom 2>/dev/null || true
+    fi
+
+    # 2) Universal block-device & mapper scan (handles Rufus custom labels, Ventoy dm-*, USB-UAS, SD/eMMC, NVMe, SATA, VirtIO, Hyper-V)
+    _devs=""
+    for _d in /dev/mapper/* /dev/sr* /dev/sd* /dev/vd* /dev/nvme*n* /dev/mmcblk*; do
+        [ -b "${_d}" ] || continue
+        case "${_d}" in
+            /dev/mapper/control) continue ;;
+        esac
+        _devs="${_devs} ${_d}"
+    done
+
+    for _cand in ${_devs}; do
+        mount -o ro "${_cand}" /mnt/cdrom 2>/dev/null || continue
+        if [ -f /mnt/cdrom/live/filesystem.squashfs ]; then
+            echo "==> Found Seal Linux Live media on ${_cand}"
+            SQFS="/mnt/cdrom/live/filesystem.squashfs"
+            return 0
+        fi
+        # Check loopback ISO boot (Ventoy / SuperGRUB2 / ISO-on-USB)
+        for _iso_rel in "${ISO_SCAN#/}" "seal-linux-1.0-lfs-x86_64.iso" "seal-linux.iso"; do
+            [ -n "${_iso_rel}" ] || continue
+            if [ -f "/mnt/cdrom/${_iso_rel}" ] && mount -o loop,ro "/mnt/cdrom/${_iso_rel}" /mnt/iso 2>/dev/null; then
+                if [ -f /mnt/iso/live/filesystem.squashfs ]; then
+                    echo "==> Found Seal Linux loopback ISO (${_iso_rel}) on ${_cand}"
+                    SQFS="/mnt/iso/live/filesystem.squashfs"
+                    return 0
+                fi
+                umount /mnt/iso 2>/dev/null || true
+            fi
+        done
+        umount /mnt/cdrom 2>/dev/null || true
+    done
+    return 1
+}
+
+for _attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    if probe_live_source; then
+        break
+    fi
     sleep 1
 done
 
-if [ -z "${DEV}" ]; then
-    echo "ERROR: Could not find SEAL_LINUX live media! Dropping to emergency shell."
+if [ -z "${SQFS}" ]; then
+    echo "ERROR: Could not locate Seal Linux live filesystem.squashfs! Dropping to rescue shell."
     exec /bin/sh
 fi
 
-mount -o ro "${DEV}" /mnt/cdrom
-mount -t squashfs -o loop,ro /mnt/cdrom/live/filesystem.squashfs /mnt/ro
-mount -t tmpfs tmpfs /mnt/rw
+if [ "${TORAM}" = "1" ]; then
+    echo "==> Copying Seal Linux SquashFS into RAM (toram)..."
+    mount -t tmpfs -o size=80% tmpfs /mnt/toram
+    cp -f "${SQFS}" /mnt/toram/filesystem.squashfs
+    SQFS="/mnt/toram/filesystem.squashfs"
+    umount /mnt/iso 2>/dev/null || true
+    umount /mnt/cdrom 2>/dev/null || true
+fi
+
+mount -t squashfs -o loop,ro "${SQFS}" /mnt/ro
+mount -t tmpfs -o size=75% tmpfs /mnt/rw
 mkdir -p /mnt/rw/upper /mnt/rw/work
 mount -t overlay overlay -o lowerdir=/mnt/ro,upperdir=/mnt/rw/upper,workdir=/mnt/rw/work /mnt/newroot
 
@@ -14884,14 +15763,21 @@ make_live_iso() {
     cat > "${_iso_dir}/boot/grub/grub.cfg" << 'EOF'
 set default=0
 set timeout=5
+set menu_color_normal=cyan/black
+set menu_color_highlight=black/cyan
 
-menuentry "Seal Linux 1.0 Live (KDE Plasma 6 + Papirus-Dark)" {
+menuentry "Seal Linux 1.0 Live (KDE Plasma 6 — Modern Desktop)" {
     linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rw
     initrd /boot/initrd.img
 }
 
-menuentry "Seal Linux 1.0 Live (Safe Graphics / nomodeset)" {
+menuentry "Seal Linux 1.0 Live (Safe Graphics / Universal Fallback)" {
     linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rw nomodeset
+    initrd /boot/initrd.img
+}
+
+menuentry "Seal Linux 1.0 Live (Copy OS to RAM — Unplug USB After Boot)" {
+    linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rw toram
     initrd /boot/initrd.img
 }
 EOF

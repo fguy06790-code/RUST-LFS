@@ -1,8 +1,7 @@
-// Seal Linux KDE Plasma 6 Desktop Layout Script
+// Seal Linux Modern KDE Plasma 6 Desktop Layout Script
 //   - Clean Seal Linux Arctic wallpaper (NO default desktop widgets; enable anytime via `seal-settings customize widgets on`)
-//   - Top Menu Bar with Seal Application Launcher (Kickoff) + Global App Menu + Centered Date/Clock + System Tray
-//   - Centered Floating App Dock with Seal Launcher, Google Chrome (default browser), Dolphin, Konsole,
-//     Seal Store, System Settings, Seal Settings, Kate, VLC, Spectacle, Install Seal Linux, & Trash
+//   - Floating Modern Pill Top Bar with Seal Crest Menu Launcher + Global App Menu + Single-Line Date/Clock + System Tray
+//   - Centered Floating App Dock with transparent Seal Crest Launcher + genuine Papirus-Dark icons for all apps & Trash
 
 var SEAL_ICON = "/usr/share/pixmaps/seal-logo.png";
 var SEAL_WALLPAPER = "/usr/share/wallpapers/SealLinux/contents/images/1920x1080.jpg";
@@ -20,18 +19,18 @@ for (var i = 0; i < deskList.length; i++) {
     d.writeConfig("FillMode", 2);
 }
 
-// 2. Replace any default panel with Top Menu Launcher Bar + Bottom Floating App Dock
+// 2. Replace any default panel with Floating Pill Top Bar + Centered Floating App Dock
 var existingPanels = panels();
 for (var p = 0; p < existingPanels.length; p++) {
     existingPanels[p].remove();
 }
 
-// --- Top Menu Bar with Seal Menu Launcher ---
+// --- Modern Floating Pill Top Bar with Seal Menu Launcher ---
 var topBar = new Panel;
 topBar.location = "top";
-topBar.height = 30;
+topBar.height = 32;
 topBar.alignment = "center";
-try { topBar.floating = false; } catch (e) {}
+try { topBar.floating = true; } catch (e) {}
 try { topBar.lengthMode = "fill"; } catch (e) {}
 
 var topKickoff = topBar.addWidget("org.kde.plasma.kickoff");
@@ -50,16 +49,17 @@ topBar.addWidget("org.kde.plasma.panelspacer");
 var topClock = topBar.addWidget("org.kde.plasma.digitalclock");
 topClock.currentConfigGroup = ["Appearance"];
 topClock.writeConfig("showDate", true);
+topClock.writeConfig("dateDisplayFormat", "BesideTime");
 topClock.writeConfig("dateFormat", "custom");
 topClock.writeConfig("customDateFormat", "ddd MMM d");
 
 topBar.addWidget("org.kde.plasma.panelspacer");
 topBar.addWidget("org.kde.plasma.systemtray");
 
-// --- Bottom Centered Floating App Dock ---
+// --- Bottom Centered Floating App Dock (100% Papirus Icons) ---
 var dock = new Panel;
 dock.location = "bottom";
-dock.height = 58;
+dock.height = 56;
 dock.alignment = "center";
 try { dock.floating = true; } catch (e) {}
 try { dock.lengthMode = "fit"; } catch (e) {}
@@ -83,9 +83,7 @@ tasks.writeConfig("launchers", [
     "applications:org.kde.kate.desktop",
     "applications:vlc.desktop",
     "applications:org.kde.spectacle.desktop",
-    "applications:sealinstall.desktop"
+    "applications:sealinstall.desktop",
+    "applications:seal-trash.desktop"
 ]);
 tasks.writeConfig("indicateAudioStreams", true);
-
-try { dock.addWidget("org.kde.plasma.marginsseparator"); } catch (e) {}
-try { dock.addWidget("org.kde.plasma.trash"); } catch (e) {}

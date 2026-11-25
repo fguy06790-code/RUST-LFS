@@ -219,7 +219,7 @@ build_live_initrd() {
         done
     }
 
-    for _bin in /usr/bin/bash /usr/bin/mount /usr/bin/umount /usr/bin/mkdir /usr/bin/sleep /usr/bin/cat /usr/bin/ls /usr/sbin/blkid /usr/sbin/losetup /usr/sbin/switch_root /usr/bin/blkid /usr/bin/losetup /usr/bin/switch_root; do
+    for _bin in /usr/bin/bash /usr/bin/mount /usr/bin/umount /usr/bin/mkdir /usr/bin/sleep /usr/bin/cat /usr/bin/ls /usr/bin/grep /usr/bin/sed /usr/bin/cp /usr/bin/rm /usr/sbin/blkid /usr/sbin/losetup /usr/sbin/switch_root /usr/bin/blkid /usr/bin/losetup /usr/bin/switch_root; do
         _copy_bin_and_libs "${_bin}"
     done
     ln -sf bash "${_ir}/bin/sh"
@@ -231,23 +231,89 @@ export PATH=/bin:/sbin
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
+mkdir -p /mnt/cdrom /mnt/iso /mnt/toram /mnt/ro /mnt/rw /mnt/newroot
 
-echo "==> Seal Linux Live Initramfs: locating SEAL_LINUX boot media..."
-DEV=""
-for _i in 1 2 3 4 5 6 7 8 9 10; do
-    DEV="$(blkid -L SEAL_LINUX 2>/dev/null || true)"
-    [ -n "${DEV}" ] && break
+CMDLINE="$(cat /proc/cmdline 2>/dev/null || true)"
+TORAM=0
+ISO_SCAN=""
+for _tok in ${CMDLINE}; do
+    case "${_tok}" in
+        toram|seal.toram=1) TORAM=1 ;;
+        iso-scan/filename=*|findiso=*) ISO_SCAN="${_tok#*=}" ;;
+    esac
+done
+
+echo "==> Seal Linux Universal Live Initramfs: scanning boot media (DVD / USB / NVMe / VirtIO / Hyper-V / Ventoy / Rufus)..."
+SQFS=""
+
+probe_live_source() {
+    # 1) Fast path: volume label SEAL_LINUX
+    _lbl="$(blkid -L SEAL_LINUX 2>/dev/null || true)"
+    if [ -n "${_lbl}" ] && mount -o ro "${_lbl}" /mnt/cdrom 2>/dev/null; then
+        if [ -f /mnt/cdrom/live/filesystem.squashfs ]; then
+            SQFS="/mnt/cdrom/live/filesystem.squashfs"
+            return 0
+        fi
+        umount /mnt/cdrom 2>/dev/null || true
+    fi
+
+    # 2) Universal block-device & mapper scan (handles Rufus custom labels, Ventoy dm-*, USB-UAS, SD/eMMC, NVMe, SATA, VirtIO, Hyper-V)
+    _devs=""
+    for _d in /dev/mapper/* /dev/sr* /dev/sd* /dev/vd* /dev/nvme*n* /dev/mmcblk*; do
+        [ -b "${_d}" ] || continue
+        case "${_d}" in
+            /dev/mapper/control) continue ;;
+        esac
+        _devs="${_devs} ${_d}"
+    done
+
+    for _cand in ${_devs}; do
+        mount -o ro "${_cand}" /mnt/cdrom 2>/dev/null || continue
+        if [ -f /mnt/cdrom/live/filesystem.squashfs ]; then
+            echo "==> Found Seal Linux Live media on ${_cand}"
+            SQFS="/mnt/cdrom/live/filesystem.squashfs"
+            return 0
+        fi
+        # Check loopback ISO boot (Ventoy / SuperGRUB2 / ISO-on-USB)
+        for _iso_rel in "${ISO_SCAN#/}" "seal-linux-1.0-lfs-x86_64.iso" "seal-linux.iso"; do
+            [ -n "${_iso_rel}" ] || continue
+            if [ -f "/mnt/cdrom/${_iso_rel}" ] && mount -o loop,ro "/mnt/cdrom/${_iso_rel}" /mnt/iso 2>/dev/null; then
+                if [ -f /mnt/iso/live/filesystem.squashfs ]; then
+                    echo "==> Found Seal Linux loopback ISO (${_iso_rel}) on ${_cand}"
+                    SQFS="/mnt/iso/live/filesystem.squashfs"
+                    return 0
+                fi
+                umount /mnt/iso 2>/dev/null || true
+            fi
+        done
+        umount /mnt/cdrom 2>/dev/null || true
+    done
+    return 1
+}
+
+for _attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    if probe_live_source; then
+        break
+    fi
     sleep 1
 done
 
-if [ -z "${DEV}" ]; then
-    echo "ERROR: Could not find SEAL_LINUX live media! Dropping to emergency shell."
+if [ -z "${SQFS}" ]; then
+    echo "ERROR: Could not locate Seal Linux live filesystem.squashfs! Dropping to rescue shell."
     exec /bin/sh
 fi
 
-mount -o ro "${DEV}" /mnt/cdrom
-mount -t squashfs -o loop,ro /mnt/cdrom/live/filesystem.squashfs /mnt/ro
-mount -t tmpfs tmpfs /mnt/rw
+if [ "${TORAM}" = "1" ]; then
+    echo "==> Copying Seal Linux SquashFS into RAM (toram)..."
+    mount -t tmpfs -o size=80% tmpfs /mnt/toram
+    cp -f "${SQFS}" /mnt/toram/filesystem.squashfs
+    SQFS="/mnt/toram/filesystem.squashfs"
+    umount /mnt/iso 2>/dev/null || true
+    umount /mnt/cdrom 2>/dev/null || true
+fi
+
+mount -t squashfs -o loop,ro "${SQFS}" /mnt/ro
+mount -t tmpfs -o size=75% tmpfs /mnt/rw
 mkdir -p /mnt/rw/upper /mnt/rw/work
 mount -t overlay overlay -o lowerdir=/mnt/ro,upperdir=/mnt/rw/upper,workdir=/mnt/rw/work /mnt/newroot
 
@@ -299,14 +365,21 @@ make_live_iso() {
     cat > "${_iso_dir}/boot/grub/grub.cfg" << 'EOF'
 set default=0
 set timeout=5
+set menu_color_normal=cyan/black
+set menu_color_highlight=black/cyan
 
-menuentry "Seal Linux 1.0 Live (KDE Plasma 6 + Papirus-Dark)" {
+menuentry "Seal Linux 1.0 Live (KDE Plasma 6 — Modern Desktop)" {
     linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rw
     initrd /boot/initrd.img
 }
 
-menuentry "Seal Linux 1.0 Live (Safe Graphics / nomodeset)" {
+menuentry "Seal Linux 1.0 Live (Safe Graphics / Universal Fallback)" {
     linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rw nomodeset
+    initrd /boot/initrd.img
+}
+
+menuentry "Seal Linux 1.0 Live (Copy OS to RAM — Unplug USB After Boot)" {
+    linux /boot/vmlinuz root=live:CDLABEL=SEAL_LINUX rw toram
     initrd /boot/initrd.img
 }
 EOF

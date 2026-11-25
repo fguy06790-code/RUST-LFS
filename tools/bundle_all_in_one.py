@@ -37,6 +37,7 @@ EMBED_FILES = [
     ("seal/recipes/sealsettings/Sealfile", "seal/recipes/sealsettings/Sealfile", 0o644),
     ("seal/recipes/libernt-dlls/Sealfile", "seal/recipes/libernt-dlls/Sealfile", 0o644),
     ("seal/recipes/papirus-icon-theme/Sealfile", "seal/recipes/papirus-icon-theme/Sealfile", 0o644),
+    ("seal/recipes/modern-desktop/Sealfile", "seal/recipes/modern-desktop/Sealfile", 0o644),
     ("seal/recipes/wifi-firmware/Sealfile", "seal/recipes/wifi-firmware/Sealfile", 0o644),
     ("seal/recipes/google-chrome/Sealfile", "seal/recipes/google-chrome/Sealfile", 0o644),
     ("sealstore/Cargo.toml", "sealstore/Cargo.toml", 0o644),
@@ -46,6 +47,8 @@ EMBED_FILES = [
     ("lfs-pkg/seal-settings.desktop", "lfs-pkg/seal-settings.desktop", 0o644),
     ("lfs-pkg/libernt-dlls.sh", "lfs-pkg/libernt-dlls.sh", 0o755),
     ("lfs-pkg/papirus-icons.sh", "lfs-pkg/papirus-icons.sh", 0o755),
+    ("lfs-pkg/modern-desktop.sh", "lfs-pkg/modern-desktop.sh", 0o755),
+    ("lfs-pkg/xorg-fallback-drivers.sh", "lfs-pkg/xorg-fallback-drivers.sh", 0o755),
     ("lfs-pkg/wifi-firmware.sh", "lfs-pkg/wifi-firmware.sh", 0o755),
     ("lfs-pkg/google-chrome.sh", "lfs-pkg/google-chrome.sh", 0o755),
     ("sealinstall/Cargo.toml", "sealinstall/Cargo.toml", 0o644),
@@ -730,9 +733,9 @@ tmpfs /tmp tmpfs defaults,nosuid,nodev 0 0
 EOF
     fi
 
-    # Build a bootable x86_64 Seal Linux kernel (EFI stub + Wi-Fi/BT + NVMe/AHCI/USB/ext4/squashfs/zram/simpledrm/virtio) if absent or missing Wi-Fi drivers
-    if ! ls "${LFS}"/boot/vmlinuz-* >/dev/null 2>&1 || ! grep -q '^CONFIG_IWLWIFI=[ym]' "${LFS}"/boot/config-* 2>/dev/null; then
-        log "Stage 02: Compiling bootable Linux kernel (with Wi-Fi & Bluetooth hardware drivers) inside LFS chroot (-j${JOBS})..."
+    # Build a universal bootable x86_64 Seal Linux kernel (bare-metal + Hyper-V/VMware/VBox/QEMU + Intel VMD + USB-UAS + SD/eMMC + I2C touchpads + Wi-Fi/BT + modular GPU KMS)
+    if ! ls "${LFS}"/boot/vmlinuz-* >/dev/null 2>&1 || ! grep -q '^CONFIG_HYPERV=[ym]' "${LFS}"/boot/config-* 2>/dev/null || ! grep -q '^CONFIG_VMD=[ym]' "${LFS}"/boot/config-* 2>/dev/null; then
+        log "Stage 02: Compiling universal x86_64 Seal Linux kernel inside LFS chroot (-j${JOBS})..."
         lfs_chroot '
             set -eu
             KTAR="$(ls /sources/linux-*.tar.* 2>/dev/null | head -n 1)"
@@ -741,18 +744,32 @@ EOF
             tar -xf "${KTAR}" -C /tmp/kbuild --strip-components=1
             cd /tmp/kbuild
             make defconfig
-            for opt in EFI EFI_STUB FB_EFI SYSFB SYSFB_SIMPLEFB DRM DRM_SIMPLEDRM DRM_VIRTIO_GPU DRM_BOCHS DRM_QXL \
-                       DRM_VMWGFX DRM_VBOXVIDEO DRM_I915 DRM_AMDGPU DRM_NOUVEAU FRAMEBUFFER_CONSOLE \
-                       BLK_DEV_NVME SATA_AHCI USB_XHCI_HCD USB_STORAGE BLK_DEV_LOOP BLK_DEV_SR \
-                       VIRTIO_PCI VIRTIO_BLK VIRTIO_SCSI VIRTIO_NET VIRTIO_CONSOLE \
-                       RFKILL WLAN CFG80211 MAC80211 WLAN_VENDOR_INTEL IWLWIFI IWLMVM IWLDVM \
-                       WLAN_VENDOR_REALTEK RTW88 RTW88_PCI RTW88_8822BE RTW88_8822CE RTW89 RTW89_PCI \
-                       WLAN_VENDOR_ATH ATH9K ATH10K ATH10K_PCI ATH11K ATH11K_PCI \
-                       WLAN_VENDOR_MEDIATEK MT76 MT7921E WLAN_VENDOR_BROADCOM BRCMFMAC \
+            for opt in EFI EFI_STUB FB FB_EFI FB_VESA FB_SIMPLE SYSFB SYSFB_SIMPLEFB \
+                       DRM DRM_SIMPLEDRM DRM_VIRTIO_GPU DRM_BOCHS DRM_QXL DRM_CIRRUS_QEMU \
+                       DRM_VMWGFX DRM_VBOXVIDEO HYPERV HYPERV_STORAGE HYPERV_NET HYPERV_KEYBOARD HID_HYPERV_MOUSE DRM_HYPERV \
+                       FRAMEBUFFER_CONSOLE VMD BLK_DEV_NVME SATA_AHCI ATA_PIIX \
+                       USB_XHCI_HCD USB_XHCI_PCI USB_EHCI_HCD USB_EHCI_PCI USB_OHCI_HCD USB_OHCI_PCI USB_UHCI_HCD \
+                       USB_STORAGE USB_UAS MMC MMC_BLOCK MMC_SDHCI MMC_SDHCI_PCI MMC_SDHCI_ACPI \
+                       BLK_DEV_LOOP BLK_DEV_SR BLK_DEV_DM \
+                       VIRTIO_PCI VIRTIO_BLK VIRTIO_SCSI VIRTIO_NET VIRTIO_CONSOLE VIRTIO_INPUT \
+                       VMWARE_PVSCSI VMXNET3 FUSION_SAS MEGARAID_SAS E1000 E1000E IGB IGC R8169 \
+                       INPUT_EVDEV USB_HID HID_GENERIC HID_MULTITOUCH I2C_HID_ACPI \
+                       I2C_DESIGNWARE_CORE I2C_DESIGNWARE_PLATFORM I2C_DESIGNWARE_PCI \
+                       INTEL_LPSS INTEL_LPSS_PCI INTEL_LPSS_ACPI PINCTRL_INTEL PINCTRL_AMD \
+                       RFKILL WLAN CFG80211 MAC80211 WLAN_VENDOR_INTEL \
+                       WLAN_VENDOR_REALTEK WLAN_VENDOR_ATH WLAN_VENDOR_MEDIATEK WLAN_VENDOR_BROADCOM \
                        BT BT_RFCOMM BT_BNEP BT_HIDP BT_HCIBTUSB \
-                       EXT4_FS VFAT_FS ISO9660_FS JOLIET ZISOFS SQUASHFS SQUASHFS_ZSTD OVERLAY_FS \
+                       EXT4_FS VFAT_FS EXFAT_FS NTFS3_FS ISO9660_FS JOLIET ZISOFS NLS_UTF8 NLS_ISO8859_1 \
+                       SQUASHFS SQUASHFS_ZSTD OVERLAY_FS \
                        ZRAM ZRAM_BACKEND_ZSTD DEVTMPFS DEVTMPFS_MOUNT TMPFS BINFMT_MISC; do
                 ./scripts/config --enable "CONFIG_${opt}" || true
+            done
+            # Build firmware-backed bare-metal GPU, Wi-Fi & HDA audio drivers as modules so udev loads them AFTER switch_root mounts /usr/lib/firmware
+            for mod in DRM_I915 DRM_XE DRM_AMDGPU DRM_RADEON DRM_NOUVEAU \
+                       IWLWIFI IWLMVM IWLDVM RTW88 RTW88_PCI RTW88_8822BE RTW88_8822CE RTW89 RTW89_PCI \
+                       ATH9K ATH10K ATH10K_PCI ATH11K ATH11K_PCI MT76 MT7921E BRCMFMAC \
+                       SND_HDA_INTEL SND_HDA_CODEC_REALTEK SND_HDA_CODEC_HDMI SND_HDA_GENERIC SND_USB_AUDIO; do
+                ./scripts/config --module "CONFIG_${mod}" || true
             done
             make olddefconfig
             make -j"${JOBS}" bzImage modules
@@ -1028,8 +1045,12 @@ EOF
         DESTDIR="${LFS}" PREFIX="/usr" sh "${LFS}/opt/src/lfs-peloader/branding/install-branding.sh"
         DESTDIR="${LFS}" PREFIX="/usr" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/papirus-icons.sh" || \
             warn "Papirus icon download skipped/failed; run /usr/share/seal/papirus-icons.sh later."
+        DESTDIR="${LFS}" PREFIX="/usr" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/modern-desktop.sh" || \
+            warn "Modern desktop fonts/cursors download skipped/failed; run /usr/share/seal/modern-desktop.sh later."
+        lfs_chroot 'sh /opt/src/lfs-peloader/lfs-pkg/xorg-fallback-drivers.sh' || \
+            warn "Xorg fallback driver build skipped/failed."
         DESTDIR="${LFS}" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/wifi-firmware.sh" || \
-            warn "Wi-Fi firmware download skipped/failed; run /usr/share/seal/wifi-firmware.sh later."
+            warn "Hardware firmware download skipped/failed; run /usr/share/seal/wifi-firmware.sh later."
         DESTDIR="${LFS}" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/google-chrome.sh" || \
             warn "Google Chrome download skipped/failed; run /usr/share/seal/google-chrome.sh later."
     fi
@@ -1071,6 +1092,8 @@ fi
 cp -a "${SRC_ROOT}/seal/recipes/." "${DESTDIR}${PREFIX}/share/seal/recipes/"
 install -vm755 "${SRC_ROOT}/lfs-pkg/libernt-dlls.sh" "${DESTDIR}${PREFIX}/share/seal/libernt-dlls.sh"
 install -vm755 "${SRC_ROOT}/lfs-pkg/papirus-icons.sh" "${DESTDIR}${PREFIX}/share/seal/papirus-icons.sh"
+install -vm755 "${SRC_ROOT}/lfs-pkg/modern-desktop.sh" "${DESTDIR}${PREFIX}/share/seal/modern-desktop.sh"
+install -vm755 "${SRC_ROOT}/lfs-pkg/xorg-fallback-drivers.sh" "${DESTDIR}${PREFIX}/share/seal/xorg-fallback-drivers.sh"
 install -vm755 "${SRC_ROOT}/lfs-pkg/wifi-firmware.sh" "${DESTDIR}${PREFIX}/share/seal/wifi-firmware.sh"
 install -vm755 "${SRC_ROOT}/lfs-pkg/google-chrome.sh" "${DESTDIR}${PREFIX}/share/seal/google-chrome.sh"
 

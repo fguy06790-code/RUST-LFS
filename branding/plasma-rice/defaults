@@ -5,6 +5,14 @@ widgetStyle=Breeze
 ColorScheme=SealArctic
 AccentColor=56,189,248
 BrowserApplication=google-chrome.desktop
+font=Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+fixed=JetBrains Mono,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+smallestReadableFont=Inter,8.5,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+toolBarFont=Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+menuFont=Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+
+[kdeglobals][WM]
+activeFont=Inter,10,-1,5,600,0,0,0,0,0,0,0,0,0,0,1
 
 [kdeglobals][Icons]
 Theme=Papirus-Dark
@@ -16,7 +24,8 @@ name=breeze-dark
 Image=/usr/share/wallpapers/SealLinux/contents/images/1920x1080.jpg
 
 [kcminputrc][Mouse]
-cursorTheme=breeze_cursors
+cursorTheme=Bibata-Modern-Ice
+cursorSize=24
 
 [kwinrc][org.kde.kdecoration2]
 library=org.kde.breeze

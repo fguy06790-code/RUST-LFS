@@ -45,7 +45,34 @@ fi
 if [ -f "${SCRIPT_DIR}/seal-logo.png" ]; then
     install -vm644 "${SCRIPT_DIR}/seal-logo.png" "${DESTDIR}${PREFIX}/share/pixmaps/seal-logo.png"
     install -vm644 "${SCRIPT_DIR}/seal-logo.png" "${DESTDIR}${PREFIX}/share/icons/hicolor/512x512/apps/seal-logo.png"
+    install -vdm755 "${DESTDIR}/etc/skel" "${DESTDIR}/var/lib/AccountsService/icons" "${DESTDIR}/var/lib/AccountsService/users"
+    install -vm644 "${SCRIPT_DIR}/seal-logo.png" "${DESTDIR}/etc/skel/.face.icon"
+    ln -sfn .face.icon "${DESTDIR}/etc/skel/.face"
+    install -vm644 "${SCRIPT_DIR}/seal-logo.png" "${DESTDIR}/var/lib/AccountsService/icons/seal"
+    cat > "${DESTDIR}/var/lib/AccountsService/users/seal" << 'ACEOF'
+[User]
+Icon=/var/lib/AccountsService/icons/seal
+SystemAccount=false
+ACEOF
+    if [ -d "${DESTDIR}/home/seal" ]; then
+        install -vm644 "${SCRIPT_DIR}/seal-logo.png" "${DESTDIR}/home/seal/.face.icon"
+        ln -sfn .face.icon "${DESTDIR}/home/seal/.face"
+    fi
 fi
+
+# Dock Trash desktop entry using genuine Papirus `user-trash` icon
+install -vdm755 "${DESTDIR}${PREFIX}/share/applications"
+cat > "${DESTDIR}${PREFIX}/share/applications/seal-trash.desktop" << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=Trash
+Comment=Open Trash in Dolphin
+Exec=dolphin trash:/
+Icon=user-trash
+Terminal=false
+Categories=System;FileTools;
+NoDisplay=true
+EOF
 
 if [ -f "${SCRIPT_DIR}/seal-logo.jpg" ]; then
     install -vm644 "${SCRIPT_DIR}/seal-logo.jpg" "${DESTDIR}${PREFIX}/share/pixmaps/seal-logo.jpg"
@@ -166,11 +193,12 @@ Variant=LFS + Lightweight KDE Plasma + Papirus-Dark + Rust (seal)
 EOF
 chmod 644 "${DESTDIR}/etc/xdg/kcm-about-distrorc"
 
-# System-wide default KDE LookAndFeel, Papirus-Dark icons, SealArctic dark colors, & Google Chrome default browser
+# System-wide default KDE LookAndFeel, Inter/JetBrains fonts, Bibata cursors, Papirus-Dark icons, SealArctic dark colors, & Chrome
 cat > "${DESTDIR}/etc/xdg/kdeglobals" << EOF
 [KDE]
 LookAndFeelPackage=org.kde.seal.arctic
 widgetStyle=Breeze
+AnimationDurationFactor=0.5
 
 [Icons]
 Theme=Papirus-Dark
@@ -179,11 +207,39 @@ Theme=Papirus-Dark
 ColorScheme=SealArctic
 AccentColor=56,189,248
 BrowserApplication=google-chrome.desktop
+font=Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+fixed=JetBrains Mono,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+smallestReadableFont=Inter,8.5,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+toolBarFont=Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+menuFont=Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+
+[WM]
+activeFont=Inter,10,-1,5,600,0,0,0,0,0,0,0,0,0,0,1
 EOF
 chmod 644 "${DESTDIR}/etc/xdg/kdeglobals"
-if [ -d "${DESTDIR}/opt/kf6/etc/xdg" ]; then
-    cp -f "${DESTDIR}/etc/xdg/kdeglobals" "${DESTDIR}/opt/kf6/etc/xdg/kdeglobals"
-fi
+
+cat > "${DESTDIR}/etc/xdg/kcminputrc" << 'EOF'
+[Mouse]
+cursorTheme=Bibata-Modern-Ice
+cursorSize=24
+EOF
+chmod 644 "${DESTDIR}/etc/xdg/kcminputrc"
+
+cat > "${DESTDIR}/etc/xdg/breezerc" << 'EOF'
+[Common]
+OutlineIntensity=OutlineMedium
+ShadowSize=ShadowLarge
+ShadowStrength=180
+
+[Style]
+MenuOpacity=88
+
+[Windeco]
+DrawBackgroundGradient=false
+DrawBorderOnMaximizedWindows=false
+EOF
+chmod 644 "${DESTDIR}/etc/xdg/breezerc"
+
 cat > "${DESTDIR}/etc/xdg/plasmarc" << 'EOF'
 [Theme]
 name=breeze-dark
@@ -199,6 +255,20 @@ ButtonsOnLeft=XIA
 ButtonsOnRight=M
 BorderSize=None
 EOF
+
+# Pre-populate Kickoff Menu Launcher Favorites so opening the launcher looks rich & complete
+cat > "${DESTDIR}/etc/xdg/kactivitymanagerd-statsrc" << 'EOF'
+[Favorites-org.kde.plasma.kickoff.favorites.instance-1-default]
+ordering=applications:google-chrome.desktop,applications:org.kde.dolphin.desktop,applications:org.kde.konsole.desktop,applications:seal-store.desktop,applications:seal-settings.desktop,applications:systemsettings.desktop,applications:org.kde.kate.desktop,applications:org.kde.spectacle.desktop,applications:sealinstall.desktop
+EOF
+install -vdm755 "${DESTDIR}/etc/skel/.config"
+cp -f "${DESTDIR}/etc/xdg/kactivitymanagerd-statsrc" "${DESTDIR}/etc/skel/.config/kactivitymanagerd-statsrc"
+
+if [ -d "${DESTDIR}/opt/kf6/etc/xdg" ]; then
+    for _rc in kdeglobals kcminputrc breezerc plasmarc kwinrc kactivitymanagerd-statsrc; do
+        cp -f "${DESTDIR}/etc/xdg/${_rc}" "${DESTDIR}/opt/kf6/etc/xdg/${_rc}"
+    done
+fi
 
 if [ -z "${DESTDIR}" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t "${PREFIX}/share/icons/hicolor" >/dev/null 2>&1 || true
