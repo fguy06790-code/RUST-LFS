@@ -184,6 +184,7 @@ EOF
 install -vm644 "${SCRIPT_DIR}/os-release" "${DESTDIR}/etc/os-release"
 install -vm644 "${SCRIPT_DIR}/seal-ascii.txt" "${DESTDIR}${PREFIX}/share/seal/seal-ascii.txt"
 install -vm644 "${SCRIPT_DIR}/seal-ascii.txt" "${DESTDIR}/etc/motd"
+printf 'Seal Linux 1.0 (LFS + Modern KDE Plasma 6 + Rust) \\n \\l\n\n' > "${DESTDIR}/etc/issue"
 
 cat > "${DESTDIR}/etc/xdg/kcm-about-distrorc" << EOF
 [General]
@@ -261,13 +262,29 @@ cat > "${DESTDIR}/etc/xdg/kactivitymanagerd-statsrc" << 'EOF'
 [Favorites-org.kde.plasma.kickoff.favorites.instance-1-default]
 ordering=applications:google-chrome.desktop,applications:org.kde.dolphin.desktop,applications:org.kde.konsole.desktop,applications:seal-store.desktop,applications:seal-settings.desktop,applications:systemsettings.desktop,applications:org.kde.kate.desktop,applications:org.kde.spectacle.desktop,applications:sealinstall.desktop
 EOF
-install -vdm755 "${DESTDIR}/etc/skel/.config"
+# Suppress KDE Welcome Center wizard popup on first login so desktop opens cleanly
+cat > "${DESTDIR}/etc/xdg/plasma-welcomerc" << 'EOF'
+[General]
+LastSeenVersion=6.7.4
+ShouldShow=false
+EOF
+cat > "${DESTDIR}/etc/xdg/autostart/org.kde.plasma-welcome.desktop" << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=Welcome Center
+Hidden=true
+EOF
+
+install -vdm755 "${DESTDIR}/etc/skel/.config" "${DESTDIR}/etc/skel/.config/autostart"
 cp -f "${DESTDIR}/etc/xdg/kactivitymanagerd-statsrc" "${DESTDIR}/etc/skel/.config/kactivitymanagerd-statsrc"
+cp -f "${DESTDIR}/etc/xdg/plasma-welcomerc" "${DESTDIR}/etc/skel/.config/plasma-welcomerc"
+cp -f "${DESTDIR}/etc/xdg/autostart/org.kde.plasma-welcome.desktop" "${DESTDIR}/etc/skel/.config/autostart/org.kde.plasma-welcome.desktop"
 
 if [ -d "${DESTDIR}/opt/kf6/etc/xdg" ]; then
-    for _rc in kdeglobals kcminputrc breezerc plasmarc kwinrc kactivitymanagerd-statsrc; do
+    for _rc in kdeglobals kcminputrc breezerc plasmarc kwinrc kactivitymanagerd-statsrc plasma-welcomerc; do
         cp -f "${DESTDIR}/etc/xdg/${_rc}" "${DESTDIR}/opt/kf6/etc/xdg/${_rc}"
     done
+    rm -f "${DESTDIR}/opt/kf6/etc/xdg/autostart/org.kde.plasma-welcome.desktop"
 fi
 
 if [ -z "${DESTDIR}" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then

@@ -605,7 +605,7 @@ EOF
             make defconfig
             for opt in EFI EFI_STUB FB FB_EFI FB_VESA FB_SIMPLE SYSFB SYSFB_SIMPLEFB \
                        DRM DRM_SIMPLEDRM DRM_VIRTIO_GPU DRM_BOCHS DRM_QXL DRM_CIRRUS_QEMU \
-                       DRM_VMWGFX DRM_VBOXVIDEO HYPERV HYPERV_STORAGE HYPERV_NET HYPERV_KEYBOARD HID_HYPERV_MOUSE DRM_HYPERV \
+                       DRM_VBOXVIDEO HYPERV HYPERV_STORAGE HYPERV_NET HYPERV_KEYBOARD HID_HYPERV_MOUSE DRM_HYPERV \
                        FRAMEBUFFER_CONSOLE VMD BLK_DEV_NVME SATA_AHCI ATA_PIIX \
                        USB_XHCI_HCD USB_XHCI_PCI USB_EHCI_HCD USB_EHCI_PCI USB_OHCI_HCD USB_OHCI_PCI USB_UHCI_HCD \
                        USB_STORAGE USB_UAS MMC MMC_BLOCK MMC_SDHCI MMC_SDHCI_PCI MMC_SDHCI_ACPI \
@@ -624,7 +624,7 @@ EOF
                 ./scripts/config --enable "CONFIG_${opt}" || true
             done
             # Build firmware-backed bare-metal GPU, Wi-Fi & HDA audio drivers as modules so udev loads them AFTER switch_root mounts /usr/lib/firmware
-            for mod in DRM_I915 DRM_XE DRM_AMDGPU DRM_RADEON DRM_NOUVEAU \
+            for mod in DRM_VMWGFX DRM_I915 DRM_XE DRM_AMDGPU DRM_RADEON DRM_NOUVEAU \
                        IWLWIFI IWLMVM IWLDVM RTW88 RTW88_PCI RTW88_8822BE RTW88_8822CE RTW89 RTW89_PCI \
                        ATH9K ATH10K ATH10K_PCI ATH11K ATH11K_PCI MT76 MT7921E BRCMFMAC \
                        SND_HDA_INTEL SND_HDA_CODEC_REALTEK SND_HDA_CODEC_HDMI SND_HDA_GENERIC SND_USB_AUDIO; do
@@ -5810,7 +5810,7 @@ FLAG_FALLBACK="/run/seal-x11-fallback"
 CMDLINE="$(cat /proc/cmdline 2>/dev/null || true)"
 FORCE_X11=0
 case " ${CMDLINE} " in
-    *" nomodeset "*|*" seal.x11=1 "*|*" vga=normal "*)
+    *" seal.x11=1 "*)
         FORCE_X11=1
         ;;
 esac
@@ -5904,7 +5904,15 @@ ExecStartPre=+/usr/libexec/seal-display-init
 EOF
 chmod 644 "${DESTDIR}/etc/systemd/system/sddm.service.d/10-seal-display-init.conf"
 
-log "Installed universal display fallback (/usr/libexec/seal-display-init + sddm drop-in)."
+# Guard vmwgfx module so it loads on real VMware Workstation/Fusion/ESXi, while leaving
+# simpledrm (/dev/dri/card0) intact when QEMU/KVM emulates legacy SVGA2 (`-vga vmware`)
+install -vdm755 "${DESTDIR}/etc/modprobe.d"
+cat > "${DESTDIR}/etc/modprobe.d/seal-vmwgfx.conf" << 'EOF'
+install vmwgfx /bin/sh -c 'grep -qi vmware /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name 2>/dev/null && exec /sbin/modprobe --ignore-install vmwgfx $CMDLINE_OPTS || exit 0'
+EOF
+chmod 644 "${DESTDIR}/etc/modprobe.d/seal-vmwgfx.conf"
+
+log "Installed universal display fallback (/usr/libexec/seal-display-init + vmwgfx DMI guard + sddm drop-in)."
 __LFS_AIO_EOF__
     chmod 755 "${_ees_dst}/lfs-pkg/xorg-fallback-drivers.sh"
     mkdir -p "${_ees_dst}/lfs-pkg"
@@ -15233,6 +15241,7 @@ EOF
 install -vm644 "${SCRIPT_DIR}/os-release" "${DESTDIR}/etc/os-release"
 install -vm644 "${SCRIPT_DIR}/seal-ascii.txt" "${DESTDIR}${PREFIX}/share/seal/seal-ascii.txt"
 install -vm644 "${SCRIPT_DIR}/seal-ascii.txt" "${DESTDIR}/etc/motd"
+printf 'Seal Linux 1.0 (LFS + Modern KDE Plasma 6 + Rust) \\n \\l\n\n' > "${DESTDIR}/etc/issue"
 
 cat > "${DESTDIR}/etc/xdg/kcm-about-distrorc" << EOF
 [General]
@@ -15310,13 +15319,29 @@ cat > "${DESTDIR}/etc/xdg/kactivitymanagerd-statsrc" << 'EOF'
 [Favorites-org.kde.plasma.kickoff.favorites.instance-1-default]
 ordering=applications:google-chrome.desktop,applications:org.kde.dolphin.desktop,applications:org.kde.konsole.desktop,applications:seal-store.desktop,applications:seal-settings.desktop,applications:systemsettings.desktop,applications:org.kde.kate.desktop,applications:org.kde.spectacle.desktop,applications:sealinstall.desktop
 EOF
-install -vdm755 "${DESTDIR}/etc/skel/.config"
+# Suppress KDE Welcome Center wizard popup on first login so desktop opens cleanly
+cat > "${DESTDIR}/etc/xdg/plasma-welcomerc" << 'EOF'
+[General]
+LastSeenVersion=6.7.4
+ShouldShow=false
+EOF
+cat > "${DESTDIR}/etc/xdg/autostart/org.kde.plasma-welcome.desktop" << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=Welcome Center
+Hidden=true
+EOF
+
+install -vdm755 "${DESTDIR}/etc/skel/.config" "${DESTDIR}/etc/skel/.config/autostart"
 cp -f "${DESTDIR}/etc/xdg/kactivitymanagerd-statsrc" "${DESTDIR}/etc/skel/.config/kactivitymanagerd-statsrc"
+cp -f "${DESTDIR}/etc/xdg/plasma-welcomerc" "${DESTDIR}/etc/skel/.config/plasma-welcomerc"
+cp -f "${DESTDIR}/etc/xdg/autostart/org.kde.plasma-welcome.desktop" "${DESTDIR}/etc/skel/.config/autostart/org.kde.plasma-welcome.desktop"
 
 if [ -d "${DESTDIR}/opt/kf6/etc/xdg" ]; then
-    for _rc in kdeglobals kcminputrc breezerc plasmarc kwinrc kactivitymanagerd-statsrc; do
+    for _rc in kdeglobals kcminputrc breezerc plasmarc kwinrc kactivitymanagerd-statsrc plasma-welcomerc; do
         cp -f "${DESTDIR}/etc/xdg/${_rc}" "${DESTDIR}/opt/kf6/etc/xdg/${_rc}"
     done
+    rm -f "${DESTDIR}/opt/kf6/etc/xdg/autostart/org.kde.plasma-welcome.desktop"
 fi
 
 if [ -z "${DESTDIR}" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
@@ -15763,6 +15788,11 @@ make_live_iso() {
     cat > "${_iso_dir}/boot/grub/grub.cfg" << 'EOF'
 set default=0
 set timeout=5
+insmod all_video
+insmod gfxterm
+set gfxmode=1280x800x32,1920x1080x32,1024x768x32,auto
+set gfxpayload=keep
+terminal_output gfxterm
 set menu_color_normal=cyan/black
 set menu_color_highlight=black/cyan
 

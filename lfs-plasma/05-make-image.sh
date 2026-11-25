@@ -365,6 +365,11 @@ make_live_iso() {
     cat > "${_iso_dir}/boot/grub/grub.cfg" << 'EOF'
 set default=0
 set timeout=5
+insmod all_video
+insmod gfxterm
+set gfxmode=1280x800x32,1920x1080x32,1024x768x32,auto
+set gfxpayload=keep
+terminal_output gfxterm
 set menu_color_normal=cyan/black
 set menu_color_highlight=black/cyan
 

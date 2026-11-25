@@ -81,7 +81,7 @@ FLAG_FALLBACK="/run/seal-x11-fallback"
 CMDLINE="$(cat /proc/cmdline 2>/dev/null || true)"
 FORCE_X11=0
 case " ${CMDLINE} " in
-    *" nomodeset "*|*" seal.x11=1 "*|*" vga=normal "*)
+    *" seal.x11=1 "*)
         FORCE_X11=1
         ;;
 esac
@@ -175,4 +175,12 @@ ExecStartPre=+/usr/libexec/seal-display-init
 EOF
 chmod 644 "${DESTDIR}/etc/systemd/system/sddm.service.d/10-seal-display-init.conf"
 
-log "Installed universal display fallback (/usr/libexec/seal-display-init + sddm drop-in)."
+# Guard vmwgfx module so it loads on real VMware Workstation/Fusion/ESXi, while leaving
+# simpledrm (/dev/dri/card0) intact when QEMU/KVM emulates legacy SVGA2 (`-vga vmware`)
+install -vdm755 "${DESTDIR}/etc/modprobe.d"
+cat > "${DESTDIR}/etc/modprobe.d/seal-vmwgfx.conf" << 'EOF'
+install vmwgfx /bin/sh -c 'grep -qi vmware /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name 2>/dev/null && exec /sbin/modprobe --ignore-install vmwgfx $CMDLINE_OPTS || exit 0'
+EOF
+chmod 644 "${DESTDIR}/etc/modprobe.d/seal-vmwgfx.conf"
+
+log "Installed universal display fallback (/usr/libexec/seal-display-init + vmwgfx DMI guard + sddm drop-in)."
