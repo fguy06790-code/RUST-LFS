@@ -22,6 +22,53 @@ fn prompt(msg: &str) -> String {
     line.trim().to_string()
 }
 
+/// Reads a line without echoing it to the terminal (for passwords).
+fn read_secret(msg: &str) -> String {
+    print!("{}", msg);
+    let _ = io::stdout().flush();
+    let echo_off = Command::new("stty")
+        .arg("-echo")
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    let mut line = String::new();
+    let _ = io::stdin().read_line(&mut line);
+    if echo_off {
+        let _ = Command::new("stty").arg("echo").status();
+        println!();
+    }
+    line.trim_end_matches(|c| c == '\r' || c == '\n').to_string()
+}
+
+fn edit_password(cfg: &mut InstallConfig) {
+    loop {
+        let first = read_secret(&format!(
+            "Password for '{}' (input hidden, Enter to keep current): ",
+            cfg.username
+        ));
+        if first.is_empty() {
+            return;
+        }
+        let second = read_secret("Repeat password: ");
+        if first != second {
+            println!("{}Passwords do not match, try again.{}", ORANGE, RESET);
+            continue;
+        }
+        cfg.password = Some(first);
+        cfg.password_hash.clear();
+        println!("{}Password set.{}", GREEN, RESET);
+        return;
+    }
+}
+
+fn bootloader_label(name: &str) -> &'static str {
+    if installer::bootloader_available(Path::new("/"), name) {
+        ""
+    } else {
+        "  [not installable from this system]"
+    }
+}
+
 fn list_block_devices() -> Vec<String> {
     let out = Command::new("lsblk")
         .args(["-d", "-n", "-p", "-o", "NAME,SIZE,MODEL,TRAN"])
@@ -131,9 +178,14 @@ fn render_menu(cfg: &InstallConfig) {
     println!("  [3]  Hostname             : {}", cfg.hostname);
     println!("  [4]  Timezone & Locale    : {} / {}", cfg.timezone, cfg.locale);
     println!(
-        "  [5]  User Account & Sudo  : {} (sudo: {})",
+        "  [5]  User Account & Sudo  : {} (sudo: {}, password: {})",
         cfg.username,
-        if cfg.user_sudo { "yes" } else { "no" }
+        if cfg.user_sudo { "yes" } else { "no" },
+        if cfg.has_password() {
+            format!("{}set{}", GREEN, RESET)
+        } else {
+            format!("{}NOT SET{}", ORANGE, RESET)
+        }
     );
     println!(
         "  [6]  Desktop Profile      : {} — {}",
@@ -286,6 +338,7 @@ fn edit_user(cfg: &mut InstallConfig) {
     if !s.is_empty() {
         cfg.user_sudo = s.eq_ignore_ascii_case("y") || s.eq_ignore_ascii_case("yes");
     }
+    edit_password(cfg);
 }
 
 fn edit_profile(cfg: &mut InstallConfig) {
@@ -320,9 +373,18 @@ fn edit_stack(cfg: &mut InstallConfig) {
 
 fn edit_boot_init(cfg: &mut InstallConfig) {
     println!("\nBootloader:");
-    println!("  1) sealboot     (Custom Rust UEFI bootloader with Seal logo + Windows chainload)");
-    println!("  2) grub-efi     (UEFI GRUB, auto-adds Windows Boot Manager if present)");
-    println!("  3) systemd-boot (minimal UEFI boot manager)");
+    println!(
+        "  1) sealboot     (Custom Rust UEFI bootloader with Seal logo + Windows chainload){}",
+        bootloader_label("sealboot")
+    );
+    println!(
+        "  2) grub-efi     (UEFI GRUB, auto-adds Windows Boot Manager if present){}",
+        bootloader_label("grub-efi")
+    );
+    println!(
+        "  3) systemd-boot (minimal UEFI boot manager){}",
+        bootloader_label("systemd-boot")
+    );
     match prompt("Select [1-3]: ").as_str() {
         "1" => cfg.bootloader = "sealboot".to_string(),
         "2" => cfg.bootloader = "grub-efi".to_string(),
@@ -364,6 +426,17 @@ fn edit_source(cfg: &mut InstallConfig) {
 }
 
 pub fn run_interactive(mut cfg: InstallConfig, default_dry_run: bool) -> Result<(), String> {
+    // Default to a bootloader this live system can actually install (the LFS live image has
+    // no UEFI GRUB, but ships sealboot).
+    if !installer::bootloader_available(Path::new("/"), &cfg.bootloader) {
+        if let Some(first) = installer::available_bootloaders().first() {
+            println!(
+                "{}Note:{} bootloader '{}' is not available here; using '{}' instead.",
+                CYAN, RESET, cfg.bootloader, first
+            );
+            cfg.bootloader = first.to_string();
+        }
+    }
     loop {
         render_menu(&cfg);
         match prompt("sealinstall> ").as_str() {
@@ -424,6 +497,14 @@ pub fn run_interactive(mut cfg: InstallConfig, default_dry_run: bool) -> Result<
                 if default_dry_run {
                     installer::run_install(&cfg, true)?;
                     return Ok(());
+                }
+                if !cfg.has_password() {
+                    println!("Choose a password for '{}' before installing.", cfg.username);
+                    edit_password(&mut cfg);
+                    if !cfg.has_password() {
+                        eprintln!("Cannot start install: the user account needs a password.");
+                        continue;
+                    }
                 }
                 match cfg.target_mode.as_str() {
                     "erase-disk" => println!(

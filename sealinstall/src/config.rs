@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct InstallConfig {
     pub target_mode: String,        // "erase-disk" | "partition" | "image"
     pub target_path: String,        // disk (/dev/sda), root partition (/dev/sda4), or .img path
@@ -16,6 +16,8 @@ pub struct InstallConfig {
     pub locale: String,             // default: "en_US.UTF-8"
     pub username: String,           // default: "seal"
     pub user_sudo: bool,            // default: true
+    pub password: Option<String>,   // typed interactively; kept in memory only, never saved
+    pub password_hash: String,      // crypt(3) hash for --silent installs (openssl passwd -6)
     pub profile: String,            // "plasma-lite" | "minimal-console" | "plasma-full"
     pub init_system: String,        // "systemd" | "sysv"
     pub bootloader: String,         // "grub-efi" | "systemd-boot"
@@ -39,6 +41,8 @@ impl Default for InstallConfig {
             locale: "en_US.UTF-8".to_string(),
             username: "seal".to_string(),
             user_sudo: true,
+            password: None,
+            password_hash: String::new(),
             profile: "plasma-lite".to_string(),
             init_system: "systemd".to_string(),
             bootloader: "grub-efi".to_string(),
@@ -73,6 +77,9 @@ impl InstallConfig {
         out.push_str(&format!("locale={}\n", self.locale));
         out.push_str(&format!("username={}\n", self.username));
         out.push_str(&format!("user_sudo={}\n", self.user_sudo));
+        out.push_str("# password_hash: crypt(3) hash of the user's password, needed for --silent\n");
+        out.push_str("# installs (generate with: openssl passwd -6). Interactive installs ask instead.\n");
+        out.push_str(&format!("password_hash={}\n", self.password_hash));
         out.push_str(&format!("profile={}\n", self.profile));
         out.push_str(&format!("init_system={}\n", self.init_system));
         out.push_str(&format!("bootloader={}\n", self.bootloader));
@@ -127,6 +134,7 @@ impl InstallConfig {
                     "locale" => cfg.locale = v.to_string(),
                     "username" => cfg.username = v.to_string(),
                     "user_sudo" => cfg.user_sudo = parse_bool(v),
+                    "password_hash" => cfg.password_hash = v.to_string(),
                     "profile" => cfg.profile = v.to_string(),
                     "init_system" => cfg.init_system = v.to_string(),
                     "bootloader" => cfg.bootloader = v.to_string(),
@@ -139,6 +147,19 @@ impl InstallConfig {
             }
         }
         Ok(cfg)
+    }
+
+    /// True once the installer knows what password to give the user account.
+    pub fn has_password(&self) -> bool {
+        self.password.as_deref().map_or(false, |p| !p.is_empty()) || !self.password_hash.is_empty()
+    }
+
+    /// Copy of this config that is safe to leave on the installed system (no secrets).
+    pub fn without_secrets(&self) -> Self {
+        let mut c = self.clone();
+        c.password = None;
+        c.password_hash.clear();
+        c
     }
 
     pub fn profile_description(&self) -> &'static str {
@@ -195,6 +216,18 @@ impl InstallConfig {
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
         {
             return Err(format!("invalid username '{}'", self.username));
+        }
+        if !self.password_hash.is_empty()
+            && (!self.password_hash.starts_with('$')
+                || self
+                    .password_hash
+                    .chars()
+                    .any(|c| c == ':' || c.is_whitespace()))
+        {
+            return Err(
+                "invalid password_hash (expected a crypt(3) hash such as the output of: openssl passwd -6)"
+                    .into(),
+            );
         }
         if !matches!(
             self.profile.as_str(),

@@ -107,8 +107,8 @@ make_bootable_disk() {
         printf '[dry-run] losetup --find --show --partscan %s\n' "${_raw_target}"
         printf '[dry-run] mkfs.vfat -F32 -n SEALEFI <loop>p1 && mkfs.ext4 -L SEALROOT <loop>p2\n'
         printf '[dry-run] rsync -aHAX --numeric-ids (excluding /sources, /blfs_root, virtual fs) %s/ -> <img_mnt>/\n' "${LFS}"
-        printf '[dry-run] write /etc/fstab (UUIDs), /etc/hostname (%s), /boot/grub/grub.cfg\n' "${IMG_HOSTNAME}"
-        printf '[dry-run] chroot <img_mnt>: grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --no-nvram\n'
+        printf '[dry-run] write /etc/fstab (UUIDs), /etc/hostname (%s), /boot/grub/grub.cfg (root=PARTUUID=<root> rootwait)\n' "${IMG_HOSTNAME}"
+        printf '[dry-run] grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --no-nvram (inside image if it has x86_64-efi GRUB, else from host)\n'
         printf '[dry-run] unmount & detach loop device\n'
         return 0
     fi
@@ -125,6 +125,10 @@ make_bootable_disk() {
 
     EFI_UUID="$(blkid -s UUID -o value "${LOOP_DEV}p1")"
     ROOT_UUID="$(blkid -s UUID -o value "${LOOP_DEV}p2")"
+    # The kernel cannot resolve root=UUID= without an initramfs (LFS boots without one),
+    # but it resolves the GPT partition UUID (root=PARTUUID=) natively.
+    ROOT_PARTUUID="$(blkid -s PARTUUID -o value "${LOOP_DEV}p2")"
+    [ -n "${ROOT_PARTUUID}" ] || die "could not read PARTUUID of ${LOOP_DEV}p2"
 
     IMG_MNT="$(mktemp -d /tmp/seal-img-mnt.XXXXXX)"
     mount "${LOOP_DEV}p2" "${IMG_MNT}"
@@ -158,6 +162,12 @@ EOF
         _vmlinuz_rel="/boot/$(basename "${_vmlinuz}")"
     fi
 
+    _initrd_line=""
+    _initrd="$(ls -1 "${IMG_MNT}"/boot/initr* 2>/dev/null | head -n1 || true)"
+    if [ -n "${_initrd}" ]; then
+        _initrd_line="    initrd /boot/$(basename "${_initrd}")"
+    fi
+
     mkdir -p "${IMG_MNT}/boot/grub"
     cat > "${IMG_MNT}/boot/grub/grub.cfg" << EOF
 set default=0
@@ -165,12 +175,14 @@ set timeout=5
 
 menuentry "Seal Linux 0.1.0 (KDE Plasma 6)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
-    linux ${_vmlinuz_rel} root=UUID=${ROOT_UUID} rw quiet splash
+    linux ${_vmlinuz_rel} root=PARTUUID=${ROOT_PARTUUID} rootwait rw quiet splash
+${_initrd_line}
 }
 
 menuentry "Seal Linux 0.1.0 (Recovery / Verbose Console)" {
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
-    linux ${_vmlinuz_rel} root=UUID=${ROOT_UUID} rw
+    linux ${_vmlinuz_rel} root=PARTUUID=${ROOT_PARTUUID} rootwait rw
+${_initrd_line}
 }
 EOF
 
@@ -180,16 +192,27 @@ EOF
     mount -t sysfs sysfs "${IMG_MNT}/sys"
     mount -t tmpfs tmpfs "${IMG_MNT}/run"
 
-    if chroot "${IMG_MNT}" /bin/sh -c 'command -v grub-install >/dev/null 2>&1'; then
-        log "Installing UEFI GRUB bootloader into /boot/efi/EFI/BOOT/BOOTX64.EFI..."
+    # LFS builds GRUB for BIOS (i386-pc) only, so the image usually has grub-install but
+    # no x86_64-efi modules. Use the image's own GRUB when it can do UEFI, otherwise the host's.
+    if [ -d "${IMG_MNT}/usr/lib/grub/x86_64-efi" ] && \
+       chroot "${IMG_MNT}" /bin/sh -c 'command -v grub-install >/dev/null 2>&1'; then
+        log "Installing UEFI GRUB (from the image) into /boot/efi/EFI/BOOT/BOOTX64.EFI..."
         chroot "${IMG_MNT}" grub-install \
             --target=x86_64-efi \
             --efi-directory=/boot/efi \
             --boot-directory=/boot \
             --removable \
             --no-nvram
+    elif [ -d /usr/lib/grub/x86_64-efi ] && command -v grub-install >/dev/null 2>&1; then
+        log "Image has no x86_64-efi GRUB; installing UEFI GRUB from the host into /boot/efi/EFI/BOOT/BOOTX64.EFI..."
+        grub-install \
+            --target=x86_64-efi \
+            --efi-directory="${IMG_MNT}/boot/efi" \
+            --boot-directory="${IMG_MNT}/boot" \
+            --removable \
+            --no-nvram
     else
-        warn "grub-install not found inside chroot; install GRUB (UEFI) into /boot/efi to make the image bootable."
+        die "no UEFI GRUB available (neither ${IMG_MNT}/usr/lib/grub/x86_64-efi nor host /usr/lib/grub/x86_64-efi); install grub-efi-amd64-bin on the host"
     fi
 
     sync
