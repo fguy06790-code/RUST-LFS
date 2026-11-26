@@ -906,6 +906,8 @@ EOF
             warn "Papirus icon download skipped/failed; run /usr/share/seal/papirus-icons.sh later."
         DESTDIR="${LFS}" PREFIX="/usr" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/modern-desktop.sh" || \
             warn "Modern desktop fonts/cursors download skipped/failed; run /usr/share/seal/modern-desktop.sh later."
+        DESTDIR="${LFS}" PREFIX="/usr" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/seal-system-tune.sh" || \
+            warn "System tuning install skipped/failed."
         lfs_chroot 'sh /opt/src/lfs-peloader/lfs-pkg/xorg-fallback-drivers.sh' || \
             warn "Xorg fallback driver build skipped/failed."
         DESTDIR="${LFS}" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/wifi-firmware.sh" || \
@@ -953,6 +955,7 @@ install -vm755 "${SRC_ROOT}/lfs-pkg/libernt-dlls.sh" "${DESTDIR}${PREFIX}/share/
 install -vm755 "${SRC_ROOT}/lfs-pkg/papirus-icons.sh" "${DESTDIR}${PREFIX}/share/seal/papirus-icons.sh"
 install -vm755 "${SRC_ROOT}/lfs-pkg/modern-desktop.sh" "${DESTDIR}${PREFIX}/share/seal/modern-desktop.sh"
 install -vm755 "${SRC_ROOT}/lfs-pkg/xorg-fallback-drivers.sh" "${DESTDIR}${PREFIX}/share/seal/xorg-fallback-drivers.sh"
+install -vm755 "${SRC_ROOT}/lfs-pkg/seal-system-tune.sh" "${DESTDIR}${PREFIX}/share/seal/seal-system-tune.sh"
 install -vm755 "${SRC_ROOT}/lfs-pkg/wifi-firmware.sh" "${DESTDIR}${PREFIX}/share/seal/wifi-firmware.sh"
 install -vm755 "${SRC_ROOT}/lfs-pkg/google-chrome.sh" "${DESTDIR}${PREFIX}/share/seal/google-chrome.sh"
 
@@ -1266,7 +1269,7 @@ stage_image() {
 extract_embedded_sources() {
     _ees_dst="$1"
     if [ "${DRY_RUN}" = "1" ]; then
-        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 84 "${_ees_dst}"
+        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 85 "${_ees_dst}"
         return 0
     fi
     mkdir -p "${_ees_dst}"
@@ -5915,6 +5918,116 @@ chmod 644 "${DESTDIR}/etc/modprobe.d/seal-vmwgfx.conf"
 log "Installed universal display fallback (/usr/libexec/seal-display-init + vmwgfx DMI guard + sddm drop-in)."
 __LFS_AIO_EOF__
     chmod 755 "${_ees_dst}/lfs-pkg/xorg-fallback-drivers.sh"
+    mkdir -p "${_ees_dst}/lfs-pkg"
+    cat > "${_ees_dst}/lfs-pkg/seal-system-tune.sh" << '__LFS_AIO_EOF__'
+#!/bin/sh
+# Install Seal Linux OS-Level Performance & Clean Boot Tuning:
+#   - Automatic zstd-compressed ZRAM swap (50% of RAM, priority 100) via seal-zram.service
+#   - Modern desktop sysctl tuning (ZRAM swappiness, high inotify watches, fq qdisc)
+#   - Clean VM/desktop systemd boot (skip power-profiles-daemon when cpufreq is absent)
+#
+# Usage:
+#   sh lfs-pkg/seal-system-tune.sh
+#   sudo DESTDIR=/mnt/lfs sh lfs-pkg/seal-system-tune.sh
+
+set -eu
+
+DESTDIR="${DESTDIR:-}"
+PREFIX="${PREFIX:-/usr}"
+DRY_RUN="${DRY_RUN:-0}"
+
+for arg in "$@"; do
+    case "${arg}" in
+        --dry-run) DRY_RUN=1 ;;
+        -h|--help)
+            echo "Usage: [DESTDIR=/mnt/lfs] sh $0 [--dry-run]"
+            exit 0
+            ;;
+    esac
+done
+
+log() { printf '==> [system-tune] %s\n' "$*"; }
+
+if [ "${DRY_RUN}" = "1" ]; then
+    log "DRY-RUN: would install seal-zram.service, /etc/sysctl.d/99-seal-modern.conf, and power-profiles-daemon cpufreq guard -> ${DESTDIR}"
+    exit 0
+fi
+
+install -vdm755 \
+    "${DESTDIR}${PREFIX}/libexec" \
+    "${DESTDIR}/etc/systemd/system" \
+    "${DESTDIR}/etc/systemd/system/multi-user.target.wants" \
+    "${DESTDIR}/etc/systemd/system/power-profiles-daemon.service.d" \
+    "${DESTDIR}/etc/sysctl.d"
+
+# 1. ZRAM zstd compressed swap initializer (50% of physical RAM, capped at 8 GiB)
+cat > "${DESTDIR}${PREFIX}/libexec/seal-zram-init" << 'EOF'
+#!/bin/sh
+set -eu
+
+[ -e /dev/zram0 ] || modprobe zram num_devices=1 2>/dev/null || exit 0
+[ -e /dev/zram0 ] || exit 0
+
+# Skip if zram0 is already active as swap
+if grep -q '^/dev/zram0 ' /proc/swaps 2>/dev/null; then
+    exit 0
+fi
+
+MEM_KB="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)"
+[ "${MEM_KB}" -gt 524288 ] || exit 0
+
+# 50% of RAM in bytes, capped at 8 GiB
+ZRAM_BYTES="$((MEM_KB * 512))"
+MAX_BYTES="$((8 * 1024 * 1024 * 1024))"
+[ "${ZRAM_BYTES}" -gt "${MAX_BYTES}" ] && ZRAM_BYTES="${MAX_BYTES}"
+
+echo 1 > /sys/block/zram0/reset 2>/dev/null || true
+if grep -q 'zstd' /sys/block/zram0/comp_algorithm 2>/dev/null; then
+    echo zstd > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+fi
+echo "${ZRAM_BYTES}" > /sys/block/zram0/disksize
+mkswap -L SEAL_ZRAM /dev/zram0 >/dev/null
+swapon -p 100 /dev/zram0
+echo "seal-zram-init: enabled $((ZRAM_BYTES / 1048576)) MiB zstd ZRAM swap"
+EOF
+chmod 755 "${DESTDIR}${PREFIX}/libexec/seal-zram-init"
+
+cat > "${DESTDIR}/etc/systemd/system/seal-zram.service" << 'EOF'
+[Unit]
+Description=Seal Linux Compressed ZRAM Swap (zstd)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/seal-zram-init
+
+[Install]
+WantedBy=multi-user.target
+EOF
+ln -sfn /etc/systemd/system/seal-zram.service "${DESTDIR}/etc/systemd/system/multi-user.target.wants/seal-zram.service"
+
+# 2. Modern Desktop Sysctl Tuning (ZRAM-optimized memory + high inotify watches + fq pacing)
+cat > "${DESTDIR}/etc/sysctl.d/99-seal-modern.conf" << 'EOF'
+# Seal Linux 1.0 modern desktop performance tuning
+vm.swappiness = 180
+vm.vfs_cache_pressure = 50
+vm.page-cluster = 0
+fs.inotify.max_user_watches = 524288
+fs.inotify.max_user_instances = 1024
+net.core.default_qdisc = fq
+kernel.sysrq = 1
+EOF
+
+# 3. Clean systemd boot: only launch power-profiles-daemon when CPU frequency scaling exists
+cat > "${DESTDIR}/etc/systemd/system/power-profiles-daemon.service.d/10-seal-condition.conf" << 'EOF'
+[Unit]
+ConditionPathExistsGlob=/sys/devices/system/cpu/cpufreq/policy*
+EOF
+
+log "Installed ZRAM swap service, modern sysctl tuning, and clean systemd boot guards."
+__LFS_AIO_EOF__
+    chmod 755 "${_ees_dst}/lfs-pkg/seal-system-tune.sh"
     mkdir -p "${_ees_dst}/lfs-pkg"
     cat > "${_ees_dst}/lfs-pkg/wifi-firmware.sh" << '__LFS_AIO_EOF__'
 #!/bin/sh
@@ -14424,14 +14537,14 @@ __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/branding"
     cat > "${_ees_dst}/branding/os-release" << '__LFS_AIO_EOF__'
 NAME="Seal Linux"
-VERSION="0.1.0 (LFS + KDE Plasma 6)"
+VERSION="1.0 (Arctic Modern)"
 ID=seal
 ID_LIKE=lfs
-VERSION_ID="0.1.0"
-PRETTY_NAME="Seal Linux 0.1.0 (LFS + KDE Plasma 6 + Rust)"
+VERSION_ID="1.0"
+PRETTY_NAME="Seal Linux 1.0 (LFS + KDE Plasma 6 + Rust)"
 ANSI_COLOR="38;2;56;189;248"
 LOGO=seal-logo
-HOME_URL="https://www.linuxfromscratch.org/"
+HOME_URL="https://github.com/fguy06790-code/RUST-LFS"
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/branding"
     cat > "${_ees_dst}/branding/seal-ascii.txt" << '__LFS_AIO_EOF__'
@@ -14510,23 +14623,22 @@ __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/branding"
     cat > "${_ees_dst}/branding/sealfetch.sh" << '__LFS_AIO_EOF__'
 #!/bin/sh
-# sealfetch — Seal Linux fetch utility (works as a standalone `neofetch` drop-in!)
-# Displays the ACTUAL Seal Linux logo image (`/usr/share/pixmaps/seal-logo.jpg`)
-# in truecolor using `chafa` or built-in Python/GdkPixbuf half-blocks, with clean
-# fallback to `neofetch-seal.ascii` on monochrome/dumb TTYs.
+# sealfetch — Seal Linux 1.0 fetch utility (standalone `neofetch` drop-in)
+# Renders the transparent hexagonal Seal Linux crest (`/usr/share/pixmaps/seal-logo.png`)
+# in truecolor half-blocks with clean alpha transparency and zero line wrapping.
 
 set -eu
 
-C1="$(printf '\033[1;38;2;56;189;248m')"   # Icy Cyan
-C2="$(printf '\033[1;38;2;248;250;252m')"  # Crisp White
-C3="$(printf '\033[1;38;2;249;115;22m')"   # Rust Copper/Orange
+C1="$(printf '\033[1;38;2;56;189;248m')"   # Arctic Cyan
+C2="$(printf '\033[1;38;2;241;245;249m')"  # Crisp Slate White
+C3="$(printf '\033[1;38;2;125;211;252m')"  # Ice Sky
 DIM="$(printf '\033[2m')"
 RST="$(printf '\033[0m')"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-LOGO_IMG="/usr/share/pixmaps/seal-logo.jpg"
-if [ ! -f "${LOGO_IMG}" ] && [ -f "${SCRIPT_DIR}/seal-logo.jpg" ]; then
-    LOGO_IMG="${SCRIPT_DIR}/seal-logo.jpg"
+LOGO_IMG="/usr/share/pixmaps/seal-logo.png"
+if [ ! -f "${LOGO_IMG}" ] && [ -f "${SCRIPT_DIR}/seal-logo.png" ]; then
+    LOGO_IMG="${SCRIPT_DIR}/seal-logo.png"
 fi
 
 ASCII_FILE="/usr/share/seal/neofetch-seal.ascii"
@@ -14534,11 +14646,11 @@ if [ ! -f "${ASCII_FILE}" ] && [ -f "${SCRIPT_DIR}/neofetch-seal.ascii" ]; then
     ASCII_FILE="${SCRIPT_DIR}/neofetch-seal.ascii"
 fi
 
-OS_NAME="Seal Linux 0.1.0"
+OS_NAME="Seal Linux 1.0"
 if [ -r /etc/os-release ]; then
     # shellcheck disable=SC1091
     . /etc/os-release
-    OS_NAME="${PRETTY_NAME:-${NAME:-Seal Linux}}"
+    OS_NAME="${NAME:-Seal Linux} ${VERSION_ID:-1.0} (LFS + Rust)"
 fi
 
 HOST_NAME="$(hostname 2>/dev/null || cat /etc/hostname 2>/dev/null || echo seal-linux)"
@@ -14546,48 +14658,35 @@ USER_NAME="${USER:-$(id -un 2>/dev/null || echo seal)}"
 KERNEL="$(uname -r 2>/dev/null || echo unknown)"
 UPTIME="$(uptime -p 2>/dev/null | sed 's/^up //' || echo unknown)"
 SHELL_NAME="$(basename "${SHELL:-/bin/sh}")"
-DE_NAME="${XDG_CURRENT_DESKTOP:-KDE Plasma}"
-TERM_NAME="${TERM:-xterm-256color}"
-CPU_NAME="$(awk -F: '/model name/{gsub(/^ +/,"",$2); print $2; exit}' /proc/cpuinfo 2>/dev/null || uname -m)"
+DE_NAME="KDE Plasma 6 (${XDG_SESSION_TYPE:-wayland})"
+CPU_NAME="$(awk -F: '/model name/{gsub(/^ +/,"",$2); gsub(/\(R\)|\(TM\)|CPU /,"",$2); print $2; exit}' /proc/cpuinfo 2>/dev/null || uname -m)"
 MEM_INFO="$(awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} END{if(t>0) printf "%d MiB / %d MiB", (t-a)/1024, t/1024; else print "unknown"}' /proc/meminfo 2>/dev/null || echo unknown)"
-
-SEAL_PKGS="0"
-if [ -d /var/lib/seal/db ]; then
-    SEAL_PKGS="$(find /var/lib/seal/db -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
-fi
-PELOADER_STAT="not installed"
-if command -v peloader >/dev/null 2>&1; then
-    if [ -f /usr/lib/peloader/libpeloader_gui.so ]; then
-        PELOADER_STAT="peloader + peloader-gui (X11)"
-    else
-        PELOADER_STAT="peloader (console)"
+ZRAM_INFO="off"
+if [ -r /sys/block/zram0/disksize ]; then
+    _zb="$(cat /sys/block/zram0/disksize 2>/dev/null || echo 0)"
+    if [ "${_zb}" -gt 0 ] 2>/dev/null; then
+        ZRAM_INFO="$((_zb / 1048576)) MiB (zstd)"
     fi
 fi
 
-# Build info lines
 INFO_1="${C1}${USER_NAME}${RST}@${C3}${HOST_NAME}${RST}"
-INFO_2="${DIM}----------------------------------------${RST}"
-INFO_3="${C1}OS:${RST}        ${OS_NAME}"
-INFO_4="${C1}Kernel:${RST}    ${KERNEL}"
-INFO_5="${C1}Uptime:${RST}    ${UPTIME}"
-INFO_6="${C1}Packages:${RST}  ${SEAL_PKGS} (seal)"
-INFO_7="${C1}Shell:${RST}     ${SHELL_NAME}"
-INFO_8="${C1}DE:${RST}        ${DE_NAME}"
-INFO_9="${C1}Theme:${RST}     SealArctic (macOS Dock + Widgets)"
-INFO_10="${C1}Icons:${RST}     Papirus-Dark [Papirus]"
-INFO_11="${C1}Terminal:${RST}  ${TERM_NAME}"
-INFO_12="${C1}CPU:${RST}       ${CPU_NAME}"
-INFO_13="${C1}Memory:${RST}    ${MEM_INFO}"
-INFO_14="${C1}PE32+:${RST}     ${PELOADER_STAT}"
-INFO_15=""
-INFO_16="$(printf '\033[48;2;15;23;42m   \033[48;2;2;132;199m   \033[48;2;56;189;248m   \033[48;2;186;230;253m   \033[48;2;248;250;252m   \033[48;2;251;146;60m   \033[48;2;234;88;12m   \033[0m')"
+INFO_2="${DIM}──────────────────────────────${RST}"
+INFO_3="${C1}OS:${RST}      ${OS_NAME}"
+INFO_4="${C1}Kernel:${RST}  Linux ${KERNEL}"
+INFO_5="${C1}Uptime:${RST}  ${UPTIME}"
+INFO_6="${C1}DE:${RST}      ${DE_NAME}"
+INFO_7="${C1}Theme:${RST}   SealGlass / SealArctic"
+INFO_8="${C1}Icons:${RST}   Papirus-Dark (Arctic Cyan)"
+INFO_9="${C1}Font:${RST}    Inter / JetBrains Mono"
+INFO_10="${C1}Cursor:${RST}  Bibata-Modern-Ice"
+INFO_11="${C1}CPU:${RST}     ${CPU_NAME}"
+INFO_12="${C1}Memory:${RST}  ${MEM_INFO} | ZRAM ${ZRAM_INFO}"
+INFO_13="$(printf '\033[48;2;13;18;27m   \033[48;2;2;132;199m   \033[48;2;56;189;248m   \033[48;2;125;211;252m   \033[48;2;241;245;249m   \033[48;2;52;211;153m   \033[48;2;192;132;252m   \033[0m')"
 
-# Render actual Seal Linux logo image in truecolor terminals
+TERM_NAME="${TERM:-xterm-256color}"
 IMG_LINES=""
 if [ -f "${LOGO_IMG}" ] && [ "${TERM_NAME}" != "dumb" ] && [ "${TERM_NAME}" != "linux" ]; then
-    if command -v chafa >/dev/null 2>&1; then
-        IMG_LINES="$(chafa --format=symbols --symbols=half --color-space=rgb --size=34x17 "${LOGO_IMG}" 2>/dev/null || true)"
-    elif command -v python3 >/dev/null 2>&1; then
+    if command -v python3 >/dev/null 2>&1; then
         IMG_LINES="$(python3 - "${LOGO_IMG}" << 'PYEOF' 2>/dev/null || true
 import ctypes, sys
 try:
@@ -14598,7 +14697,7 @@ try:
     gdk.gdk_pixbuf_get_rowstride.argtypes = [ctypes.c_void_p]
     gdk.gdk_pixbuf_get_pixels.argtypes = [ctypes.c_void_p]
     gdk.gdk_pixbuf_get_pixels.restype = ctypes.c_void_p
-    w, h = 34, 34
+    w, h = 26, 26
     pb = gdk.gdk_pixbuf_new_from_file_at_scale(sys.argv[1].encode(), w, h, 0, None)
     if not pb:
         sys.exit(1)
@@ -14610,9 +14709,16 @@ try:
         for x in range(w):
             o1 = y * rs + x * ch
             o2 = (y + 1) * rs + x * ch
-            r1, g1, b1 = raw[o1], raw[o1+1], raw[o1+2]
-            r2, g2, b2 = raw[o2], raw[o2+1], raw[o2+2]
-            row.append(f"\033[38;2;{r1};{g1};{b1}m\033[48;2;{r2};{g2};{b2}m\u2580")
+            a1 = raw[o1 + 3] if ch == 4 else 255
+            a2 = raw[o2 + 3] if ch == 4 else 255
+            if a1 < 80 and a2 < 80:
+                row.append("\033[0m ")
+            elif a1 >= 80 and a2 < 80:
+                row.append(f"\033[0m\033[38;2;{raw[o1]};{raw[o1+1]};{raw[o1+2]}m\u2580")
+            elif a1 < 80 and a2 >= 80:
+                row.append(f"\033[0m\033[38;2;{raw[o2]};{raw[o2+1]};{raw[o2+2]}m\u2584")
+            else:
+                row.append(f"\033[38;2;{raw[o1]};{raw[o1+1]};{raw[o1+2]}m\033[48;2;{raw[o2]};{raw[o2+1]};{raw[o2+2]}m\u2580")
         print("".join(row) + "\033[0m")
 except Exception:
     sys.exit(1)
@@ -14633,7 +14739,6 @@ if [ -n "${IMG_LINES}" ]; then
     exit 0
 fi
 
-# Fallback: crisp Seal ASCII emblem on non-truecolor TTYs
 idx=0
 printf '\n'
 while IFS= read -r raw_line; do
@@ -14689,7 +14794,10 @@ activeFont=Inter,10,-1,5,600,0,0,0,0,0,0,0,0,0,0,1
 Theme=Papirus-Dark
 
 [plasmarc][Theme]
-name=breeze-dark
+name=SealGlass
+
+[plasmarc][Theme-SealGlass]
+panelOpacity=2
 
 [Wallpaper]
 Image=/usr/share/wallpapers/SealLinux/contents/images/1920x1080.jpg
@@ -14875,10 +14983,23 @@ topBar.alignment = "center";
 try { topBar.floating = true; } catch (e) {}
 try { topBar.lengthMode = "fill"; } catch (e) {}
 
+var SEAL_FAVORITES = [
+    "preferred://browser",
+    "org.kde.dolphin.desktop",
+    "org.kde.konsole.desktop",
+    "seal-store.desktop",
+    "seal-settings.desktop",
+    "systemsettings.desktop",
+    "org.kde.kate.desktop",
+    "org.kde.spectacle.desktop",
+    "sealinstall.desktop"
+];
+
 var topKickoff = topBar.addWidget("org.kde.plasma.kickoff");
 topKickoff.currentConfigGroup = ["General"];
 topKickoff.writeConfig("icon", SEAL_ICON);
-topKickoff.writeConfig("favoritesPortedToKAstats", true);
+topKickoff.writeConfig("favorites", SEAL_FAVORITES);
+topKickoff.writeConfig("favoritesPortedToKAstats", false);
 topKickoff.writeConfig("systemApplications", [
     "systemsettings.desktop",
     "seal-settings.desktop",
@@ -14910,6 +15031,8 @@ try { dock.hiding = "none"; } catch (e) {}
 var dockMenu = dock.addWidget("org.kde.plasma.kickoff");
 dockMenu.currentConfigGroup = ["General"];
 dockMenu.writeConfig("icon", SEAL_ICON);
+dockMenu.writeConfig("favorites", SEAL_FAVORITES);
+dockMenu.writeConfig("favoritesPortedToKAstats", false);
 
 try { dock.addWidget("org.kde.plasma.marginsseparator"); } catch (e) {}
 
@@ -14967,7 +15090,7 @@ elif command -v qdbus-qt5 >/dev/null 2>&1; then
 fi
 
 if command -v plasma-apply-desktoptheme >/dev/null 2>&1; then
-    plasma-apply-desktoptheme breeze-dark >/dev/null 2>&1 || true
+    plasma-apply-desktoptheme SealGlass >/dev/null 2>&1 || plasma-apply-desktoptheme breeze-dark >/dev/null 2>&1 || true
 fi
 if command -v plasma-apply-colorscheme >/dev/null 2>&1; then
     plasma-apply-colorscheme SealArctic >/dev/null 2>&1 || true
@@ -14998,10 +15121,16 @@ if [ -n "${KWRITE}" ]; then
     "${KWRITE}" --file breezerc --group Style --key MenuOpacity 88
     "${KWRITE}" --file baloofilerc --group "Basic Settings" --key Indexing-Enabled false
     "${KWRITE}" --file plasma-welcomerc --group General --key LastSeenVersion "6.7.4"
-    "${KWRITE}" --file plasmarc --group Theme --key name breeze-dark
+    "${KWRITE}" --file plasma-welcomerc --group General --key ShouldShow false
+    "${KWRITE}" --file plasmarc --group Theme --key name SealGlass
     "${KWRITE}" --file kwinrc --group Plugins --key blurEnabled true
     "${KWRITE}" --file kwinrc --group Plugins --key contrastEnabled true
+    "${KWRITE}" --file kwinrc --group Plugins --key scaleEnabled true
+    "${KWRITE}" --file kwinrc --group Plugins --key slidingpopupsEnabled true
+    "${KWRITE}" --file kwinrc --group Plugins --key translucencyEnabled true
     "${KWRITE}" --file kwinrc --group Plugins --key magiclampEnabled true
+    "${KWRITE}" --file kwinrc --group Effect-blur --key BlurStrength 11
+    "${KWRITE}" --file kwinrc --group Effect-blur --key NoiseStrength 2
     "${KWRITE}" --file kwinrc --group "org.kde.kdecoration2" --key ButtonsOnLeft "XIA"
     "${KWRITE}" --file kwinrc --group "org.kde.kdecoration2" --key ButtonsOnRight "M"
     "${KWRITE}" --file kwinrc --group "org.kde.kdecoration2" --key BorderSize "None"
@@ -15153,6 +15282,9 @@ if [ -n "${_wp_file}" ]; then
 [General]
 background=${_wp_file}
 type=image
+Font=Inter
+FontSize=11
+CursorTheme=Bibata-Modern-Ice
 EOF
 fi
 
@@ -15214,14 +15346,60 @@ if [ -f "${SCRIPT_DIR}/plasma-rice/seal-rice-setup.desktop" ]; then
         "${DESTDIR}/etc/xdg/autostart/seal-rice-setup.desktop"
 fi
 
-# Mirror LookAndFeel, color-scheme, wallpaper, and icons into /opt/kf6 when BLFS KF6 is in /opt/kf6
+# 4b. Native SealGlass Frosted-Acrylic Plasma 6 Desktop Theme (inherits breeze-dark SVGs + SealArctic obsidian colors)
+GLASS_REL="share/plasma/desktoptheme/SealGlass"
+install -vdm755 "${DESTDIR}${PREFIX}/${GLASS_REL}"
+cat > "${DESTDIR}${PREFIX}/${GLASS_REL}/metadata.json" << 'EOF'
+{
+    "KPlugin": {
+        "Authors": [{ "Name": "Seal Linux" }],
+        "Description": "Seal Linux Frosted Obsidian Glass Plasma 6 Theme",
+        "EnabledByDefault": true,
+        "Id": "SealGlass",
+        "License": "MIT",
+        "Name": "Seal Glass",
+        "Version": "1.0"
+    },
+    "X-Plasma-API": "5.0",
+    "X-Plasma-FallbackTheme": "breeze-dark"
+}
+EOF
+cat > "${DESTDIR}${PREFIX}/${GLASS_REL}/metadata.desktop" << 'EOF'
+[Desktop Entry]
+Name=Seal Glass
+Comment=Seal Linux Frosted Obsidian Glass Plasma 6 Theme
+X-KDE-PluginInfo-Name=SealGlass
+X-KDE-PluginInfo-Author=Seal Linux
+X-KDE-PluginInfo-Version=1.0
+X-KDE-PluginInfo-License=MIT
+
+[Settings]
+FallbackTheme=breeze-dark
+
+[ContrastEffect]
+enabled=true
+contrast=0.25
+intensity=0.45
+saturation=1.65
+
+[AdaptiveTransparency]
+enabled=true
+EOF
+if [ -f "${SCRIPT_DIR}/plasma-rice/SealArctic.colors" ]; then
+    install -vm644 "${SCRIPT_DIR}/plasma-rice/SealArctic.colors" \
+        "${DESTDIR}${PREFIX}/${GLASS_REL}/colors"
+fi
+
+# Mirror LookAndFeel, SealGlass desktoptheme, color-scheme, wallpaper, and icons into /opt/kf6 when BLFS KF6 is in /opt/kf6
 if [ -d "${DESTDIR}/opt/kf6/share" ]; then
     install -vdm755 \
         "${DESTDIR}/opt/kf6/${LNF_REL}" \
+        "${DESTDIR}/opt/kf6/${GLASS_REL}" \
         "${DESTDIR}/opt/kf6/share/color-schemes" \
         "${DESTDIR}/opt/kf6/share/wallpapers" \
         "${DESTDIR}/opt/kf6/etc/xdg/autostart"
     cp -af "${DESTDIR}${PREFIX}/${LNF_REL}/." "${DESTDIR}/opt/kf6/${LNF_REL}/"
+    cp -af "${DESTDIR}${PREFIX}/${GLASS_REL}/." "${DESTDIR}/opt/kf6/${GLASS_REL}/"
     [ -f "${DESTDIR}${PREFIX}/share/color-schemes/SealArctic.colors" ] && \
         cp -f "${DESTDIR}${PREFIX}/share/color-schemes/SealArctic.colors" "${DESTDIR}/opt/kf6/share/color-schemes/SealArctic.colors"
     [ -d "${DESTDIR}${PREFIX}/share/wallpapers/SealLinux" ] && \
@@ -15300,19 +15478,53 @@ chmod 644 "${DESTDIR}/etc/xdg/breezerc"
 
 cat > "${DESTDIR}/etc/xdg/plasmarc" << 'EOF'
 [Theme]
-name=breeze-dark
+name=SealGlass
 EOF
 cat > "${DESTDIR}/etc/xdg/kwinrc" << 'EOF'
 [Plugins]
 blurEnabled=true
 contrastEnabled=true
+scaleEnabled=true
+slidingpopupsEnabled=true
+translucencyEnabled=true
 magiclampEnabled=true
+
+[Effect-blur]
+BlurStrength=11
+NoiseStrength=2
 
 [org.kde.kdecoration2]
 ButtonsOnLeft=XIA
 ButtonsOnRight=M
 BorderSize=None
 EOF
+
+cat > "${DESTDIR}/etc/xdg/kscreenlockerrc" << EOF
+[Greeter]
+WallpaperPlugin=org.kde.image
+
+[Greeter][Wallpaper][org.kde.image][General]
+Image=file://${_wp_file:-/usr/share/wallpapers/SealLinux/contents/images/1920x1080.jpg}
+FillMode=2
+EOF
+
+# Pre-create standard XDG user folders so Dolphin immediately shows Arctic Cyan Papirus folders
+cat > "${DESTDIR}/etc/skel/.config/user-dirs.dirs" << 'EOF'
+XDG_DESKTOP_DIR="$HOME/Desktop"
+XDG_DOWNLOAD_DIR="$HOME/Downloads"
+XDG_TEMPLATES_DIR="$HOME/Templates"
+XDG_PUBLICSHARE_DIR="$HOME/Public"
+XDG_DOCUMENTS_DIR="$HOME/Documents"
+XDG_MUSIC_DIR="$HOME/Music"
+XDG_PICTURES_DIR="$HOME/Pictures"
+XDG_VIDEOS_DIR="$HOME/Videos"
+EOF
+for _udir in Desktop Documents Downloads Music Pictures Videos Projects; do
+    install -vdm755 "${DESTDIR}/etc/skel/${_udir}"
+    if [ -d "${DESTDIR}/home/seal" ]; then
+        install -vdm755 "${DESTDIR}/home/seal/${_udir}"
+    fi
+done
 
 # Pre-populate Kickoff Menu Launcher Favorites so opening the launcher looks rich & complete
 cat > "${DESTDIR}/etc/xdg/kactivitymanagerd-statsrc" << 'EOF'
@@ -15338,7 +15550,7 @@ cp -f "${DESTDIR}/etc/xdg/plasma-welcomerc" "${DESTDIR}/etc/skel/.config/plasma-
 cp -f "${DESTDIR}/etc/xdg/autostart/org.kde.plasma-welcome.desktop" "${DESTDIR}/etc/skel/.config/autostart/org.kde.plasma-welcome.desktop"
 
 if [ -d "${DESTDIR}/opt/kf6/etc/xdg" ]; then
-    for _rc in kdeglobals kcminputrc breezerc plasmarc kwinrc kactivitymanagerd-statsrc plasma-welcomerc; do
+    for _rc in kdeglobals kcminputrc breezerc plasmarc kwinrc kscreenlockerrc kactivitymanagerd-statsrc plasma-welcomerc; do
         cp -f "${DESTDIR}/etc/xdg/${_rc}" "${DESTDIR}/opt/kf6/etc/xdg/${_rc}"
     done
     rm -f "${DESTDIR}/opt/kf6/etc/xdg/autostart/org.kde.plasma-welcome.desktop"

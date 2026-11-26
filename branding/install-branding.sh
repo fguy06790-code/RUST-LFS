@@ -96,6 +96,9 @@ if [ -n "${_wp_file}" ]; then
 [General]
 background=${_wp_file}
 type=image
+Font=Inter
+FontSize=11
+CursorTheme=Bibata-Modern-Ice
 EOF
 fi
 
@@ -157,14 +160,60 @@ if [ -f "${SCRIPT_DIR}/plasma-rice/seal-rice-setup.desktop" ]; then
         "${DESTDIR}/etc/xdg/autostart/seal-rice-setup.desktop"
 fi
 
-# Mirror LookAndFeel, color-scheme, wallpaper, and icons into /opt/kf6 when BLFS KF6 is in /opt/kf6
+# 4b. Native SealGlass Frosted-Acrylic Plasma 6 Desktop Theme (inherits breeze-dark SVGs + SealArctic obsidian colors)
+GLASS_REL="share/plasma/desktoptheme/SealGlass"
+install -vdm755 "${DESTDIR}${PREFIX}/${GLASS_REL}"
+cat > "${DESTDIR}${PREFIX}/${GLASS_REL}/metadata.json" << 'EOF'
+{
+    "KPlugin": {
+        "Authors": [{ "Name": "Seal Linux" }],
+        "Description": "Seal Linux Frosted Obsidian Glass Plasma 6 Theme",
+        "EnabledByDefault": true,
+        "Id": "SealGlass",
+        "License": "MIT",
+        "Name": "Seal Glass",
+        "Version": "1.0"
+    },
+    "X-Plasma-API": "5.0",
+    "X-Plasma-FallbackTheme": "breeze-dark"
+}
+EOF
+cat > "${DESTDIR}${PREFIX}/${GLASS_REL}/metadata.desktop" << 'EOF'
+[Desktop Entry]
+Name=Seal Glass
+Comment=Seal Linux Frosted Obsidian Glass Plasma 6 Theme
+X-KDE-PluginInfo-Name=SealGlass
+X-KDE-PluginInfo-Author=Seal Linux
+X-KDE-PluginInfo-Version=1.0
+X-KDE-PluginInfo-License=MIT
+
+[Settings]
+FallbackTheme=breeze-dark
+
+[ContrastEffect]
+enabled=true
+contrast=0.25
+intensity=0.45
+saturation=1.65
+
+[AdaptiveTransparency]
+enabled=true
+EOF
+if [ -f "${SCRIPT_DIR}/plasma-rice/SealArctic.colors" ]; then
+    install -vm644 "${SCRIPT_DIR}/plasma-rice/SealArctic.colors" \
+        "${DESTDIR}${PREFIX}/${GLASS_REL}/colors"
+fi
+
+# Mirror LookAndFeel, SealGlass desktoptheme, color-scheme, wallpaper, and icons into /opt/kf6 when BLFS KF6 is in /opt/kf6
 if [ -d "${DESTDIR}/opt/kf6/share" ]; then
     install -vdm755 \
         "${DESTDIR}/opt/kf6/${LNF_REL}" \
+        "${DESTDIR}/opt/kf6/${GLASS_REL}" \
         "${DESTDIR}/opt/kf6/share/color-schemes" \
         "${DESTDIR}/opt/kf6/share/wallpapers" \
         "${DESTDIR}/opt/kf6/etc/xdg/autostart"
     cp -af "${DESTDIR}${PREFIX}/${LNF_REL}/." "${DESTDIR}/opt/kf6/${LNF_REL}/"
+    cp -af "${DESTDIR}${PREFIX}/${GLASS_REL}/." "${DESTDIR}/opt/kf6/${GLASS_REL}/"
     [ -f "${DESTDIR}${PREFIX}/share/color-schemes/SealArctic.colors" ] && \
         cp -f "${DESTDIR}${PREFIX}/share/color-schemes/SealArctic.colors" "${DESTDIR}/opt/kf6/share/color-schemes/SealArctic.colors"
     [ -d "${DESTDIR}${PREFIX}/share/wallpapers/SealLinux" ] && \
@@ -243,19 +292,53 @@ chmod 644 "${DESTDIR}/etc/xdg/breezerc"
 
 cat > "${DESTDIR}/etc/xdg/plasmarc" << 'EOF'
 [Theme]
-name=breeze-dark
+name=SealGlass
 EOF
 cat > "${DESTDIR}/etc/xdg/kwinrc" << 'EOF'
 [Plugins]
 blurEnabled=true
 contrastEnabled=true
+scaleEnabled=true
+slidingpopupsEnabled=true
+translucencyEnabled=true
 magiclampEnabled=true
+
+[Effect-blur]
+BlurStrength=11
+NoiseStrength=2
 
 [org.kde.kdecoration2]
 ButtonsOnLeft=XIA
 ButtonsOnRight=M
 BorderSize=None
 EOF
+
+cat > "${DESTDIR}/etc/xdg/kscreenlockerrc" << EOF
+[Greeter]
+WallpaperPlugin=org.kde.image
+
+[Greeter][Wallpaper][org.kde.image][General]
+Image=file://${_wp_file:-/usr/share/wallpapers/SealLinux/contents/images/1920x1080.jpg}
+FillMode=2
+EOF
+
+# Pre-create standard XDG user folders so Dolphin immediately shows Arctic Cyan Papirus folders
+cat > "${DESTDIR}/etc/skel/.config/user-dirs.dirs" << 'EOF'
+XDG_DESKTOP_DIR="$HOME/Desktop"
+XDG_DOWNLOAD_DIR="$HOME/Downloads"
+XDG_TEMPLATES_DIR="$HOME/Templates"
+XDG_PUBLICSHARE_DIR="$HOME/Public"
+XDG_DOCUMENTS_DIR="$HOME/Documents"
+XDG_MUSIC_DIR="$HOME/Music"
+XDG_PICTURES_DIR="$HOME/Pictures"
+XDG_VIDEOS_DIR="$HOME/Videos"
+EOF
+for _udir in Desktop Documents Downloads Music Pictures Videos Projects; do
+    install -vdm755 "${DESTDIR}/etc/skel/${_udir}"
+    if [ -d "${DESTDIR}/home/seal" ]; then
+        install -vdm755 "${DESTDIR}/home/seal/${_udir}"
+    fi
+done
 
 # Pre-populate Kickoff Menu Launcher Favorites so opening the launcher looks rich & complete
 cat > "${DESTDIR}/etc/xdg/kactivitymanagerd-statsrc" << 'EOF'
@@ -281,7 +364,7 @@ cp -f "${DESTDIR}/etc/xdg/plasma-welcomerc" "${DESTDIR}/etc/skel/.config/plasma-
 cp -f "${DESTDIR}/etc/xdg/autostart/org.kde.plasma-welcome.desktop" "${DESTDIR}/etc/skel/.config/autostart/org.kde.plasma-welcome.desktop"
 
 if [ -d "${DESTDIR}/opt/kf6/etc/xdg" ]; then
-    for _rc in kdeglobals kcminputrc breezerc plasmarc kwinrc kactivitymanagerd-statsrc plasma-welcomerc; do
+    for _rc in kdeglobals kcminputrc breezerc plasmarc kwinrc kscreenlockerrc kactivitymanagerd-statsrc plasma-welcomerc; do
         cp -f "${DESTDIR}/etc/xdg/${_rc}" "${DESTDIR}/opt/kf6/etc/xdg/${_rc}"
     done
     rm -f "${DESTDIR}/opt/kf6/etc/xdg/autostart/org.kde.plasma-welcome.desktop"

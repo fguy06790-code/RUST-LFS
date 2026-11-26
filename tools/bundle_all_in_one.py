@@ -49,6 +49,7 @@ EMBED_FILES = [
     ("lfs-pkg/papirus-icons.sh", "lfs-pkg/papirus-icons.sh", 0o755),
     ("lfs-pkg/modern-desktop.sh", "lfs-pkg/modern-desktop.sh", 0o755),
     ("lfs-pkg/xorg-fallback-drivers.sh", "lfs-pkg/xorg-fallback-drivers.sh", 0o755),
+    ("lfs-pkg/seal-system-tune.sh", "lfs-pkg/seal-system-tune.sh", 0o755),
     ("lfs-pkg/wifi-firmware.sh", "lfs-pkg/wifi-firmware.sh", 0o755),
     ("lfs-pkg/google-chrome.sh", "lfs-pkg/google-chrome.sh", 0o755),
     ("sealinstall/Cargo.toml", "sealinstall/Cargo.toml", 0o644),
@@ -1047,6 +1048,8 @@ EOF
             warn "Papirus icon download skipped/failed; run /usr/share/seal/papirus-icons.sh later."
         DESTDIR="${LFS}" PREFIX="/usr" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/modern-desktop.sh" || \
             warn "Modern desktop fonts/cursors download skipped/failed; run /usr/share/seal/modern-desktop.sh later."
+        DESTDIR="${LFS}" PREFIX="/usr" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/seal-system-tune.sh" || \
+            warn "System tuning install skipped/failed."
         lfs_chroot 'sh /opt/src/lfs-peloader/lfs-pkg/xorg-fallback-drivers.sh' || \
             warn "Xorg fallback driver build skipped/failed."
         DESTDIR="${LFS}" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/wifi-firmware.sh" || \
@@ -1094,6 +1097,7 @@ install -vm755 "${SRC_ROOT}/lfs-pkg/libernt-dlls.sh" "${DESTDIR}${PREFIX}/share/
 install -vm755 "${SRC_ROOT}/lfs-pkg/papirus-icons.sh" "${DESTDIR}${PREFIX}/share/seal/papirus-icons.sh"
 install -vm755 "${SRC_ROOT}/lfs-pkg/modern-desktop.sh" "${DESTDIR}${PREFIX}/share/seal/modern-desktop.sh"
 install -vm755 "${SRC_ROOT}/lfs-pkg/xorg-fallback-drivers.sh" "${DESTDIR}${PREFIX}/share/seal/xorg-fallback-drivers.sh"
+install -vm755 "${SRC_ROOT}/lfs-pkg/seal-system-tune.sh" "${DESTDIR}${PREFIX}/share/seal/seal-system-tune.sh"
 install -vm755 "${SRC_ROOT}/lfs-pkg/wifi-firmware.sh" "${DESTDIR}${PREFIX}/share/seal/wifi-firmware.sh"
 install -vm755 "${SRC_ROOT}/lfs-pkg/google-chrome.sh" "${DESTDIR}${PREFIX}/share/seal/google-chrome.sh"
 

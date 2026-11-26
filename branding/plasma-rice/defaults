@@ -18,7 +18,10 @@ activeFont=Inter,10,-1,5,600,0,0,0,0,0,0,0,0,0,0,1
 Theme=Papirus-Dark
 
 [plasmarc][Theme]
-name=breeze-dark
+name=SealGlass
+
+[plasmarc][Theme-SealGlass]
+panelOpacity=2
 
 [Wallpaper]
 Image=/usr/share/wallpapers/SealLinux/contents/images/1920x1080.jpg

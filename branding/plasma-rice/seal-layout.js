@@ -33,10 +33,23 @@ topBar.alignment = "center";
 try { topBar.floating = true; } catch (e) {}
 try { topBar.lengthMode = "fill"; } catch (e) {}
 
+var SEAL_FAVORITES = [
+    "preferred://browser",
+    "org.kde.dolphin.desktop",
+    "org.kde.konsole.desktop",
+    "seal-store.desktop",
+    "seal-settings.desktop",
+    "systemsettings.desktop",
+    "org.kde.kate.desktop",
+    "org.kde.spectacle.desktop",
+    "sealinstall.desktop"
+];
+
 var topKickoff = topBar.addWidget("org.kde.plasma.kickoff");
 topKickoff.currentConfigGroup = ["General"];
 topKickoff.writeConfig("icon", SEAL_ICON);
-topKickoff.writeConfig("favoritesPortedToKAstats", true);
+topKickoff.writeConfig("favorites", SEAL_FAVORITES);
+topKickoff.writeConfig("favoritesPortedToKAstats", false);
 topKickoff.writeConfig("systemApplications", [
     "systemsettings.desktop",
     "seal-settings.desktop",
@@ -68,6 +81,8 @@ try { dock.hiding = "none"; } catch (e) {}
 var dockMenu = dock.addWidget("org.kde.plasma.kickoff");
 dockMenu.currentConfigGroup = ["General"];
 dockMenu.writeConfig("icon", SEAL_ICON);
+dockMenu.writeConfig("favorites", SEAL_FAVORITES);
+dockMenu.writeConfig("favoritesPortedToKAstats", false);
 
 try { dock.addWidget("org.kde.plasma.marginsseparator"); } catch (e) {}
 

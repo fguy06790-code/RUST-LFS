@@ -33,7 +33,7 @@ elif command -v qdbus-qt5 >/dev/null 2>&1; then
 fi
 
 if command -v plasma-apply-desktoptheme >/dev/null 2>&1; then
-    plasma-apply-desktoptheme breeze-dark >/dev/null 2>&1 || true
+    plasma-apply-desktoptheme SealGlass >/dev/null 2>&1 || plasma-apply-desktoptheme breeze-dark >/dev/null 2>&1 || true
 fi
 if command -v plasma-apply-colorscheme >/dev/null 2>&1; then
     plasma-apply-colorscheme SealArctic >/dev/null 2>&1 || true
@@ -64,10 +64,16 @@ if [ -n "${KWRITE}" ]; then
     "${KWRITE}" --file breezerc --group Style --key MenuOpacity 88
     "${KWRITE}" --file baloofilerc --group "Basic Settings" --key Indexing-Enabled false
     "${KWRITE}" --file plasma-welcomerc --group General --key LastSeenVersion "6.7.4"
-    "${KWRITE}" --file plasmarc --group Theme --key name breeze-dark
+    "${KWRITE}" --file plasma-welcomerc --group General --key ShouldShow false
+    "${KWRITE}" --file plasmarc --group Theme --key name SealGlass
     "${KWRITE}" --file kwinrc --group Plugins --key blurEnabled true
     "${KWRITE}" --file kwinrc --group Plugins --key contrastEnabled true
+    "${KWRITE}" --file kwinrc --group Plugins --key scaleEnabled true
+    "${KWRITE}" --file kwinrc --group Plugins --key slidingpopupsEnabled true
+    "${KWRITE}" --file kwinrc --group Plugins --key translucencyEnabled true
     "${KWRITE}" --file kwinrc --group Plugins --key magiclampEnabled true
+    "${KWRITE}" --file kwinrc --group Effect-blur --key BlurStrength 11
+    "${KWRITE}" --file kwinrc --group Effect-blur --key NoiseStrength 2
     "${KWRITE}" --file kwinrc --group "org.kde.kdecoration2" --key ButtonsOnLeft "XIA"
     "${KWRITE}" --file kwinrc --group "org.kde.kdecoration2" --key ButtonsOnRight "M"
     "${KWRITE}" --file kwinrc --group "org.kde.kdecoration2" --key BorderSize "None"
