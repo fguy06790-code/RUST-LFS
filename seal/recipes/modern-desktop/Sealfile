@@ -1,10 +1,9 @@
-name = "modern-desktop"
-version = "1.0.0"
-release = "1"
-arch = "x86_64"
-summary = "Inter + JetBrains Mono + Noto Emoji fonts, Bibata-Modern-Ice cursors, and modern GTK/Konsole/Dolphin configs"
-license = "OFL-1.1 AND GPL-3.0-only AND MIT"
-depends = ["papirus-icon-theme"]
+name=modern-desktop
+version=1.0.0
+release=1
+arch=x86_64
+description="Inter + JetBrains Mono + Noto Emoji fonts, Bibata-Modern-Ice cursors, and modern GTK/Konsole/Dolphin configs"
+depends="papirus-icon-theme"
 
 build() {
     :

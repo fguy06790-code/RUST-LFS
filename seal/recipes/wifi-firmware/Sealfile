@@ -1,9 +1,11 @@
 # Sealfile recipe: wifi-firmware (wireless-regdb + Linux Wi-Fi & Bluetooth firmware blobs)
 
-PKGNAME="wifi-firmware"
-PKGVER="20261019"
-PKGDESC="Official Linux wireless-regdb and Wi-Fi/Bluetooth hardware firmware (Intel, Realtek, Qualcomm, MediaTek, Broadcom)"
-DEPENDS=""
+name=wifi-firmware
+version=20261019
+release=1
+arch=x86_64
+description="Official Linux wireless-regdb and Wi-Fi/Bluetooth/GPU hardware firmware"
+depends=""
 
 build() {
     : # Firmware blobs are architecture-independent binary data installed in package()

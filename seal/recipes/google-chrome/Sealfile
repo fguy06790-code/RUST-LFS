@@ -1,9 +1,11 @@
 # Sealfile recipe: google-chrome (Official Google Chrome Stable x86_64 + Default Browser config)
 
-PKGNAME="google-chrome"
-PKGVER="stable"
-PKGDESC="Google Chrome Stable web browser configured as Seal Linux default browser"
-DEPENDS=""
+name=google-chrome
+version=stable
+release=1
+arch=x86_64
+description="Google Chrome Stable web browser configured as Seal Linux default browser"
+depends=""
 
 build() {
     :

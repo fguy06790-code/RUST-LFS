@@ -1,10 +1,12 @@
 # Sealfile recipe: seal-settings (Display, Audio, Network, Bluetooth, Power, Appearance, Bootloader, Win32)
 # Zero-dependency Rust crate -> builds 100% offline.
 
-PKGNAME="sealsettings"
-PKGVER="0.1.0"
-PKGDESC="Seal Linux System Settings Center CLI/TUI and KDE System Settings bridge"
-DEPENDS=""
+name=sealsettings
+version=0.1.0
+release=1
+arch=x86_64
+description="Seal Linux System Settings Center CLI/TUI and KDE System Settings bridge"
+depends=""
 
 build() {
     SRC_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}/sealsettings"

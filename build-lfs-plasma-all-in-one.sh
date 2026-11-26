@@ -3160,10 +3160,12 @@ __LFS_AIO_EOF__
 # Sealfile recipe: seal-settings (Display, Audio, Network, Bluetooth, Power, Appearance, Bootloader, Win32)
 # Zero-dependency Rust crate -> builds 100% offline.
 
-PKGNAME="sealsettings"
-PKGVER="0.1.0"
-PKGDESC="Seal Linux System Settings Center CLI/TUI and KDE System Settings bridge"
-DEPENDS=""
+name=sealsettings
+version=0.1.0
+release=1
+arch=x86_64
+description="Seal Linux System Settings Center CLI/TUI and KDE System Settings bridge"
+depends=""
 
 build() {
     SRC_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}/sealsettings"
@@ -3203,10 +3205,12 @@ __LFS_AIO_EOF__
 # Sealfile recipe: Official Papirus Icon Theme (Papirus + Papirus-Dark)
 # Upstream: https://github.com/PapirusDevelopmentTeam/papirus-icon-theme (GPL-3.0)
 
-PKGNAME="papirus-icon-theme"
-PKGVER="latest"
-PKGDESC="Papirus and Papirus-Dark icon themes for Seal Linux KDE Plasma"
-DEPENDS=""
+name=papirus-icon-theme
+version=latest
+release=1
+arch=x86_64
+description="Papirus and Papirus-Dark icon themes for Seal Linux KDE Plasma"
+depends=""
 
 build() {
     REPO_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}"
@@ -3220,13 +3224,12 @@ package() {
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/seal/recipes/modern-desktop"
     cat > "${_ees_dst}/seal/recipes/modern-desktop/Sealfile" << '__LFS_AIO_EOF__'
-name = "modern-desktop"
-version = "1.0.0"
-release = "1"
-arch = "x86_64"
-summary = "Inter + JetBrains Mono + Noto Emoji fonts, Bibata-Modern-Ice cursors, and modern GTK/Konsole/Dolphin configs"
-license = "OFL-1.1 AND GPL-3.0-only AND MIT"
-depends = ["papirus-icon-theme"]
+name=modern-desktop
+version=1.0.0
+release=1
+arch=x86_64
+description="Inter + JetBrains Mono + Noto Emoji fonts, Bibata-Modern-Ice cursors, and modern GTK/Konsole/Dolphin configs"
+depends="papirus-icon-theme"
 
 build() {
     :
@@ -3240,10 +3243,12 @@ __LFS_AIO_EOF__
     cat > "${_ees_dst}/seal/recipes/wifi-firmware/Sealfile" << '__LFS_AIO_EOF__'
 # Sealfile recipe: wifi-firmware (wireless-regdb + Linux Wi-Fi & Bluetooth firmware blobs)
 
-PKGNAME="wifi-firmware"
-PKGVER="20261019"
-PKGDESC="Official Linux wireless-regdb and Wi-Fi/Bluetooth hardware firmware (Intel, Realtek, Qualcomm, MediaTek, Broadcom)"
-DEPENDS=""
+name=wifi-firmware
+version=20261019
+release=1
+arch=x86_64
+description="Official Linux wireless-regdb and Wi-Fi/Bluetooth/GPU hardware firmware"
+depends=""
 
 build() {
     : # Firmware blobs are architecture-independent binary data installed in package()
@@ -3258,10 +3263,12 @@ __LFS_AIO_EOF__
     cat > "${_ees_dst}/seal/recipes/google-chrome/Sealfile" << '__LFS_AIO_EOF__'
 # Sealfile recipe: google-chrome (Official Google Chrome Stable x86_64 + Default Browser config)
 
-PKGNAME="google-chrome"
-PKGVER="stable"
-PKGDESC="Google Chrome Stable web browser configured as Seal Linux default browser"
-DEPENDS=""
+name=google-chrome
+version=stable
+release=1
+arch=x86_64
+description="Google Chrome Stable web browser configured as Seal Linux default browser"
+depends=""
 
 build() {
     :

@@ -1,10 +1,12 @@
 # Sealfile recipe: Official Papirus Icon Theme (Papirus + Papirus-Dark)
 # Upstream: https://github.com/PapirusDevelopmentTeam/papirus-icon-theme (GPL-3.0)
 
-PKGNAME="papirus-icon-theme"
-PKGVER="latest"
-PKGDESC="Papirus and Papirus-Dark icon themes for Seal Linux KDE Plasma"
-DEPENDS=""
+name=papirus-icon-theme
+version=latest
+release=1
+arch=x86_64
+description="Papirus and Papirus-Dark icon themes for Seal Linux KDE Plasma"
+depends=""
 
 build() {
     REPO_ROOT="${SEAL_REPO_ROOT:-/opt/src/lfs-peloader}"
