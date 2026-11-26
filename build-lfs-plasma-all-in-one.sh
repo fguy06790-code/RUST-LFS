@@ -6197,6 +6197,12 @@ Indexing-Enabled=false
 only basic indexing=true
 EOF
 
+# KRunner's file-search plugin starts baloorunner on every search even with indexing off.
+cat > "${DESTDIR}/etc/xdg/krunnerrc" << 'EOF'
+[Plugins]
+baloosearchEnabled=false
+EOF
+
 cat > "${DESTDIR}/etc/xdg/kded6rc" << 'EOF'
 [Module-browserintegrationreminder]
 autoload=false
@@ -6248,7 +6254,7 @@ EOF
 
 # BLFS builds of KF6 read /opt/kf6/etc/xdg first: mirror the defaults there.
 if [ -d "${DESTDIR}/opt/kf6/etc/xdg" ]; then
-    for _rc in ksplashrc baloofilerc kded6rc; do
+    for _rc in ksplashrc baloofilerc krunnerrc kded6rc; do
         cp -f "${DESTDIR}/etc/xdg/${_rc}" "${DESTDIR}/opt/kf6/etc/xdg/${_rc}"
     done
 fi
@@ -14327,19 +14333,33 @@ try { dock.addWidget("org.kde.plasma.marginsseparator"); } catch (e) {}
 
 var tasks = dock.addWidget("org.kde.plasma.icontasks");
 tasks.currentConfigGroup = ["General"];
-tasks.writeConfig("launchers", [
-    "applications:google-chrome.desktop",
-    "applications:org.kde.dolphin.desktop",
-    "applications:org.kde.konsole.desktop",
-    "applications:seal-store.desktop",
-    "applications:systemsettings.desktop",
-    "applications:seal-settings.desktop",
-    "applications:org.kde.kate.desktop",
-    "applications:vlc.desktop",
-    "applications:org.kde.spectacle.desktop",
-    "applications:sealinstall.desktop",
-    "applications:seal-trash.desktop"
-]);
+// Only pin apps that are installed (the lightweight ISO has no Kate or VLC), so the dock
+// never shows "?" placeholder icons.
+var wantedLaunchers = [
+    "google-chrome.desktop",
+    "org.kde.dolphin.desktop",
+    "org.kde.konsole.desktop",
+    "seal-store.desktop",
+    "systemsettings.desktop",
+    "seal-settings.desktop",
+    "org.kde.kate.desktop",
+    "vlc.desktop",
+    "org.kde.spectacle.desktop",
+    "sealinstall.desktop",
+    "seal-trash.desktop"
+];
+var launchers = [];
+for (var li = 0; li < wantedLaunchers.length; li++) {
+    var app = wantedLaunchers[li];
+    var present = true;
+    if (typeof applicationExists === "function") {
+        try { present = applicationExists(app); } catch (e) { present = true; }
+    }
+    if (present) {
+        launchers.push("applications:" + app);
+    }
+}
+tasks.writeConfig("launchers", launchers);
 tasks.writeConfig("indicateAudioStreams", true);
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/branding/plasma-rice"

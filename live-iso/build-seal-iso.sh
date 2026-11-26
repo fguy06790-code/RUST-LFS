@@ -262,6 +262,9 @@ Indexing-Enabled=false
 EOF
 
 printf 'seal-linux\n' > "${CHROOT_DIR}/etc/hostname"
+# UTF-8 locale without the locales package (C.UTF-8 is built into glibc); Qt warns on plain "C".
+printf 'LANG=C.UTF-8\n' > "${CHROOT_DIR}/etc/default/locale"
+printf 'LANG=C.UTF-8\n' > "${CHROOT_DIR}/etc/locale.conf"
 
 # Create live user `seal` (password: seal) with passwordless sudo for sealinstall
 chroot "${CHROOT_DIR}" /bin/bash -eu -c '

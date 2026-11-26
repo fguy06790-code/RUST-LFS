@@ -111,6 +111,12 @@ Indexing-Enabled=false
 only basic indexing=true
 EOF
 
+# KRunner's file-search plugin starts baloorunner on every search even with indexing off.
+cat > "${DESTDIR}/etc/xdg/krunnerrc" << 'EOF'
+[Plugins]
+baloosearchEnabled=false
+EOF
+
 cat > "${DESTDIR}/etc/xdg/kded6rc" << 'EOF'
 [Module-browserintegrationreminder]
 autoload=false
@@ -162,7 +168,7 @@ EOF
 
 # BLFS builds of KF6 read /opt/kf6/etc/xdg first: mirror the defaults there.
 if [ -d "${DESTDIR}/opt/kf6/etc/xdg" ]; then
-    for _rc in ksplashrc baloofilerc kded6rc; do
+    for _rc in ksplashrc baloofilerc krunnerrc kded6rc; do
         cp -f "${DESTDIR}/etc/xdg/${_rc}" "${DESTDIR}/opt/kf6/etc/xdg/${_rc}"
     done
 fi
