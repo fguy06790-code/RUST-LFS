@@ -16,7 +16,9 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 PROFILE="${PROFILE:-plasma-lite}"     # plasma-lite | minimal-console
-DEBIAN_SUITE="${DEBIAN_SUITE:-bookworm}"
+# Debian 13 "trixie" ships KDE Plasma 6 (bookworm only has Plasma 5.27).
+DEBIAN_SUITE="${DEBIAN_SUITE:-trixie}"
+WITH_DISCOVER="${WITH_DISCOVER:-0}"    # 1 = add KDE Discover (+ its background update notifier)
 DEBIAN_MIRROR="${DEBIAN_MIRROR:-http://deb.debian.org/debian}"
 ISO_OUT=""
 WORK_DIR="${WORK_DIR:-/var/tmp/seal-live-iso}"
@@ -32,6 +34,7 @@ OPTIONS:
     --out <path>        Output ISO path (default: seal-linux-0.1.0-<profile>-x86_64.iso)
     --work-dir <path>   Temporary build workspace (default: /var/tmp/seal-live-iso)
     --install-deps      Auto-install required host packages (apt-get) + Rust toolchain first
+    --with-discover     Also install KDE Discover (heavier; Flatpak CLI is always included)
     --dry-run           Print build steps without modifying system or running debootstrap
     -h, --help          Show this help
 EOF
@@ -43,6 +46,7 @@ while [ $# -gt 0 ]; do
         --out)          ISO_OUT="${2:?--out requires a path}"; shift 2 ;;
         --work-dir)     WORK_DIR="${2:?--work-dir requires a path}"; shift 2 ;;
         --install-deps) INSTALL_DEPS=1; shift ;;
+        --with-discover) WITH_DISCOVER=1; shift ;;
         --dry-run)      DRY_RUN=1; shift ;;
         -h|--help)      usage; exit 0 ;;
         *)              echo "error: unknown option '$1'" >&2; exit 2 ;;
@@ -75,7 +79,7 @@ if [ "${DRY_RUN}" = "1" ]; then
     printf '[dry-run] debootstrap --arch=amd64 --variant=minbase %s %s %s\n' "${DEBIAN_SUITE}" "${CHROOT_DIR}" "${DEBIAN_MIRROR}"
     printf '[dry-run] chroot apt-get install --no-install-recommends (minimal kernel + live-boot + %s)\n' "${PROFILE}"
     printf '[dry-run] install seal, sealinstall, peloader (+ peloader-gui), branding, build-lfs-plasma-all-in-one.sh\n'
-    printf '[dry-run] mksquashfs %s %s/live/filesystem.squashfs -comp zstd -Xcompression-level 19 -e boot\n' "${CHROOT_DIR}" "${ISO_DIR}"
+    printf '[dry-run] mksquashfs %s %s/live/filesystem.squashfs -comp zstd -Xcompression-level 19 (keeps /boot so sealinstall can copy the kernel)\n' "${CHROOT_DIR}" "${ISO_DIR}"
     printf '[dry-run] grub-mkrescue -o %s %s\n' "${ISO_OUT}" "${ISO_DIR}"
     exit 0
 fi
@@ -148,22 +152,26 @@ log "Installing lightweight ${PROFILE} packages inside chroot (--no-install-reco
 cat > "${CHROOT_DIR}/etc/apt/sources.list" << EOF
 deb ${DEBIAN_MIRROR} ${DEBIAN_SUITE} main contrib non-free-firmware
 deb ${DEBIAN_MIRROR} ${DEBIAN_SUITE}-updates main contrib non-free-firmware
+deb http://security.debian.org/debian-security ${DEBIAN_SUITE}-security main contrib non-free-firmware
 EOF
 
 BASE_PKGS="linux-image-amd64 live-boot systemd-sysv dbus network-manager wpasupplicant \
 iw rfkill wireless-regdb firmware-linux-free firmware-iwlwifi firmware-realtek \
 firmware-atheros firmware-misc-nonfree sudo \
-ca-certificates parted dosfstools e2fsprogs btrfs-progs rsync grub-common \
-grub-efi-amd64-bin systemd-zram-generator xz-utils zstd tar nano less procps kmod"
+ca-certificates parted dosfstools e2fsprogs btrfs-progs xfsprogs rsync grub-common \
+grub2-common grub-efi-amd64-bin efibootmgr systemd-zram-generator xz-utils zstd tar nano less procps kmod"
 
 PLASMA_LITE_PKGS="plasma-workspace plasma-desktop kwin-x11 kwin-wayland sddm \
 systemsettings kscreen powerdevil bluedevil bluez plasma-nm plasma-pa kinfocenter \
 polkit-kde-agent-1 xdg-desktop-portal-kde kde-config-sddm kde-config-screenlocker \
-breeze kde-spectacle x11-xserver-utils brightnessctl \
+breeze sddm-theme-breeze kde-spectacle x11-xserver-utils brightnessctl \
 konsole dolphin xserver-xorg-core xserver-xorg-input-libinput xserver-xorg-video-vesa \
-xserver-xorg-video-fbdev xinit libx11-6 pipewire wireplumber fonts-dejavu-core \
-papirus-icon-theme chafa dbus-x11 qdbus-qt5 ksystemstats \
-plasma-discover plasma-discover-backend-flatpak flatpak cabextract p7zip-full curl python3"
+xserver-xorg-video-fbdev xinit libx11-6 pipewire pipewire-pulse wireplumber fonts-dejavu-core \
+papirus-icon-theme chafa dbus-x11 qdbus-qt6 ksystemstats \
+flatpak cabextract p7zip-full curl python3"
+if [ "${WITH_DISCOVER}" = "1" ]; then
+    PLASMA_LITE_PKGS="${PLASMA_LITE_PKGS} plasma-discover plasma-discover-backend-flatpak"
+fi
 
 INSTALL_PKGS="${BASE_PKGS}"
 if [ "${PROFILE}" = "plasma-lite" ]; then
@@ -215,6 +223,7 @@ if [ "${PROFILE}" = "plasma-lite" ]; then
 fi
 install -vm755 "${ROOT_DIR}/peloader/target/release/peloader" "${CHROOT_DIR}/usr/bin/peloader"
 install -vm644 "${ROOT_DIR}/lfs-pkg/peloader-binfmt.conf" "${CHROOT_DIR}/usr/lib/binfmt.d/peloader.conf"
+install -vm755 "${ROOT_DIR}/tools/peloader-import-windows-dlls.sh" "${CHROOT_DIR}/usr/bin/peloader-import-windows-dlls"
 cp -a "${ROOT_DIR}/seal/recipes/." "${CHROOT_DIR}/usr/share/seal/recipes/"
 install -vm755 "${ROOT_DIR}/build-lfs-plasma-all-in-one.sh" "${CHROOT_DIR}/usr/share/seal/build-lfs-plasma-all-in-one.sh"
 cp -a "${ROOT_DIR}/tests"/*.exe "${CHROOT_DIR}/usr/share/peloader/examples/" 2>/dev/null || true
@@ -228,6 +237,11 @@ fi
 
 # Install Seal Linux logo, /etc/os-release, KDE About-This-System branding, /etc/motd
 DESTDIR="${CHROOT_DIR}" PREFIX="/usr" sh "${ROOT_DIR}/branding/install-branding.sh"
+
+# Lightweight Plasma profile: lite KWin effects, no splash/indexer/notifiers, small journal
+if [ "${PROFILE}" = "plasma-lite" ]; then
+    DESTDIR="${CHROOT_DIR}" PREFIX="/usr" sh "${ROOT_DIR}/lfs-pkg/seal-lightweight.sh"
+fi
 
 # Lightweight zram swap + low-RAM VM tuning + disable KDE Baloo file indexer (~150-300MB RAM saved!)
 install -vdm755 "${CHROOT_DIR}/etc/sysctl.d" "${CHROOT_DIR}/etc/skel/.config"
@@ -313,8 +327,10 @@ cp -v "${VMLINUZ}" "${ISO_DIR}/boot/vmlinuz"
 cp -v "${INITRD}" "${ISO_DIR}/boot/initrd.img"
 
 log "Compressing rootfs with SquashFS (zstd level 19)..."
+# /boot stays inside the squashfs: `sealinstall` (live-clone) copies the running system to
+# disk, and the installed system needs its own kernel + initrd in /boot to boot.
 mksquashfs "${CHROOT_DIR}" "${ISO_DIR}/live/filesystem.squashfs" \
-    -comp zstd -Xcompression-level 19 -noappend -e boot
+    -comp zstd -Xcompression-level 19 -noappend
 
 # 6. Write GRUB boot menu & pack hybrid BIOS + UEFI ISO
 cat > "${ISO_DIR}/boot/grub/grub.cfg" << EOF

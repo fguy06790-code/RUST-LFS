@@ -314,14 +314,16 @@ cat > "${DESTDIR}/etc/xdg/plasmarc" << 'EOF'
 [Theme]
 name=SealGlass
 EOF
+# Lightweight defaults: the GPU-heavy effects (blur, contrast, translucency, magic lamp)
+# are off; `seal-effects full` turns the glass look on for a user.
 cat > "${DESTDIR}/etc/xdg/kwinrc" << 'EOF'
 [Plugins]
-blurEnabled=true
-contrastEnabled=true
+blurEnabled=false
+contrastEnabled=false
 scaleEnabled=true
 slidingpopupsEnabled=true
-translucencyEnabled=true
-magiclampEnabled=true
+translucencyEnabled=false
+magiclampEnabled=false
 
 [Effect-blur]
 BlurStrength=11

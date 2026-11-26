@@ -63,7 +63,7 @@ fn print_help() {
     println!("    seal-settings network [status|wifi <on|off>|scan|connect <ssid> <pass>|saved|forget <name>|gui]");
     println!("    seal-settings bluetooth [status|on|off|scan|gui]");
     println!("    seal-settings power [status|profile <performance|balanced|power-saver>|gui]");
-    println!("    seal-settings customize [status|widgets <on|off|edit>|dock <bottom|left|right>|browser [app]|icons <theme>|rice-reset|baloo <on|off>|gui]");
+    println!("    seal-settings customize [status|widgets <on|off|edit>|dock <bottom|left|right>|browser [app]|icons <theme>|rice-reset|baloo <on|off>|effects <lite|full>|gui]");
     println!("    seal-settings system [status|hostname [name]|timezone [tz]|keyboard [layout]|disk|services]");
     println!("    seal-settings bootloader [status|timeout <sec>|default <idx>]");
     println!("    seal-settings win32 [status|install-libernt]");
@@ -872,9 +872,22 @@ if (allDesktops.length > 0) {
             }
             rc
         }
+        "effects" => {
+            // lite = no blur/contrast/translucency (lightweight default); full = glass look.
+            let mode = args.get(1).map(|s| s.as_str()).unwrap_or("status");
+            if !matches!(mode, "lite" | "full" | "status") {
+                eprintln!("Usage: seal-settings customize effects <lite|full|status>");
+                return 2;
+            }
+            if !has_cmd("seal-effects") {
+                eprintln!("seal-settings: seal-effects not installed (lfs-pkg/seal-lightweight.sh provides it).");
+                return 1;
+            }
+            run_cmd("seal-effects", &[mode])
+        }
         "gui" => cmd_gui(Some("appearance")),
         _ => {
-            eprintln!("Usage: seal-settings customize [status|widgets <on|off|edit>|dock <bottom|left|right|floating|full>|browser [app]|icons <theme>|theme <dark|light>|rice-reset|baloo <on|off>|gui]");
+            eprintln!("Usage: seal-settings customize [status|widgets <on|off|edit>|dock <bottom|left|right|floating|full>|browser [app]|icons <theme>|theme <dark|light>|rice-reset|baloo <on|off>|effects <lite|full>|gui]");
             2
         }
     }

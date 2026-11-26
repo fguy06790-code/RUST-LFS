@@ -66,12 +66,17 @@ if [ -n "${KWRITE}" ]; then
     "${KWRITE}" --file plasma-welcomerc --group General --key LastSeenVersion "6.7.4"
     "${KWRITE}" --file plasma-welcomerc --group General --key ShouldShow false
     "${KWRITE}" --file plasmarc --group Theme --key name SealGlass
-    "${KWRITE}" --file kwinrc --group Plugins --key blurEnabled true
-    "${KWRITE}" --file kwinrc --group Plugins --key contrastEnabled true
+    # Effects follow the system profile (/etc/seal/desktop.conf: EFFECTS=lite|full).
+    _effects="lite"
+    [ -f /etc/seal/desktop.conf ] && _effects="$(sed -n 's/^EFFECTS=//p' /etc/seal/desktop.conf | tail -n1)"
+    _fx_on=false
+    [ "${_effects}" = "full" ] && _fx_on=true
+    "${KWRITE}" --file kwinrc --group Plugins --key blurEnabled "${_fx_on}"
+    "${KWRITE}" --file kwinrc --group Plugins --key contrastEnabled "${_fx_on}"
     "${KWRITE}" --file kwinrc --group Plugins --key scaleEnabled true
     "${KWRITE}" --file kwinrc --group Plugins --key slidingpopupsEnabled true
-    "${KWRITE}" --file kwinrc --group Plugins --key translucencyEnabled true
-    "${KWRITE}" --file kwinrc --group Plugins --key magiclampEnabled true
+    "${KWRITE}" --file kwinrc --group Plugins --key translucencyEnabled "${_fx_on}"
+    "${KWRITE}" --file kwinrc --group Plugins --key magiclampEnabled "${_fx_on}"
     "${KWRITE}" --file kwinrc --group Effect-blur --key BlurStrength 11
     "${KWRITE}" --file kwinrc --group Effect-blur --key NoiseStrength 2
     "${KWRITE}" --file kwinrc --group "org.kde.kdecoration2" --key ButtonsOnLeft "XIA"
