@@ -35,7 +35,7 @@ An LFS/BLFS custom Linux stack featuring the **`seal`** Rust package manager, an
    - Zero-dependency UEFI 2.10 bootloader ([sealboot/](sealboot/)) targeting `x86_64-unknown-uefi` with a GOP graphical Seal Linux hexagonal crest, interactive menu + countdown timer, `\EFI\SealBoot\sealboot.conf` parser, native Linux EFI Stub kernel booting (`LoadImage` + UTF-16 `load_options`), and automatic Windows Boot Manager chainloading! Prebuilt `sealboot.efi` is uploaded automatically by GitHub Actions CI!
 
 9. **Lightweight Bootable Seal Linux Live ISO (`live-iso/build-seal-iso.sh` & GitHub Actions)**
-   - Builds a lean hybrid BIOS+UEFI Live ISO (`plasma-lite` with `--no-install-recommends` and zstd squashfs, or `minimal-console` ~350 MB) preloaded with `seal`, `sealinstall`, `peloader`, `peloader-gui`, and Seal Linux branding. Trigger directly from the GitHub **Actions -> Build Lightweight Seal Linux Live ISO -> Run workflow** button!
+   - Builds a lean hybrid BIOS+UEFI Live ISO from Debian 13 "trixie" (`plasma-lite`: Plasma 6 with `--no-install-recommends`, the lightweight profile and zstd squashfs, or `minimal-console` ~350 MB) preloaded with `seal`, `sealinstall`, `peloader`, `peloader-gui`, and Seal Linux branding. Trigger directly from the GitHub **Actions -> Build Lightweight Seal Linux Live ISO -> Run workflow** button!
 
 8. **Single All-in-One Script — `build-lfs-plasma-all-in-one.sh`**
    - Combines everything above (host dependencies -> LFS -> BLFS dependencies -> KDE Frameworks 6 -> KDE Plasma 6 + SDDM + branding -> `seal` + `sealinstall` -> Rust-heavy LFS -> embedded Rust PE32+ loader + X11 GUI plugin -> `--loop-build` / `--make-image` bootable disk/ISO creator) into one self-contained plaintext shell script with zero external file dependencies (regenerated via `make bundle` / `tools/bundle_all_in_one.py`).
@@ -46,9 +46,9 @@ An LFS/BLFS custom Linux stack featuring the **`seal`** Rust package manager, an
 
 Both packages require **zero crates.io downloads** and build completely offline with either `cargo` or `rustc` (Rust 1.70+).
 
-### 1. Install Base Package (`peloader-0.1.0`)
+### 1. Install Base Package (`peloader-0.2.0`)
 
-From the repository root (or extracted `peloader-0.1.0.tar.xz`):
+From the repository root (or extracted `peloader-0.2.0.tar.xz`):
 
 ```sh
 sh lfs-pkg/peloader.lfs.sh
@@ -119,8 +119,60 @@ peloader ./my_gui.exe
 
 ---
 
-## Scope & Educational Limitations
+## Running Real Windows Programs (using your own Windows DLLs)
 
-This is an **educational PE32+ loader** demonstrating how an OS maps Windows binaries and bridges the Win64 ABI to Linux/X11:
-- Supports x86-64 PE32+ executables using the subset of `kernel32.dll`, `msvcrt.dll`, `user32.dll`, and `gdi32.dll` implemented here.
-- Does **not** implement the full Windows NT kernel ABI, TEB/PEB, SEH exception tables, DirectX, .NET, or arbitrary third-party commercial Windows software (for general Windows compatibility on LFS, build Wine WoW64 + Linux `CONFIG_NTSYNC`).
+`peloader` 0.2 runs x86-64 Windows console programs the way Windows does: a real process
+environment (TEB/PEB, TLS, DLL notifications), structured exception handling (SEH, C++
+exceptions, `longjmp`), threads and synchronization, files, pipes, memory-mapped files,
+processes, the registry, sockets, and delay-loaded imports.
+
+DLLs are split in two:
+
+| Kind | Examples | Provided by |
+|------|----------|-------------|
+| Kernel-facing (they make NT system calls or drive Windows kernel drivers) | `ntdll`, `kernel32`, `kernelbase`, `advapi32`, `user32`, `gdi32`, `ws2_32`, `mswsock`, `shlwapi`, `version`, `api-ms-win-core-*` | **peloader, built in** (`peloader/src/`) |
+| User-mode libraries | `msvcrt`, `ucrtbase`, `vcruntime140`, `msvcp140`, ... | **Your own Windows installation**, or LiberNT, or peloader's built-in C runtime as a fallback |
+
+Copy the user-mode DLLs from your own Windows installation (WSL `/mnt/c`, or a mounted
+Windows partition) into peloader's `C:\windows\system32`:
+
+```sh
+peloader-import-windows-dlls             # auto-detects Windows; copies the C/C++ runtimes
+peloader-import-windows-dlls --list      # show what would be copied
+peloader --info program.exe              # shows where every imported DLL comes from
+```
+
+The DLLs belong to Microsoft: use them only with a Windows installation you are licensed to
+use, and never redistribute them. This repository and the ISO contain **no** Microsoft files.
+
+Tested: Windows' own `sort.exe`, `findstr.exe`, `where.exe` and `hostname.exe`, plus MinGW-built C/C++
+programs (`tests/mingw/`: C runtime, files, strings, threads, SEH, C++ exceptions, Win32 API)
+on three C runtimes: peloader's built-in one, Windows' `msvcrt.dll`, and LiberNT's `msvcrt.dll`.
+
+```sh
+sh tests/mingw/run-tests.sh ./peloader/target/release/peloader                    # Windows/your DLLs
+sh tests/mingw/run-tests.sh ./peloader/target/release/peloader --builtin msvcrt.dll  # built-in CRT
+```
+
+Useful switches: `--trace` (log every DLL and import), `--dll-dir <dir>`, `--builtin <dll>`
+(force the built-in version), `--prefer-native <dll>`, `PELOADER_STRICT=1` (stop at the first
+unimplemented function instead of warning).
+
+## Lightweight KDE Plasma
+
+Seal Linux keeps the full Plasma 6 desktop but ships a lightweight profile
+(`lfs-pkg/seal-lightweight.sh`, applied by both the LFS build and the live ISO):
+
+- KWin "lite" effects: no blur, background contrast, translucency or magic lamp. Run `seal-effects full`
+  (or `seal-settings customize effects full`) for the glass look, `seal-effects lite` to go back.
+- No splash screen, no Baloo file indexer, no accessibility daemon, no Discover update notifier,
+  no KDE Connect daemon; nag-only kded modules off.
+- zstd zram swap, capped journal (64 MB), no core dumps written to disk.
+- The live ISO is built from Debian 13 "trixie" (Plasma 6) with `--no-install-recommends`;
+  Discover is opt-in (`--with-discover`), the Flatpak CLI is always included.
+
+## Scope & Limitations
+
+- x86-64 (PE32+) console programs work well; 32-bit programs are not supported.
+- GUI support is the `peloader-gui` X11 subset (message boxes, basic windows and GDI) — not DirectX, .NET or
+  full `user32`. For large commercial Windows software, use Wine.

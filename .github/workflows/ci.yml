@@ -16,10 +16,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install X11 development headers
+      - name: Install X11 headers and the MinGW-w64 cross compilers (for peloader's Windows test programs)
         run: |
           sudo apt-get update
-          sudo apt-get install -y libx11-dev xz-utils
+          sudo apt-get install -y libx11-dev xz-utils gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
 
       - name: Install stable Rust toolchain (with x86_64-unknown-uefi target for sealboot)
         uses: dtolnay/rust-toolchain@stable
@@ -51,7 +51,7 @@ jobs:
 
       - name: Build and smoke-test sealinstall (erase-disk, partition/dual-boot, image modes)
         run: |
-          (cd sealinstall && cargo build --release --offline)
+          (cd sealinstall && cargo test --offline && cargo build --release --offline)
           TMP="$(mktemp -d)"
           ./sealinstall/target/release/sealinstall --save-default "$TMP/seal.conf"
           # 1. Image mode dry-run
@@ -67,6 +67,8 @@ jobs:
           echo "$OUT" | grep -q "Preserving existing EFI partition /dev/nvme0n1p1"
           ! echo "$OUT" | grep -q "parted -s"
           ! echo "$OUT" | grep -q "mkfs.vfat"
+          # Installed systems boot without an initramfs, so the kernel needs root=PARTUUID
+          echo "$OUT" | grep -q "root=PARTUUID="
           rm -rf "$TMP"
 
       - name: Build and end-to-end test sealflash (bootable USB creator)
@@ -123,9 +125,9 @@ jobs:
           ./sealsettings/target/release/seal-settings system status
           ./sealsettings/target/release/seal-settings win32 status
 
-      - name: Build peloader and peloader-gui (offline)
+      - name: Build and unit-test peloader and peloader-gui (offline)
         run: |
-          (cd peloader && cargo build --release --offline)
+          (cd peloader && cargo test --release --offline && cargo build --release --offline)
           (cd peloader-gui && cargo build --release --offline)
 
       - name: Run PE32+ console, external DLL (Export Table + DllMain + LoadLibraryA), and headless MessageBoxA smoke tests
@@ -135,6 +137,9 @@ jobs:
           ./peloader/target/release/peloader --trace tests/hello_console.exe
           ./peloader/target/release/peloader --trace --dll-dir tests tests/hello_dll.exe
           ./peloader/target/release/peloader --headless tests/hello_msgbox.exe
+
+      - name: Run real MinGW-built Windows programs under peloader (C, C++ exceptions, SEH, threads, Win32)
+        run: sh tests/mingw/run-tests.sh ./peloader/target/release/peloader
 
       - name: Validate shell scripts and all-in-one bundle
         run: |

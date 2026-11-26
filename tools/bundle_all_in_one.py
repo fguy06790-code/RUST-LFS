@@ -50,6 +50,7 @@ EMBED_FILES = [
     ("lfs-pkg/modern-desktop.sh", "lfs-pkg/modern-desktop.sh", 0o755),
     ("lfs-pkg/xorg-fallback-drivers.sh", "lfs-pkg/xorg-fallback-drivers.sh", 0o755),
     ("lfs-pkg/seal-system-tune.sh", "lfs-pkg/seal-system-tune.sh", 0o755),
+    ("lfs-pkg/seal-lightweight.sh", "lfs-pkg/seal-lightweight.sh", 0o755),
     ("lfs-pkg/wifi-firmware.sh", "lfs-pkg/wifi-firmware.sh", 0o755),
     ("lfs-pkg/google-chrome.sh", "lfs-pkg/google-chrome.sh", 0o755),
     ("sealinstall/Cargo.toml", "sealinstall/Cargo.toml", 0o644),
@@ -75,11 +76,8 @@ EMBED_FILES = [
     ("seal/recipes/sudo-rs/Sealfile", "seal/recipes/sudo-rs/Sealfile", 0o644),
     ("seal/recipes/ntpd-rs/Sealfile", "seal/recipes/ntpd-rs/Sealfile", 0o644),
     ("peloader/Cargo.toml", "peloader/Cargo.toml", 0o644),
-    ("peloader/src/main.rs", "peloader/src/main.rs", 0o644),
-    ("peloader/src/pe.rs", "peloader/src/pe.rs", 0o644),
-    ("peloader/src/loader.rs", "peloader/src/loader.rs", 0o644),
-    ("peloader/src/win32.rs", "peloader/src/win32.rs", 0o644),
-    ("peloader/src/sys.rs", "peloader/src/sys.rs", 0o644),
+    # peloader/src/*.rs is added automatically below (the crate has many modules).
+    ("tools/peloader-import-windows-dlls.sh", "tools/peloader-import-windows-dlls.sh", 0o755),
     ("peloader-gui/Cargo.toml", "peloader-gui/Cargo.toml", 0o644),
     ("peloader-gui/src/lib.rs", "peloader-gui/src/lib.rs", 0o644),
     ("peloader-gui/src/x11.rs", "peloader-gui/src/x11.rs", 0o644),
@@ -108,6 +106,21 @@ EMBED_FILES = [
     ("lfs-plasma/lib/env.sh", "lfs-plasma/lib/env.sh", 0o755),
     ("lfs-plasma/05-make-image.sh", "lfs-plasma/05-make-image.sh", 0o755),
 ]
+
+
+def _crate_sources(crate: str):
+    """Every .rs file of a crate, so new modules can never be left out of the bundle."""
+    src = os.path.join(ROOT, crate, "src")
+    listed = {e[0] for e in EMBED_FILES}
+    return [
+        (f"{crate}/src/{n}", f"{crate}/src/{n}", 0o644)
+        for n in sorted(os.listdir(src))
+        if n.endswith(".rs") and f"{crate}/src/{n}" not in listed
+    ]
+
+
+for _crate in ("seal", "sealinstall", "sealflash", "sealboot", "sealstore", "sealsettings", "peloader", "peloader-gui"):
+    EMBED_FILES += _crate_sources(_crate)
 
 
 def emit_embedded_files_fn() -> str:
@@ -760,7 +773,7 @@ EOF
                        RFKILL WLAN CFG80211 MAC80211 WLAN_VENDOR_INTEL \
                        WLAN_VENDOR_REALTEK WLAN_VENDOR_ATH WLAN_VENDOR_MEDIATEK WLAN_VENDOR_BROADCOM \
                        BT BT_RFCOMM BT_BNEP BT_HIDP BT_HCIBTUSB \
-                       EXT4_FS VFAT_FS EXFAT_FS NTFS3_FS ISO9660_FS JOLIET ZISOFS NLS_UTF8 NLS_ISO8859_1 \
+                       EXT4_FS BTRFS_FS XFS_FS VFAT_FS EXFAT_FS NTFS3_FS ISO9660_FS JOLIET ZISOFS NLS_UTF8 NLS_ISO8859_1 \
                        SQUASHFS SQUASHFS_ZSTD OVERLAY_FS \
                        ZRAM ZRAM_BACKEND_ZSTD DEVTMPFS DEVTMPFS_MOUNT TMPFS BINFMT_MISC; do
                 ./scripts/config --enable "CONFIG_${opt}" || true
@@ -1050,6 +1063,8 @@ EOF
             warn "Modern desktop fonts/cursors download skipped/failed; run /usr/share/seal/modern-desktop.sh later."
         DESTDIR="${LFS}" PREFIX="/usr" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/seal-system-tune.sh" || \
             warn "System tuning install skipped/failed."
+        DESTDIR="${LFS}" PREFIX="/usr" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/seal-lightweight.sh" || \
+            warn "Lightweight Plasma profile install skipped/failed."
         lfs_chroot 'sh /opt/src/lfs-peloader/lfs-pkg/xorg-fallback-drivers.sh' || \
             warn "Xorg fallback driver build skipped/failed."
         DESTDIR="${LFS}" sh "${LFS}/opt/src/lfs-peloader/lfs-pkg/wifi-firmware.sh" || \
@@ -1112,6 +1127,38 @@ fi
 SEAL_BODY_EOF
 }
 
+# sealboot is a UEFI application. The LFS rustc has no x86_64-unknown-uefi target, so it is
+# cross-built with the HOST's rustup toolchain and dropped into the LFS rootfs, where
+# sealinstall picks it up as a ready-to-use UEFI bootloader.
+build_host_sealboot() {
+    _sb_src="$1"
+    _sb_root="$2"
+    _cargo=""
+    for _c in cargo /root/.cargo/bin/cargo "${HOME:-/root}/.cargo/bin/cargo"; do
+        if command -v "${_c}" >/dev/null 2>&1; then
+            _cargo="$(command -v "${_c}")"
+            break
+        fi
+    done
+    if [ -z "${_cargo}" ]; then
+        warn "Stage 05: no host cargo found; skipping sealboot.efi (installs will need GRUB or systemd-boot)"
+        return 0
+    fi
+    _rustup="$(dirname "${_cargo}")/rustup"
+    if [ -x "${_rustup}" ]; then
+        "${_rustup}" target add x86_64-unknown-uefi >/dev/null 2>&1 || true
+    fi
+    if (cd "${_sb_src}" && "${_cargo}" build --release --target x86_64-unknown-uefi --offline); then
+        install -vdm755 "${_sb_root}/usr/share/seal"
+        install -vm644 "${_sb_src}/target/x86_64-unknown-uefi/release/sealboot.efi" \
+            "${_sb_root}/usr/share/seal/sealboot.efi"
+        install -vm644 "${_sb_src}/sealboot.conf.example" \
+            "${_sb_root}/usr/share/seal/sealboot.conf.example"
+    else
+        warn "Stage 05: host sealboot.efi build failed; installs will need GRUB or systemd-boot"
+    fi
+}
+
 stage_seal() {
     [ "${WITH_SEAL}" = "1" ] || {
         log "Stage 05: Skipping seal package manager (--no-seal)."
@@ -1131,12 +1178,11 @@ stage_seal() {
         extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
         if [ "${DRY_RUN}" = "1" ]; then
             printf '[dry-run] chroot %s: build & install seal package manager + Sealfile recipes + self-register in /var/lib/seal/db\n' "${LFS}"
+            printf '[dry-run] host: cargo build --target x86_64-unknown-uefi sealboot -> %s/usr/share/seal/sealboot.efi\n' "${LFS}"
             return 0
         fi
-        # Always extract latest embedded sanitize_blfs_scripts.py inside ${LFS}
-    extract_embedded_sources "${LFS}/opt/src/lfs-peloader"
-
-    lfs_chroot "$(run_seal_body)"
+        lfs_chroot "$(run_seal_body)"
+        build_host_sealboot "${LFS}/opt/src/lfs-peloader/sealboot" "${LFS}"
     fi
     log "Stage 05 complete."
 }
@@ -1317,6 +1363,7 @@ fi
 install -vdm755 "${DESTDIR}${PREFIX}/bin" "${DESTDIR}${PREFIX}/lib/binfmt.d" "${DESTDIR}/etc/rc.d/init.d"
 install -vm755 "${SRC_ROOT}/peloader/target/release/peloader" "${DESTDIR}${PREFIX}/bin/peloader"
 install -vm644 "${SRC_ROOT}/lfs-pkg/peloader-binfmt.conf" "${DESTDIR}${PREFIX}/lib/binfmt.d/peloader.conf"
+install -vm755 "${SRC_ROOT}/tools/peloader-import-windows-dlls.sh" "${DESTDIR}${PREFIX}/bin/peloader-import-windows-dlls"
 install -vm755 "${SRC_ROOT}/lfs-pkg/init.d/peloader-binfmt" "${DESTDIR}/etc/rc.d/init.d/peloader-binfmt"
 
 # Generate bundled test PE32+ .exe binaries
