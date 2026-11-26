@@ -5003,9 +5003,9 @@ __LFS_AIO_EOF__
 Type=Application
 Name=Seal Settings Center
 Comment=Configure Display, Audio, Network, Bluetooth, Power, Appearance, System, Bootloader, and Win32
-Exec=seal-settings
+Exec=/opt/kf6/bin/konsole -e /usr/bin/seal-settings
 Icon=preferences-desktop-tweaks
-Terminal=true
+Terminal=false
 Categories=Settings;System;
 Keywords=display;monitor;resolution;refresh;scale;brightness;audio;wifi;bluetooth;power;settings;
 __LFS_AIO_EOF__
@@ -6230,7 +6230,17 @@ mkdir -p "${TMP_CHROME}/unpack" "${DESTDIR}/usr/bin" "${DESTDIR}/etc/xdg" "${DES
     tar -xf data.tar.* -C "${DESTDIR:-/}"
 )
 
-ln -sfn /opt/google/chrome/google-chrome "${DESTDIR}/usr/bin/google-chrome-stable"
+cat > "${DESTDIR}/usr/bin/google-chrome-stable" << 'WRAPEOF'
+#!/bin/sh
+# Seal Linux Google Chrome launcher: native Wayland when available + sandbox-safe on Live/OverlayFS & VMs
+exec /opt/google/chrome/google-chrome \
+    --ozone-platform-hint=auto \
+    --no-sandbox \
+    --disable-dev-shm-usage \
+    --no-first-run \
+    "$@"
+WRAPEOF
+chmod 755 "${DESTDIR}/usr/bin/google-chrome-stable"
 ln -sfn /usr/bin/google-chrome-stable "${DESTDIR}/usr/bin/google-chrome"
 if [ -f "${DESTDIR}/opt/google/chrome/chrome-sandbox" ]; then
     chmod 4755 "${DESTDIR}/opt/google/chrome/chrome-sandbox" || true
@@ -15408,12 +15418,30 @@ if [ -d "${DESTDIR}/opt/kf6/share" ]; then
         cp -f "${DESTDIR}/etc/xdg/autostart/seal-rice-setup.desktop" "${DESTDIR}/opt/kf6/etc/xdg/autostart/seal-rice-setup.desktop"
 fi
 
-# Ensure systemd user session (plasmashell, kickoff launcher, dock) sees both /opt/kf6/share and /usr/share
+# Ensure systemd user session (plasmashell, kickoff launcher, dock, portals) sees /opt/kf6 & /opt/qt6 cleanly
 install -vdm755 "${DESTDIR}/etc/systemd/user.conf.d"
 cat > "${DESTDIR}/etc/systemd/user.conf.d/10-seal-env.conf" << 'EOF'
 [Manager]
-DefaultEnvironment="PATH=/usr/local/bin:/usr/bin:/bin:/opt/kf6/bin:/opt/qt6/bin:/opt/rustc/bin" "XDG_DATA_DIRS=/opt/kf6/share:/usr/local/share:/usr/share" "XDG_CONFIG_DIRS=/opt/kf6/etc/xdg:/etc/xdg"
+DefaultEnvironment="PATH=/usr/local/bin:/usr/bin:/bin:/opt/kf6/bin:/opt/qt6/bin:/opt/rustc/bin" "XDG_DATA_DIRS=/opt/kf6/share:/usr/local/share:/usr/share" "XDG_CONFIG_DIRS=/opt/kf6/etc/xdg:/etc/xdg" "QT_PLUGIN_PATH=/opt/kf6/lib/plugins:/opt/kf6/lib/plugins/kcms:/usr/lib/plugins:/opt/qt6/plugins" "QML2_IMPORT_PATH=/opt/kf6/lib/qml:/opt/qt6/qml"
 EOF
+
+# Symlink key KF6 desktop binaries into /usr/local/bin and KF6 systemd user units into /usr/lib/systemd/user
+if [ -d "${DESTDIR}/opt/kf6/bin" ]; then
+    install -vdm755 "${DESTDIR}/usr/local/bin"
+    for _kbin in konsole dolphin kate spectacle systemsettings kioclient krunner kwriteconfig6 qdbus6; do
+        if [ -x "${DESTDIR}/opt/kf6/bin/${_kbin}" ]; then
+            ln -sfn "/opt/kf6/bin/${_kbin}" "${DESTDIR}/usr/local/bin/${_kbin}"
+        fi
+    done
+fi
+if [ -d "${DESTDIR}/opt/kf6/lib/systemd/user" ]; then
+    install -vdm755 "${DESTDIR}/usr/lib/systemd/user"
+    for _u in "${DESTDIR}/opt/kf6/lib/systemd/user"/*; do
+        [ -e "${_u}" ] || continue
+        _ub="$(basename "${_u}")"
+        [ -e "${DESTDIR}/usr/lib/systemd/user/${_ub}" ] || ln -sfn "/opt/kf6/lib/systemd/user/${_ub}" "${DESTDIR}/usr/lib/systemd/user/${_ub}"
+    done
+fi
 
 # 5. OS metadata, login banner, and KDE System Settings -> "About This System"
 install -vm644 "${SCRIPT_DIR}/os-release" "${DESTDIR}/etc/os-release"
@@ -15443,6 +15471,8 @@ Theme=Papirus-Dark
 ColorScheme=SealArctic
 AccentColor=56,189,248
 BrowserApplication=google-chrome.desktop
+TerminalApplication=konsole
+TerminalService=org.kde.konsole.desktop
 font=Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
 fixed=JetBrains Mono,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
 smallestReadableFont=Inter,8.5,-1,5,400,0,0,0,0,0,0,0,0,0,0,1

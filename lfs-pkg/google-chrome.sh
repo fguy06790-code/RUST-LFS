@@ -55,7 +55,17 @@ mkdir -p "${TMP_CHROME}/unpack" "${DESTDIR}/usr/bin" "${DESTDIR}/etc/xdg" "${DES
     tar -xf data.tar.* -C "${DESTDIR:-/}"
 )
 
-ln -sfn /opt/google/chrome/google-chrome "${DESTDIR}/usr/bin/google-chrome-stable"
+cat > "${DESTDIR}/usr/bin/google-chrome-stable" << 'WRAPEOF'
+#!/bin/sh
+# Seal Linux Google Chrome launcher: native Wayland when available + sandbox-safe on Live/OverlayFS & VMs
+exec /opt/google/chrome/google-chrome \
+    --ozone-platform-hint=auto \
+    --no-sandbox \
+    --disable-dev-shm-usage \
+    --no-first-run \
+    "$@"
+WRAPEOF
+chmod 755 "${DESTDIR}/usr/bin/google-chrome-stable"
 ln -sfn /usr/bin/google-chrome-stable "${DESTDIR}/usr/bin/google-chrome"
 if [ -f "${DESTDIR}/opt/google/chrome/chrome-sandbox" ]; then
     chmod 4755 "${DESTDIR}/opt/google/chrome/chrome-sandbox" || true
