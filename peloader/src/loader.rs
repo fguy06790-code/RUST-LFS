@@ -1,6 +1,18 @@
-//! Maps PE32+ executables and external DLLs (e.g. LiberNT/Win32 DLLs) into Linux
-//! virtual memory, applies base relocations, parses Export Directories + forwarders,
-//! resolves recursive IAT imports, sets page permissions, runs DllMain, and jumps to entry.
+//! PE module loader.
+//!
+//! Maps the executable and DLLs into memory, applies base relocations, resolves
+//! imports, sets up TLS, registers modules in PEB->Ldr, runs TLS callbacks and
+//! DllMain, and answers the address / unwind-table queries exception handling needs.
+//!
+//! Where a DLL comes from:
+//! * Kernel-facing DLLs (ntdll, kernel32, kernelbase, api-ms-win-core-*, user32, gdi32,
+//!   advapi32, shell32, ...) are always peloader's built-in implementations, because the
+//!   real ones make Windows system calls that Linux does not have.
+//! * Every other DLL is loaded from disk if found, in Windows search order: the
+//!   program's directory, `--dll-dir`, `$PELOADER_DLL_PATH`, `C:\windows\system32`
+//!   (user-imported Windows DLLs), then LiberNT's DLLs in /usr/lib/peloader/sys32.
+//! * The C runtime (msvcrt / ucrtbase / api-ms-win-crt-*) falls back to peloader's
+//!   built-in implementation when no DLL is found (or with `--builtin msvcrt`).
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -9,79 +21,98 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use crate::pe::{
-    PeFile, IMAGE_DIRECTORY_ENTRY_BASERELOC, IMAGE_DIRECTORY_ENTRY_EXPORT,
-    IMAGE_DIRECTORY_ENTRY_IMPORT, IMAGE_REL_BASED_ABSOLUTE, IMAGE_REL_BASED_DIR64,
+    PeFile, IMAGE_DIRECTORY_ENTRY_BASERELOC, IMAGE_DIRECTORY_ENTRY_EXCEPTION, IMAGE_DIRECTORY_ENTRY_EXPORT,
+    IMAGE_DIRECTORY_ENTRY_IMPORT, IMAGE_DIRECTORY_ENTRY_TLS, IMAGE_REL_BASED_ABSOLUTE, IMAGE_REL_BASED_DIR64,
     IMAGE_REL_BASED_HIGHLOW, IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE,
 };
-use crate::sys;
-use crate::win32;
+use crate::win32::{self, DllKind};
+use crate::{kernel32, nt, stubs, sys, winpath};
 
 const PAGE_SIZE: usize = 4096;
+const DLL_PROCESS_DETACH: u32 = 0;
 const DLL_PROCESS_ATTACH: u32 = 1;
+const DLL_THREAD_ATTACH: u32 = 2;
+const DLL_THREAD_DETACH: u32 = 3;
 
 static DLL_DIRS: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
-static PREFER_NATIVE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-static MODULES: OnceLock<Mutex<ModuleRegistry>> = OnceLock::new();
+static PREFER_NATIVE: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+static FORCE_BUILTIN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+static MODULES: OnceLock<Mutex<Registry>> = OnceLock::new();
+static MAIN_EXE: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
+static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[derive(Default)]
-struct ModuleRegistry {
-    by_name: HashMap<String, LoadedModuleRecord>,
-    by_base: HashMap<usize, String>,
+struct Registry {
+    by_name: HashMap<String, Module>,
+    order: Vec<String>,
 }
 
 #[derive(Clone)]
-struct LoadedModuleRecord {
+struct Module {
     base: usize,
+    size: usize,
+    entry: usize,
+    is_dll: bool,
+    builtin: Option<String>,
+    path_win: String,
     exports_by_name: HashMap<String, ExportTarget>,
     exports_by_ordinal: HashMap<u16, ExportTarget>,
+    pdata: (u32, u32),
+    tls_callbacks: Vec<usize>,
+    attached: bool,
 }
 
 #[derive(Clone)]
 enum ExportTarget {
     Address(usize),
-    Forwarder(String, String), // (dll_name, func_name)
+    Forwarder(String, String),
+}
+
+fn trace_on() -> bool {
+    TRACE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 fn align_up(val: usize, align: usize) -> usize {
     (val + align - 1) & !(align - 1)
 }
 
-fn normalize_dll_key(name: &str) -> String {
+/// Canonical registry key for a DLL name: lower case file name with ".dll".
+/// API sets map to the DLL that implements them.
+pub fn normalize_dll_key(name: &str) -> String {
     let lower = name.to_ascii_lowercase();
-    let base = lower
-        .rsplit(|c| c == '/' || c == '\\')
-        .next()
-        .unwrap_or(&lower);
-    if base.ends_with(".dll") {
-        base.to_string()
-    } else {
-        format!("{}.dll", base)
+    let base = lower.rsplit(['/', '\\']).next().unwrap_or(&lower).to_string();
+    let stem = base.strip_suffix(".dll").unwrap_or(&base).to_string();
+    if stem.starts_with("api-ms-win-crt-") {
+        return "ucrtbase.dll".into();
     }
+    if win32::dll_kind(&stem) == DllKind::Kernel && stem != "kernel32" {
+        return "kernelbase.dll".into();
+    }
+    if base.contains('.') && !base.ends_with(".dll") {
+        return base;
+    }
+    format!("{}.dll", stem)
 }
 
 fn dll_dirs() -> &'static Mutex<Vec<PathBuf>> {
     DLL_DIRS.get_or_init(|| {
         let mut dirs = Vec::new();
         if let Ok(env_paths) = std::env::var("PELOADER_DLL_PATH") {
-            for p in env_paths.split(':') {
-                if !p.is_empty() {
-                    dirs.push(PathBuf::from(p));
-                }
-            }
+            dirs.extend(env_paths.split(':').filter(|p| !p.is_empty()).map(PathBuf::from));
         }
+        dirs.push(winpath::system32_dir());
         dirs.push(PathBuf::from("/usr/lib/peloader/sys32"));
         dirs.push(PathBuf::from("/usr/local/lib/peloader/sys32"));
-        dirs.push(PathBuf::from("."));
         Mutex::new(dirs)
     })
 }
 
-fn prefer_native_set() -> &'static Mutex<HashSet<String>> {
-    PREFER_NATIVE.get_or_init(|| Mutex::new(HashSet::new()))
+fn modules() -> &'static Mutex<Registry> {
+    MODULES.get_or_init(|| Mutex::new(Registry::default()))
 }
 
-fn modules() -> &'static Mutex<ModuleRegistry> {
-    MODULES.get_or_init(|| Mutex::new(ModuleRegistry::default()))
+pub fn set_trace(on: bool) {
+    TRACE.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 pub fn add_dll_search_dir(dir: PathBuf) {
@@ -91,36 +122,40 @@ pub fn add_dll_search_dir(dir: PathBuf) {
 }
 
 pub fn add_prefer_native(dll_name: &str) {
-    if let Ok(mut set) = prefer_native_set().lock() {
-        set.insert(normalize_dll_key(dll_name));
-    }
+    PREFER_NATIVE.lock().unwrap().get_or_insert_with(HashSet::new).insert(normalize_dll_key(dll_name));
 }
 
-fn is_prefer_native(dll_name: &str) -> bool {
-    let key = normalize_dll_key(dll_name);
-    prefer_native_set()
-        .lock()
-        .map(|s| s.contains(&key))
-        .unwrap_or(false)
+pub fn add_force_builtin(dll_name: &str) {
+    FORCE_BUILTIN.lock().unwrap().get_or_insert_with(HashSet::new).insert(normalize_dll_key(dll_name));
 }
 
-fn find_dll_on_disk(dll_name: &str) -> Option<PathBuf> {
+fn in_set(set: &Mutex<Option<HashSet<String>>>, key: &str) -> bool {
+    set.lock().unwrap().as_ref().map_or(false, |s| s.contains(key))
+}
+
+pub fn find_dll_on_disk(dll_name: &str) -> Option<PathBuf> {
     let direct = Path::new(dll_name);
-    if direct.is_file() {
+    if (dll_name.contains('/') || dll_name.contains('\\')) && direct.is_file() {
         return Some(direct.to_path_buf());
     }
-    let key = normalize_dll_key(dll_name);
+    if dll_name.contains(':') || dll_name.contains('\\') {
+        let p = winpath::win_to_unix(dll_name);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let key = dll_name.to_ascii_lowercase();
+    let key = key.rsplit(['/', '\\']).next().unwrap_or(&key).to_string();
+    let file = if key.contains('.') { key } else { format!("{}.dll", key) };
     let dirs = dll_dirs().lock().ok()?.clone();
     for dir in dirs {
-        let exact = dir.join(&key);
+        let exact = dir.join(&file);
         if exact.is_file() {
             return Some(exact);
         }
-        // Case-insensitive directory scan for Windows DLL names on Linux ext4
         if let Ok(rd) = fs::read_dir(&dir) {
             for entry in rd.flatten() {
-                let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                if fname == key && entry.path().is_file() {
+                if entry.file_name().to_string_lossy().to_ascii_lowercase() == file && entry.path().is_file() {
                     return Some(entry.path());
                 }
             }
@@ -129,39 +164,184 @@ fn find_dll_on_disk(dll_name: &str) -> Option<PathBuf> {
     None
 }
 
-pub fn find_loaded_module_base(dll_name: &str) -> Option<usize> {
-    let key = normalize_dll_key(dll_name);
-    modules()
-        .lock()
-        .ok()
-        .and_then(|reg| reg.by_name.get(&key).map(|m| m.base))
+// ---------------------------------------------------------------------------
+// Queries used by kernel32 / seh
+// ---------------------------------------------------------------------------
+
+pub fn main_exe_dir() -> Option<PathBuf> {
+    MAIN_EXE.lock().unwrap().as_ref().and_then(|(p, _)| p.parent().map(|d| d.to_path_buf()))
 }
 
-fn resolve_export_target(target: ExportTarget, trace: bool) -> Result<usize, String> {
-    match target {
-        ExportTarget::Address(addr) => Ok(addr),
-        ExportTarget::Forwarder(dll, func) => resolve_symbol(&dll, &func, trace),
+pub fn main_exe_win_path() -> Option<String> {
+    MAIN_EXE.lock().unwrap().as_ref().map(|(_, w)| w.clone())
+}
+
+pub fn find_loaded_module_base(dll_name: &str) -> Option<usize> {
+    let key = normalize_dll_key(dll_name);
+    modules().lock().ok()?.by_name.get(&key).map(|m| m.base)
+}
+
+pub fn module_base_for_address(addr: usize) -> Option<usize> {
+    let reg = modules().lock().ok()?;
+    reg.by_name.values().find(|m| addr >= m.base && addr < m.base + m.size).map(|m| m.base)
+}
+
+pub fn describe_address(addr: usize) -> Option<(String, usize)> {
+    let reg = modules().lock().ok()?;
+    reg.by_name
+        .iter()
+        .find(|(_, m)| addr >= m.base && addr < m.base + m.size)
+        .map(|(n, m)| (n.clone(), addr - m.base))
+}
+
+/// (image base, .pdata RVA, .pdata size) for the module containing `pc`.
+pub fn exception_directory(pc: usize) -> Option<(usize, u32, u32)> {
+    let reg = modules().lock().ok()?;
+    let m = reg.by_name.values().find(|m| pc >= m.base && pc < m.base + m.size)?;
+    if m.pdata.1 == 0 {
+        return None;
+    }
+    Some((m.base, m.pdata.0, m.pdata.1))
+}
+
+pub fn module_file_name(module: usize) -> Option<String> {
+    let reg = modules().lock().ok()?;
+    if module == 0 {
+        let (_, w) = MAIN_EXE.lock().unwrap().clone()?;
+        return Some(w);
+    }
+    reg.by_name.values().find(|m| m.base == module).map(|m| m.path_win.clone())
+}
+
+pub fn get_module_handle(name: Option<&str>) -> usize {
+    match name {
+        None => nt_image_base(),
+        Some(n) => {
+            let key = normalize_dll_key(n);
+            if let Some(b) = find_loaded_module_base(&key) {
+                return b;
+            }
+            // Built-in DLLs are "already loaded" in every process.
+            if win32::dll_kind(key.trim_end_matches(".dll")) != DllKind::None
+                && win32::dll_kind(key.trim_end_matches(".dll")) != DllKind::Crt
+            {
+                return load_library(&key).unwrap_or(0);
+            }
+            0
+        }
     }
 }
 
-pub fn get_export_by_name(module_base: usize, func_name: &str) -> Option<usize> {
-    let target = {
-        let reg = modules().lock().ok()?;
-        let key = reg.by_base.get(&module_base)?;
-        let rec = reg.by_name.get(key)?;
-        rec.exports_by_name.get(func_name).cloned()?
-    };
-    resolve_export_target(target, false).ok()
+fn nt_image_base() -> usize {
+    let reg = modules().lock().unwrap();
+    let main = MAIN_EXE.lock().unwrap();
+    main.as_ref()
+        .and_then(|(p, _)| {
+            let key = p.file_name()?.to_string_lossy().to_ascii_lowercase();
+            reg.by_name.get(&key).map(|m| m.base)
+        })
+        .unwrap_or(0)
 }
 
-pub fn get_export_by_ordinal(module_base: usize, ordinal: u16) -> Option<usize> {
-    let target = {
+pub fn load_library(name: &str) -> Result<usize, String> {
+    load_dll_by_name(name, trace_on())
+}
+
+pub fn get_proc_address(module: usize, name: &str) -> Option<usize> {
+    let (builtin, target) = {
         let reg = modules().lock().ok()?;
-        let key = reg.by_base.get(&module_base)?;
-        let rec = reg.by_name.get(key)?;
-        rec.exports_by_ordinal.get(&ordinal).cloned()?
+        let m = reg.by_name.values().find(|m| m.base == module)?;
+        (m.builtin.clone(), m.exports_by_name.get(name).cloned())
     };
-    resolve_export_target(target, false).ok()
+    if let Some(stem) = builtin {
+        return win32::resolve_builtin(&stem, name).and_then(|r| r.ok());
+    }
+    resolve_export_target(target?).ok()
+}
+
+pub fn get_proc_address_ordinal(module: usize, ordinal: u16) -> Option<usize> {
+    let (builtin, target) = {
+        let reg = modules().lock().ok()?;
+        let m = reg.by_name.values().find(|m| m.base == module)?;
+        (m.builtin.clone(), m.exports_by_ordinal.get(&ordinal).cloned())
+    };
+    if let Some(stem) = builtin {
+        return win32::resolve_builtin_ordinal(&stem, ordinal);
+    }
+    resolve_export_target(target?).ok()
+}
+
+fn resolve_export_target(target: ExportTarget) -> Result<usize, String> {
+    match target {
+        ExportTarget::Address(addr) => Ok(addr),
+        ExportTarget::Forwarder(dll, func) => {
+            if let Some(ord) = func.strip_prefix('#') {
+                let base = load_dll_by_name(&dll, trace_on())?;
+                return get_proc_address_ordinal(base, ord.parse().unwrap_or(0)).ok_or_else(|| format!("{}!{}", dll, func));
+            }
+            resolve_symbol(&dll, &func, trace_on()).map(|(a, _)| a)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Loading
+// ---------------------------------------------------------------------------
+
+/// A minimal in-memory PE header for a built-in DLL, so GetModuleHandle returns a
+/// real image base whose headers parse.
+fn make_builtin_module(key: &str) -> usize {
+    let size = 0x2000;
+    let base = unsafe {
+        sys::mmap(
+            core::ptr::null_mut(),
+            size,
+            sys::PROT_READ | sys::PROT_WRITE,
+            sys::MAP_PRIVATE | sys::MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+    } as usize;
+    let w = |off: usize, bytes: &[u8]| unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), (base + off) as *mut u8, bytes.len());
+    };
+    w(0, b"MZ");
+    w(0x3C, &0x40u32.to_le_bytes());
+    w(0x40, b"PE\0\0");
+    w(0x44, &0x8664u16.to_le_bytes());
+    w(0x54, &0xF0u16.to_le_bytes());
+    w(0x56, &0x2022u16.to_le_bytes());
+    w(0x58, &0x020Bu16.to_le_bytes());
+    w(0x58 + 56, &(size as u32).to_le_bytes());
+    w(0x58 + 60, &0x400u32.to_le_bytes());
+    w(0x58 + 68, &3u16.to_le_bytes());
+    w(0x58 + 108, &16u32.to_le_bytes());
+    unsafe {
+        sys::mprotect(base as *mut c_void, size, sys::PROT_READ);
+    }
+    let stem = key.trim_end_matches(".dll").to_string();
+    let path_win = format!("C:\\windows\\system32\\{}", key);
+    let mut reg = modules().lock().unwrap();
+    reg.by_name.insert(
+        key.to_string(),
+        Module {
+            base,
+            size,
+            entry: 0,
+            is_dll: true,
+            builtin: Some(stem),
+            path_win: path_win.clone(),
+            exports_by_name: HashMap::new(),
+            exports_by_ordinal: HashMap::new(),
+            pdata: (0, 0),
+            tls_callbacks: Vec::new(),
+            attached: true,
+        },
+    );
+    reg.order.push(key.to_string());
+    drop(reg);
+    nt::register_module(base, size, 0, &path_win);
+    base
 }
 
 pub fn load_dll_by_name(dll_name: &str, trace: bool) -> Result<usize, String> {
@@ -169,121 +349,222 @@ pub fn load_dll_by_name(dll_name: &str, trace: bool) -> Result<usize, String> {
     if let Some(base) = find_loaded_module_base(&key) {
         return Ok(base);
     }
+    let stem = key.trim_end_matches(".dll").to_string();
+    let kind = win32::dll_kind(&stem);
+    let prefer_native = in_set(&PREFER_NATIVE, &key);
+    let force_builtin = in_set(&FORCE_BUILTIN, &key);
 
-    let path = find_dll_on_disk(dll_name).ok_or_else(|| {
-        format!(
-            "DLL '{}' not found (checked --dll-dir, $PELOADER_DLL_PATH, and /usr/lib/peloader/sys32)",
-            dll_name
-        )
-    })?;
-
-    if trace {
-        eprintln!("[peloader] loading external DLL '{}' from {}", key, path.display());
+    let kernel_facing = win32::always_builtin(kind);
+    if (kernel_facing && !prefer_native) || (kind == DllKind::Crt && force_builtin) {
+        if trace {
+            eprintln!("[peloader] {} -> built-in", key);
+        }
+        return Ok(make_builtin_module(&key));
     }
 
-    let raw = fs::read(&path)
-        .map_err(|e| format!("failed reading DLL '{}': {}", path.display(), e))?;
-    let pe = PeFile::parse(&raw)
-        .map_err(|e| format!("invalid PE32+ DLL '{}': {}", path.display(), e))?;
+    match find_dll_on_disk(dll_name).or_else(|| find_dll_on_disk(&key)) {
+        Some(path) => load_native_dll(&key, &path, trace),
+        None if kind != DllKind::None => {
+            if trace {
+                eprintln!("[peloader] {} -> built-in (no native DLL found)", key);
+            }
+            Ok(make_builtin_module(&key))
+        }
+        None => Err(format!(
+            "DLL '{}' not found (searched the program's folder, --dll-dir, $PELOADER_DLL_PATH, {}, /usr/lib/peloader/sys32)",
+            dll_name,
+            winpath::system32_dir().display()
+        )),
+    }
+}
 
-    // Map headers + sections + relocations first, then register exports BEFORE resolving
-    // this DLL's own imports so circular DLL dependencies (e.g. LiberNT/ReactOS DLLs) never deadlock!
+fn load_native_dll(key: &str, path: &Path, trace: bool) -> Result<usize, String> {
+    if trace {
+        eprintln!("[peloader] loading native DLL '{}' from {}", key, path.display());
+    }
+    let raw = fs::read(path).map_err(|e| format!("failed reading DLL '{}': {}", path.display(), e))?;
+    let pe = PeFile::parse(&raw).map_err(|e| format!("invalid PE32+ DLL '{}': {}", path.display(), e))?;
     let image = LoadedImage::map_and_relocate(&pe, &raw, trace)?;
     let (exports_by_name, exports_by_ordinal) = image.parse_exports(&pe, trace)?;
     let base = image.base as usize;
-    let entry_rva = image.entry_rva;
-    let is_dll = pe.is_dll();
+    let entry = if pe.address_of_entry_point != 0 { base + pe.address_of_entry_point as usize } else { 0 };
+    let path_win = winpath::unix_to_win(path);
+    let pdata = pe
+        .data_dir(IMAGE_DIRECTORY_ENTRY_EXCEPTION)
+        .map(|d| (d.virtual_address, d.size))
+        .unwrap_or((0, 0));
 
-    if let Ok(mut reg) = modules().lock() {
+    // Register before resolving imports so circular DLL dependencies terminate.
+    {
+        let mut reg = modules().lock().unwrap();
         reg.by_name.insert(
-            key.clone(),
-            LoadedModuleRecord {
+            key.to_string(),
+            Module {
                 base,
+                size: image.size,
+                entry,
+                is_dll: pe.is_dll(),
+                builtin: None,
+                path_win: path_win.clone(),
                 exports_by_name,
                 exports_by_ordinal,
+                pdata,
+                tls_callbacks: Vec::new(),
+                attached: false,
             },
         );
-        reg.by_base.insert(base, key.clone());
+        reg.order.push(key.to_string());
     }
+    nt::register_module(base, image.size, entry, &path_win);
 
     if let Err(e) = image.resolve_imports(&pe, trace).and_then(|_| image.apply_protections(&pe)) {
-        if let Ok(mut reg) = modules().lock() {
-            reg.by_name.remove(&key);
-            reg.by_base.remove(&base);
-        }
+        let mut reg = modules().lock().unwrap();
+        reg.by_name.remove(key);
+        reg.order.retain(|k| k != key);
         return Err(e);
     }
-
-    // Intentionally keep mmap alive for process lifetime (IAT / GetProcAddress pointers)
+    let callbacks = image.setup_tls(&pe);
+    if let Some(m) = modules().lock().unwrap().by_name.get_mut(key) {
+        m.tls_callbacks = callbacks.clone();
+    }
+    // The mapping lives for the whole process (IAT / GetProcAddress pointers).
+    let size = image.size;
     core::mem::forget(image);
 
-    if is_dll && entry_rva != 0 {
-        let entry_addr = base + entry_rva as usize;
+    run_tls_callbacks(&callbacks, base, DLL_PROCESS_ATTACH);
+    if pe.is_dll() && entry != 0 {
         if trace {
-            eprintln!(
-                "[peloader] calling DllMain for '{}' at 0x{:016x} (DLL_PROCESS_ATTACH)",
-                key, entry_addr
-            );
+            eprintln!("[peloader] DllMain({}) at 0x{:016x} (DLL_PROCESS_ATTACH)", key, entry);
         }
-        let dll_main: extern "win64" fn(usize, u32, usize) -> i32 =
-            unsafe { core::mem::transmute(entry_addr as *const ()) };
-        let ok = dll_main(base, DLL_PROCESS_ATTACH, 0);
-        if ok == 0 {
+        let dll_main: extern "win64" fn(usize, u32, usize) -> i32 = unsafe { core::mem::transmute(entry) };
+        if dll_main(base, DLL_PROCESS_ATTACH, 0) == 0 {
             return Err(format!("DllMain for '{}' returned FALSE", key));
         }
     }
-
+    if let Some(m) = modules().lock().unwrap().by_name.get_mut(key) {
+        m.attached = true;
+    }
+    let _ = size;
     Ok(base)
 }
 
-fn resolve_symbol(dll_name: &str, func_name: &str, trace: bool) -> Result<usize, String> {
-    let prefer_native = is_prefer_native(dll_name);
+fn run_tls_callbacks(callbacks: &[usize], base: usize, reason: u32) {
+    for cb in callbacks {
+        let f: extern "win64" fn(usize, u32, usize) = unsafe { core::mem::transmute(*cb) };
+        f(base, reason, 0);
+    }
+}
 
-    if !prefer_native {
-        if let Some(res) = win32::resolve_builtin(dll_name, func_name) {
-            return res;
+/// DLL_PROCESS_DETACH for native DLLs, newest first (called from ExitProcess).
+pub fn detach_all_dlls() {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let list: Vec<Module> = {
+        let reg = modules().lock().unwrap();
+        reg.order.iter().rev().filter_map(|k| reg.by_name.get(k).cloned()).collect()
+    };
+    for m in list {
+        if m.builtin.is_none() && m.is_dll && m.attached && m.entry != 0 {
+            let dll_main: extern "win64" fn(usize, u32, usize) -> i32 = unsafe { core::mem::transmute(m.entry) };
+            dll_main(m.base, DLL_PROCESS_DETACH, 1);
         }
     }
+}
 
-    // Try loading real PE32+ DLL from search path (e.g. LiberNT DLLs in /usr/lib/peloader/sys32)
-    match load_dll_by_name(dll_name, trace) {
-        Ok(base) => {
-            if let Some(addr) = get_export_by_name(base, func_name) {
-                return Ok(addr);
-            }
-            if prefer_native {
-                if let Some(Ok(addr)) = win32::resolve_builtin(dll_name, func_name) {
-                    return Ok(addr);
-                }
-            }
-            Err(format!(
-                "function '{}' not exported by loaded DLL '{}'",
-                func_name, dll_name
-            ))
+/// DLL_THREAD_ATTACH / DETACH notifications for a thread created by CreateThread.
+pub fn notify_thread(attach: bool) {
+    let list: Vec<Module> = {
+        let reg = modules().lock().unwrap();
+        reg.order.iter().filter_map(|k| reg.by_name.get(k).cloned()).collect()
+    };
+    let reason = if attach { DLL_THREAD_ATTACH } else { DLL_THREAD_DETACH };
+    for m in list {
+        if m.builtin.is_some() || !m.attached {
+            continue;
         }
-        Err(disk_err) => {
-            if prefer_native {
-                if let Some(res) = win32::resolve_builtin(dll_name, func_name) {
-                    return res;
-                }
-            }
-            Err(format!(
-                "cannot resolve {}!{}: {}",
-                dll_name, func_name, disk_err
-            ))
+        run_tls_callbacks(&m.tls_callbacks, m.base, reason);
+        if m.is_dll && m.entry != 0 {
+            let dll_main: extern "win64" fn(usize, u32, usize) -> i32 = unsafe { core::mem::transmute(m.entry) };
+            dll_main(m.base, reason, 0);
         }
+    }
+}
+
+/// Resolves `dll!func` for an import. Returns (address, implemented). Functions that
+/// do not exist become thunks that report the missing function only if called.
+fn resolve_symbol(dll_name: &str, func_name: &str, trace: bool) -> Result<(usize, bool), String> {
+    let base = load_dll_by_name(dll_name, trace)?;
+    let (builtin, target) = {
+        let reg = modules().lock().unwrap();
+        let m = reg.by_name.values().find(|m| m.base == base).ok_or("module vanished")?;
+        (m.builtin.clone(), m.exports_by_name.get(func_name).cloned())
+    };
+    if let Some(stem) = builtin {
+        return match win32::resolve_builtin(&stem, func_name) {
+            Some(Ok(addr)) => Ok((addr, true)),
+            _ => Ok((stubs::make_stub(&format!("{}.dll", stem), func_name), false)),
+        };
+    }
+    match target {
+        Some(t) => resolve_export_target(t).map(|a| (a, true)),
+        None => Ok((stubs::make_stub(dll_name, func_name), false)),
+    }
+}
+
+/// ResolveDelayLoadedAPI (kernelbase): the back end of the delay-load helper that
+/// MSVC links into programs built with /DELAYLOAD. Loads the DLL on first use, resolves
+/// the import behind `thunk` and patches the delay IAT slot.
+pub extern "win64" fn resolve_delay_loaded_api(
+    base: usize,
+    desc: *const u32,
+    _dll_hook: usize,
+    _system_hook: usize,
+    thunk: *mut usize,
+    _flags: u32,
+) -> usize {
+    if desc.is_null() || thunk.is_null() {
+        return 0;
+    }
+    unsafe {
+        let rd = |i: usize| core::ptr::read_unaligned(desc.add(i)) as usize;
+        let rva_based = rd(0) & 1 != 0;
+        let addr = |v: usize| if rva_based { base + v } else { v };
+        let dll = std::ffi::CStr::from_ptr(addr(rd(1)) as *const std::os::raw::c_char).to_string_lossy().into_owned();
+        let handle_slot = addr(rd(2)) as *mut usize;
+        let iat = addr(rd(3));
+        let int = addr(rd(4));
+        let index = (thunk as usize - iat) / 8;
+        let entry = core::ptr::read_unaligned((int + index * 8) as *const u64);
+        let trace = trace_on();
+        if !handle_slot.is_null() && *handle_slot == 0 {
+            *handle_slot = load_dll_by_name(&dll, trace).unwrap_or(0);
+        }
+        let target = if entry & (1u64 << 63) != 0 {
+            let ord = (entry & 0xFFFF) as u16;
+            resolve_ordinal(&dll, ord, trace).unwrap_or_else(|_| stubs::make_stub(&dll, &format!("#{}", ord)))
+        } else {
+            let name_ptr = addr(entry as usize) + 2; // skip the hint
+            let name = std::ffi::CStr::from_ptr(name_ptr as *const std::os::raw::c_char).to_string_lossy().into_owned();
+            if trace {
+                eprintln!("[peloader] delay-load {}!{}", dll, name);
+            }
+            resolve_symbol(&dll, &name, trace).map(|(a, _)| a).unwrap_or_else(|_| stubs::make_stub(&dll, &name))
+        };
+        core::ptr::write_unaligned(thunk, target);
+        target
     }
 }
 
 fn resolve_ordinal(dll_name: &str, ordinal: u16, trace: bool) -> Result<usize, String> {
     let base = load_dll_by_name(dll_name, trace)?;
-    get_export_by_ordinal(base, ordinal)
-        .ok_or_else(|| format!("ordinal #{} not exported by '{}'", ordinal, dll_name))
+    Ok(get_proc_address_ordinal(base, ordinal).unwrap_or_else(|| stubs::make_stub(dll_name, &format!("#{}", ordinal))))
 }
 
 pub struct LoadedImage {
-    base: *mut u8,
-    size: usize,
+    pub base: *mut u8,
+    pub size: usize,
     entry_rva: u32,
 }
 
@@ -298,10 +579,66 @@ impl Drop for LoadedImage {
 }
 
 impl LoadedImage {
-    pub fn load(pe: &PeFile, raw: &[u8], trace: bool) -> Result<Self, String> {
+    /// Loads the main executable: maps it, builds the process environment (PEB/TEB),
+    /// resolves imports (initializing DLLs), and runs the executable's TLS callbacks.
+    pub fn load_main(pe: &PeFile, raw: &[u8], exe_path: &Path, trace: bool) -> Result<Self, String> {
+        set_trace(trace);
         let image = Self::map_and_relocate(pe, raw, trace)?;
+        let base = image.base as usize;
+        let exe_win = winpath::unix_to_win(exe_path);
+        *MAIN_EXE.lock().unwrap() = Some((exe_path.to_path_buf(), exe_win.clone()));
+
+        let cmd = kernel32::command_line();
+        nt::init_process(&nt::ProcessInfo {
+            image_base: base,
+            image_path: &exe_win,
+            command_line: &cmd,
+            current_dir: &format!("{}\\", winpath::current_dir_win().trim_end_matches('\\')),
+            environment_block: kernel32::environment_block_ptr(),
+            std_handles: [crate::handles::std_handle(0), crate::handles::std_handle(1), crate::handles::std_handle(2)],
+            subsystem: pe.subsystem,
+        });
+        let callbacks_preview = image.tls_template(pe);
+        if let Some(t) = callbacks_preview {
+            nt::register_tls(t);
+        }
+        nt::init_thread();
+
+        let key = exe_path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_else(|| "main.exe".into());
+        let pdata = pe.data_dir(IMAGE_DIRECTORY_ENTRY_EXCEPTION).map(|d| (d.virtual_address, d.size)).unwrap_or((0, 0));
+        let (exports_by_name, exports_by_ordinal) = image.parse_exports(pe, trace)?;
+        {
+            let mut reg = modules().lock().unwrap();
+            reg.by_name.insert(
+                key.clone(),
+                Module {
+                    base,
+                    size: image.size,
+                    entry: base + pe.address_of_entry_point as usize,
+                    is_dll: false,
+                    builtin: None,
+                    path_win: exe_win.clone(),
+                    exports_by_name,
+                    exports_by_ordinal,
+                    pdata,
+                    tls_callbacks: Vec::new(),
+                    attached: true,
+                },
+            );
+            reg.order.push(key.clone());
+        }
+        nt::register_module(base, image.size, base + pe.address_of_entry_point as usize, &exe_win);
+
         image.resolve_imports(pe, trace)?;
         image.apply_protections(pe)?;
+        let callbacks = image.tls_callbacks(pe);
+        if let Some(m) = modules().lock().unwrap().by_name.get_mut(&key) {
+            m.tls_callbacks = callbacks.clone();
+        }
+        if trace && !callbacks.is_empty() {
+            eprintln!("[peloader] running {} TLS callback(s)", callbacks.len());
+        }
+        run_tls_callbacks(&callbacks, base, DLL_PROCESS_ATTACH);
         Ok(image)
     }
 
@@ -310,17 +647,28 @@ impl LoadedImage {
             return Err("PE image has SizeOfImage == 0".into());
         }
         let image_size = align_up(pe.size_of_image as usize, PAGE_SIZE);
-
-        let mapped = unsafe {
+        let mut mapped = unsafe {
             sys::mmap(
                 pe.image_base as *mut c_void,
                 image_size,
                 sys::PROT_READ | sys::PROT_WRITE,
-                sys::MAP_PRIVATE | sys::MAP_ANONYMOUS,
+                sys::MAP_PRIVATE | sys::MAP_ANONYMOUS | sys::MAP_FIXED_NOREPLACE,
                 -1,
                 0,
             )
         };
+        if mapped == sys::map_failed() {
+            mapped = unsafe {
+                sys::mmap(
+                    core::ptr::null_mut(),
+                    image_size,
+                    sys::PROT_READ | sys::PROT_WRITE,
+                    sys::MAP_PRIVATE | sys::MAP_ANONYMOUS,
+                    -1,
+                    0,
+                )
+            };
+        }
         if mapped == sys::map_failed() {
             return Err("mmap failed while allocating PE image memory".into());
         }
@@ -330,12 +678,14 @@ impl LoadedImage {
             size: image_size,
             entry_rva: pe.address_of_entry_point,
         };
-
         if trace {
             eprintln!(
                 "[peloader] mapped {} bytes at 0x{:016x} (preferred 0x{:016x})",
                 image.size, image.base as usize, pe.image_base
             );
+        }
+        if image.base as u64 != pe.image_base && pe.characteristics & 0x0001 != 0 {
+            return Err("image cannot be relocated (IMAGE_FILE_RELOCS_STRIPPED) and its preferred address is taken".into());
         }
 
         let hdr_len = (pe.size_of_headers as usize).min(raw.len()).min(image.size);
@@ -347,7 +697,6 @@ impl LoadedImage {
             let va = sec.virtual_address as usize;
             let raw_off = sec.pointer_to_raw_data as usize;
             let raw_size = sec.size_of_raw_data as usize;
-
             if va >= image.size {
                 return Err(format!(
                     "section '{}' VirtualAddress 0x{:x} outside image size 0x{:x}",
@@ -357,23 +706,9 @@ impl LoadedImage {
             if raw_size == 0 {
                 continue;
             }
-            let copy_len = raw_size.min(image.size - va);
-            if raw_off.checked_add(copy_len).map_or(true, |end| end > raw.len()) {
-                return Err(format!(
-                    "section '{}' raw data [0x{:x}..0x{:x}] exceeds file length 0x{:x}",
-                    sec.name,
-                    raw_off,
-                    raw_off.saturating_add(copy_len),
-                    raw.len()
-                ));
-            }
-
+            let copy_len = raw_size.min(image.size - va).min(raw.len().saturating_sub(raw_off));
             unsafe {
-                core::ptr::copy_nonoverlapping(
-                    raw.as_ptr().add(raw_off),
-                    image.base.add(va),
-                    copy_len,
-                );
+                core::ptr::copy_nonoverlapping(raw.as_ptr().add(raw_off), image.base.add(va), copy_len);
             }
             if trace {
                 eprintln!(
@@ -384,7 +719,6 @@ impl LoadedImage {
                 );
             }
         }
-
         image.apply_relocations(pe, trace)?;
         Ok(image)
     }
@@ -447,22 +781,15 @@ impl LoadedImage {
         Err(format!("unterminated string at RVA 0x{:x}", rva))
     }
 
-    fn parse_exports(
-        &self,
-        pe: &PeFile,
-        trace: bool,
-    ) -> Result<(HashMap<String, ExportTarget>, HashMap<u16, ExportTarget>), String> {
+    fn parse_exports(&self, pe: &PeFile, trace: bool) -> Result<(HashMap<String, ExportTarget>, HashMap<u16, ExportTarget>), String> {
         let mut by_name = HashMap::new();
         let mut by_ord = HashMap::new();
-
         let dir = match pe.data_dir(IMAGE_DIRECTORY_ENTRY_EXPORT) {
             Some(d) => d,
             None => return Ok((by_name, by_ord)),
         };
-
         let exp_start = dir.virtual_address as usize;
         let exp_end = exp_start.saturating_add(dir.size as usize);
-
         let ord_base = self.read_u32(exp_start + 16)?;
         let num_funcs = self.read_u32(exp_start + 20)? as usize;
         let num_names = self.read_u32(exp_start + 24)? as usize;
@@ -479,27 +806,22 @@ impl LoadedImage {
             }
             Ok(ExportTarget::Address(self.base as usize + fn_rva))
         };
-
         for idx in 0..num_funcs {
             let fn_rva = self.read_u32(addr_funcs + idx * 4)? as usize;
             if fn_rva != 0 {
-                let ord = (ord_base as usize + idx) as u16;
-                by_ord.insert(ord, make_target(fn_rva)?);
+                by_ord.insert((ord_base as usize + idx) as u16, make_target(fn_rva)?);
             }
         }
-
         for i in 0..num_names {
             let name_rva = self.read_u32(addr_names + i * 4)? as usize;
             let ord_idx = self.read_u16(addr_ords + i * 2)? as usize;
             if ord_idx < num_funcs {
                 let fn_rva = self.read_u32(addr_funcs + ord_idx * 4)? as usize;
                 if fn_rva != 0 {
-                    let name = self.read_cstr(name_rva)?;
-                    by_name.insert(name, make_target(fn_rva)?);
+                    by_name.insert(self.read_cstr(name_rva)?, make_target(fn_rva)?);
                 }
             }
         }
-
         if trace {
             eprintln!(
                 "[peloader] parsed {} named exports ({} ordinals) from module at 0x{:016x}",
@@ -508,7 +830,6 @@ impl LoadedImage {
                 self.base as usize
             );
         }
-
         Ok((by_name, by_ord))
     }
 
@@ -517,28 +838,20 @@ impl LoadedImage {
         if delta == 0 {
             return Ok(());
         }
-
         let dir = match pe.data_dir(IMAGE_DIRECTORY_ENTRY_BASERELOC) {
             Some(d) => d,
             None => {
                 if trace {
-                    eprintln!(
-                        "[peloader] warning: relocated by 0x{:016x} but PE has no .reloc directory",
-                        delta
-                    );
+                    eprintln!("[peloader] warning: relocated by 0x{:016x} but PE has no .reloc directory", delta);
                 }
                 return Ok(());
             }
         };
-
         let mut offset = dir.virtual_address as usize;
-        let end = offset
-            .checked_add(dir.size as usize)
-            .ok_or("relocation directory overflow")?;
+        let end = offset.checked_add(dir.size as usize).ok_or("relocation directory overflow")?;
         if end > self.size {
             return Err("relocation directory extends past image end".into());
         }
-
         let mut applied = 0usize;
         while offset + 8 <= end {
             let page_rva = self.read_u32(offset)? as usize;
@@ -548,13 +861,10 @@ impl LoadedImage {
             }
             let block_end = (offset + block_size).min(end);
             let mut entry_off = offset + 8;
-
             while entry_off + 2 <= block_end {
                 let entry = self.read_u16(entry_off)?;
                 let rel_type = entry >> 12;
-                let rel_off = (entry & 0x0FFF) as usize;
-                let target_rva = page_rva + rel_off;
-
+                let target_rva = page_rva + (entry & 0x0FFF) as usize;
                 match rel_type {
                     IMAGE_REL_BASED_ABSOLUTE => {}
                     IMAGE_REL_BASED_HIGHLOW => {
@@ -567,20 +877,14 @@ impl LoadedImage {
                         self.write_u64(target_rva, old.wrapping_add(delta))?;
                         applied += 1;
                     }
-                    other => {
-                        return Err(format!("unsupported base relocation type: {}", other));
-                    }
+                    other => return Err(format!("unsupported base relocation type: {}", other)),
                 }
                 entry_off += 2;
             }
             offset += block_size;
         }
-
         if trace {
-            eprintln!(
-                "[peloader] applied {} base relocations (delta=0x{:016x})",
-                applied, delta
-            );
+            eprintln!("[peloader] applied {} base relocations (delta=0x{:016x})", applied, delta);
         }
         Ok(())
     }
@@ -590,67 +894,103 @@ impl LoadedImage {
             Some(d) => d,
             None => return Ok(()),
         };
-
         let mut desc_rva = dir.virtual_address as usize;
         loop {
             let orig_first_thunk = self.read_u32(desc_rva)?;
             let name_rva = self.read_u32(desc_rva + 12)?;
             let first_thunk = self.read_u32(desc_rva + 16)?;
-
             if orig_first_thunk == 0 && name_rva == 0 && first_thunk == 0 {
                 break;
             }
-
             let dll_name = self.read_cstr(name_rva as usize)?;
-            let mut ilt_rva = if orig_first_thunk != 0 {
-                orig_first_thunk as usize
-            } else {
-                first_thunk as usize
-            };
+            let mut ilt_rva = if orig_first_thunk != 0 { orig_first_thunk as usize } else { first_thunk as usize };
             let mut iat_rva = first_thunk as usize;
-
             loop {
                 let entry = self.read_u64(ilt_rva)?;
                 if entry == 0 {
                     break;
                 }
-                let (label, addr) = if entry & (1u64 << 63) != 0 {
+                let (label, addr, implemented) = if entry & (1u64 << 63) != 0 {
                     let ordinal = (entry & 0xFFFF) as u16;
-                    let a = resolve_ordinal(&dll_name, ordinal, trace)?;
-                    (format!("#{}", ordinal), a)
+                    (format!("#{}", ordinal), resolve_ordinal(&dll_name, ordinal, trace)?, true)
                 } else {
-                    let hint_name_rva = (entry & 0x7FFF_FFFF) as usize;
-                    let func_name = self.read_cstr(hint_name_rva + 2)?;
-                    let a = resolve_symbol(&dll_name, &func_name, trace)?;
-                    (func_name, a)
+                    let func_name = self.read_cstr((entry & 0x7FFF_FFFF) as usize + 2)?;
+                    let (a, ok) = resolve_symbol(&dll_name, &func_name, trace)?;
+                    (func_name, a, ok)
                 };
                 self.write_u64(iat_rva, addr as u64)?;
-
                 if trace {
                     eprintln!(
-                        "[peloader] IAT[0x{:06x}] {}!{} -> 0x{:016x}",
-                        iat_rva, dll_name, label, addr
+                        "[peloader] IAT[0x{:06x}] {}!{} -> 0x{:016x}{}",
+                        iat_rva,
+                        dll_name,
+                        label,
+                        addr,
+                        if implemented { "" } else { " (unimplemented stub)" }
                     );
                 }
-
                 ilt_rva += 8;
                 iat_rva += 8;
             }
-
             desc_rva += 20;
         }
         Ok(())
     }
 
+    /// The image's TLS template (raw data copied into each thread's TLS block).
+    fn tls_template(&self, pe: &PeFile) -> Option<nt::TlsTemplate> {
+        let d = pe.data_dir(IMAGE_DIRECTORY_ENTRY_TLS)?;
+        let t = d.virtual_address as usize;
+        let start = self.read_u64(t).ok()? as usize;
+        let end = self.read_u64(t + 8).ok()? as usize;
+        let index_va = self.read_u64(t + 16).ok()? as usize;
+        let zero_fill = self.read_u32(t + 32).ok()? as usize;
+        Some(nt::TlsTemplate {
+            raw_start: start,
+            raw_len: end.saturating_sub(start),
+            zero_fill,
+            index_slot: index_va,
+        })
+    }
+
+    fn tls_callbacks(&self, pe: &PeFile) -> Vec<usize> {
+        let mut out = Vec::new();
+        let Some(d) = pe.data_dir(IMAGE_DIRECTORY_ENTRY_TLS) else {
+            return out;
+        };
+        let t = d.virtual_address as usize;
+        let Ok(list) = self.read_u64(t + 24) else {
+            return out;
+        };
+        let base = self.base as usize;
+        let mut p = list as usize;
+        while p >= base && p + 8 <= base + self.size {
+            let cb = unsafe { core::ptr::read_unaligned(p as *const u64) } as usize;
+            if cb == 0 {
+                break;
+            }
+            out.push(cb);
+            p += 8;
+        }
+        out
+    }
+
+    /// TLS for a DLL loaded at runtime: give it the next TLS index and a block for the
+    /// current thread. Returns its TLS callbacks.
+    fn setup_tls(&self, pe: &PeFile) -> Vec<usize> {
+        if let Some(t) = self.tls_template(pe) {
+            nt::register_tls(t);
+        }
+        self.tls_callbacks(pe)
+    }
+
     fn apply_protections(&self, pe: &PeFile) -> Result<(), String> {
         let num_pages = self.size / PAGE_SIZE;
         let mut page_prots: Vec<c_int> = vec![sys::PROT_NONE; num_pages];
-
         let hdr_pages = align_up(pe.size_of_headers as usize, PAGE_SIZE) / PAGE_SIZE;
-        for p in 0..hdr_pages.min(num_pages) {
-            page_prots[p] |= sys::PROT_READ;
+        for p in page_prots.iter_mut().take(hdr_pages.min(num_pages)) {
+            *p |= sys::PROT_READ;
         }
-
         for sec in &pe.sections {
             let mut prot: c_int = sys::PROT_NONE;
             if sec.characteristics & IMAGE_SCN_MEM_READ != 0 {
@@ -660,9 +1000,8 @@ impl LoadedImage {
                 prot |= sys::PROT_WRITE;
             }
             if sec.characteristics & IMAGE_SCN_MEM_EXECUTE != 0 {
-                prot |= sys::PROT_EXEC;
+                prot |= sys::PROT_EXEC | sys::PROT_READ;
             }
-
             let start = sec.virtual_address as usize;
             let span = (sec.virtual_size as usize).max(sec.size_of_raw_data as usize);
             if span == 0 {
@@ -670,12 +1009,10 @@ impl LoadedImage {
             }
             let first_page = start / PAGE_SIZE;
             let last_page = align_up(start + span, PAGE_SIZE) / PAGE_SIZE;
-            for p in first_page..last_page.min(num_pages) {
-                page_prots[p] |= prot;
+            for p in page_prots.iter_mut().take(last_page.min(num_pages)).skip(first_page) {
+                *p |= prot;
             }
         }
-
-        // Coalesce contiguous runs of identical page protections into single mprotect syscalls
         let mut p = 0;
         while p < num_pages {
             let prot = page_prots[p];
@@ -684,14 +1021,9 @@ impl LoadedImage {
                 p += 1;
             }
             let len = (p - start) * PAGE_SIZE;
-            let rc = unsafe {
-                sys::mprotect(self.base.add(start * PAGE_SIZE) as *mut c_void, len, prot)
-            };
+            let rc = unsafe { sys::mprotect(self.base.add(start * PAGE_SIZE) as *mut c_void, len, prot) };
             if rc != 0 {
-                return Err(format!(
-                    "mprotect failed for pages {}..{} (prot=0x{:x})",
-                    start, p, prot
-                ));
+                return Err(format!("mprotect failed for pages {}..{} (prot=0x{:x})", start, p, prot));
             }
         }
         Ok(())
@@ -702,15 +1034,66 @@ impl LoadedImage {
         if entry_off == 0 || entry_off >= self.size {
             return Err(format!("invalid entry point RVA: 0x{:x}", self.entry_rva));
         }
-
         win32::set_image_base(self.base as usize);
         let entry_addr = self.base as usize + entry_off;
         if trace {
             eprintln!("[peloader] jumping to entry point 0x{:016x}", entry_addr);
         }
-
-        let entry: extern "win64" fn() -> u32 =
-            unsafe { core::mem::transmute(entry_addr as *const ()) };
-        Ok(entry())
+        // mainCRTStartup/WinMainCRTStartup take no arguments; the PEB pointer in RCX
+        // matches what the Windows loader passes.
+        let entry: extern "win64" fn(usize) -> u32 = unsafe { core::mem::transmute(entry_addr as *const ()) };
+        Ok(entry(nt::peb()))
     }
+}
+
+/// One line per imported DLL for `--info`: where it would come from.
+pub fn describe_imports(pe: &PeFile, raw: &[u8]) -> Vec<(String, String, usize)> {
+    let mut out = Vec::new();
+    let Some(dir) = pe.data_dir(IMAGE_DIRECTORY_ENTRY_IMPORT) else {
+        return out;
+    };
+    let rva_to_off = |rva: usize| -> Option<usize> {
+        pe.sections.iter().find_map(|s| {
+            let va = s.virtual_address as usize;
+            let size = (s.virtual_size as usize).max(s.size_of_raw_data as usize);
+            (rva >= va && rva < va + size).then(|| rva - va + s.pointer_to_raw_data as usize)
+        })
+    };
+    let u32_at = |off: usize| raw.get(off..off + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let mut d = match rva_to_off(dir.virtual_address as usize) {
+        Some(o) => o,
+        None => return out,
+    };
+    loop {
+        let (Some(oft), Some(name_rva), Some(ft)) = (u32_at(d), u32_at(d + 12), u32_at(d + 16)) else {
+            break;
+        };
+        if oft == 0 && name_rva == 0 && ft == 0 {
+            break;
+        }
+        let name = rva_to_off(name_rva as usize)
+            .and_then(|o| raw.get(o..))
+            .map(|b| String::from_utf8_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)]).into_owned())
+            .unwrap_or_default();
+        let mut count = 0;
+        if let Some(mut t) = rva_to_off(if oft != 0 { oft } else { ft } as usize) {
+            while raw.get(t..t + 8).map_or(false, |b| b.iter().any(|x| *x != 0)) {
+                count += 1;
+                t += 8;
+            }
+        }
+        let key = normalize_dll_key(&name);
+        let kind = win32::dll_kind(key.trim_end_matches(".dll"));
+        let source = match kind {
+            k if win32::always_builtin(k) => "built-in".to_string(),
+            _ => match find_dll_on_disk(&name).or_else(|| find_dll_on_disk(&key)) {
+                Some(p) if !in_set(&FORCE_BUILTIN, &key) => format!("native {}", p.display()),
+                _ if kind == DllKind::Crt => "built-in (no native DLL found)".to_string(),
+                _ => "MISSING".to_string(),
+            },
+        };
+        out.push((name, source, count));
+        d += 20;
+    }
+    out
 }

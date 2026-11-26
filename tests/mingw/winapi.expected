@@ -1,0 +1,9 @@
+Windows 10.0 build 19045
+page size 4096, cpus >= 1: yes
+env: penguin
+registry ProductName: Windows 10 Pro
+utf8 round trip: Grüße (5 wide chars)
+module path ends with winapi.exe: yes
+timer advanced: yes
+child process exit code: 3
+exit=0

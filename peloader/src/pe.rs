@@ -10,7 +10,9 @@ pub const IMAGE_SUBSYSTEM_WINDOWS_CUI: u16 = 3;
 
 pub const IMAGE_DIRECTORY_ENTRY_EXPORT: usize = 0;
 pub const IMAGE_DIRECTORY_ENTRY_IMPORT: usize = 1;
+pub const IMAGE_DIRECTORY_ENTRY_EXCEPTION: usize = 3;
 pub const IMAGE_DIRECTORY_ENTRY_BASERELOC: usize = 5;
+pub const IMAGE_DIRECTORY_ENTRY_TLS: usize = 9;
 
 pub const IMAGE_FILE_DLL: u16 = 0x2000;
 

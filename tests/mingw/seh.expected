@@ -1,0 +1,5 @@
+vectored handler saw 0xE0001234 with 1 parameter(s), first=99
+continued after RaiseException (seen=1)
+access violation: write at address 0x10
+recovered from the fault
+exit=0

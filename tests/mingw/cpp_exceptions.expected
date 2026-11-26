@@ -1,0 +1,9 @@
+vector size 3, map[linux]=2
+destroyed frame0
+destroyed frame1
+destroyed frame2
+caught: thrown at depth 0
+caught int 42
+done
+destroyed unique
+exit=0

@@ -1,0 +1,9 @@
+first: line one
+size: 16
+FindFirstFile: peloader-fileio-test.txt
+WriteFile wrote 9 bytes
+GetFileSizeEx: 25
+is directory: no
+DeleteFile: ok
+missing file attrs: invalid (error 2)
+exit=0

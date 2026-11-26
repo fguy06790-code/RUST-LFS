@@ -1,5 +1,5 @@
 #!/bin/sh
-# LFS / BLFS build & install script for peloader-0.1.0 (base console PE32+ loader).
+# LFS / BLFS build & install script for peloader-0.2.0 (x86-64 Windows program loader).
 #
 # Dependencies:
 #   - Rust (rustc >= 1.70; cargo optional, zero external crates required)
@@ -31,7 +31,7 @@ else
     exit 1
 fi
 
-echo "==> Building peloader-0.1.0 (base LFS console PE32+ loader)"
+echo "==> Building peloader-0.2.0"
 mkdir -p "${SRC_ROOT}/target/release"
 if command -v cargo >/dev/null 2>&1; then
     (cd "${SRC_ROOT}" && cargo build --release --offline)
@@ -47,6 +47,9 @@ fi
 echo "==> Installing peloader to ${DESTDIR}${PREFIX}"
 install -vdm755 "${DESTDIR}${PREFIX}/bin"
 install -vm755 "${BIN_PATH}" "${DESTDIR}${PREFIX}/bin/peloader"
+if [ -f "${PKG_ROOT}/tools/peloader-import-windows-dlls.sh" ]; then
+    install -vm755 "${PKG_ROOT}/tools/peloader-import-windows-dlls.sh" "${DESTDIR}${PREFIX}/bin/peloader-import-windows-dlls"
+fi
 
 # Install binfmt_misc configuration (systemd + LFS SysVinit)
 BINFMT_CONF=""
@@ -83,5 +86,5 @@ if [ "${ENABLE_BINFMT}" = "1" ] && [ -z "${DESTDIR}" ]; then
     fi
 fi
 
-echo "==> peloader-0.1.0 installed successfully."
+echo "==> peloader-0.2.0 installed successfully."
 echo "    Try: ${PREFIX}/bin/peloader --info ${PREFIX}/share/peloader/examples/hello_console.exe"

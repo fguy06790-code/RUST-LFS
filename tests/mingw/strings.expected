@@ -1,0 +1,11 @@
+sorted: 3 7 19 25 42
+bsearch 19 at index 2
+snprintf: seal-007-2.50
+sscanf: 3 fields: -12 3.75 linux
+strtol hex: 31, strtod: 0.001
+token: alpha
+token: beta
+token: gamma
+upper: HELLO
+memmove: aabcef (len 6)
+exit=0

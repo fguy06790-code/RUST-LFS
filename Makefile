@@ -1,4 +1,5 @@
 VERSION := 0.1.0
+PELOADER_VERSION := 0.2.0
 PREFIX  ?= /usr
 DESTDIR ?=
 
@@ -62,12 +63,13 @@ install-gui: gui
 install: install-seal install-base install-gui
 
 dist:
-	@rm -rf dist/stage && mkdir -p dist/stage/peloader-$(VERSION) dist/stage/peloader-gui-$(VERSION)
+	@rm -rf dist/stage && mkdir -p dist/stage/peloader-$(PELOADER_VERSION)/tools dist/stage/peloader-gui-$(VERSION)
 	# Package 1: peloader (base LFS console package)
-	cp -a peloader/Cargo.toml peloader/src dist/stage/peloader-$(VERSION)/
-	cp -a lfs-pkg/peloader.lfs.sh lfs-pkg/peloader-binfmt.conf lfs-pkg/init.d dist/stage/peloader-$(VERSION)/
-	cp -a tests README.md dist/stage/peloader-$(VERSION)/
-	tar -C dist/stage -cJf dist/peloader-$(VERSION).tar.xz peloader-$(VERSION)
+	cp -a peloader/Cargo.toml peloader/src dist/stage/peloader-$(PELOADER_VERSION)/
+	cp -a lfs-pkg/peloader.lfs.sh lfs-pkg/peloader-binfmt.conf lfs-pkg/init.d dist/stage/peloader-$(PELOADER_VERSION)/
+	cp -a tools/peloader-import-windows-dlls.sh dist/stage/peloader-$(PELOADER_VERSION)/tools/
+	cp -a tests README.md dist/stage/peloader-$(PELOADER_VERSION)/
+	tar -C dist/stage -cJf dist/peloader-$(PELOADER_VERSION).tar.xz peloader-$(PELOADER_VERSION)
 	# Package 2: peloader-gui (BLFS graphical X11 package)
 	cp -a peloader-gui/Cargo.toml peloader-gui/src dist/stage/peloader-gui-$(VERSION)/
 	cp -a lfs-pkg/peloader-gui.blfs.sh lfs-pkg/peloader.desktop README.md dist/stage/peloader-gui-$(VERSION)/

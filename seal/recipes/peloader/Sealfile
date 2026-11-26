@@ -1,8 +1,8 @@
 name=peloader
-version=0.1.0
+version=0.2.0
 release=1
 arch=x86_64
-description="Educational x86-64 Windows PE32+ console loader + binfmt_misc for LFS"
+description="x86-64 Windows program loader (built-in Win32/NT/CRT/Winsock layer, uses your own Windows DLLs) + binfmt_misc"
 depends=""
 
 build() {
@@ -18,6 +18,7 @@ build() {
     install -vm755 "${BIN}" "${DESTDIR}${PREFIX}/bin/peloader"
     install -vm644 "${REPO_ROOT}/lfs-pkg/peloader-binfmt.conf" "${DESTDIR}${PREFIX}/lib/binfmt.d/peloader.conf"
     install -vm755 "${REPO_ROOT}/lfs-pkg/init.d/peloader-binfmt" "${DESTDIR}/etc/rc.d/init.d/peloader-binfmt"
+    install -vm755 "${REPO_ROOT}/tools/peloader-import-windows-dlls.sh" "${DESTDIR}${PREFIX}/bin/peloader-import-windows-dlls"
     if command -v python3 >/dev/null 2>&1 && [ -f "${REPO_ROOT}/tools/gen_test_pe.py" ]; then
         install -vdm755 "${DESTDIR}${PREFIX}/share/peloader/examples"
         python3 "${REPO_ROOT}/tools/gen_test_pe.py" "${DESTDIR}${PREFIX}/share/peloader/examples"

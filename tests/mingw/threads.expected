@@ -1,0 +1,4 @@
+counter=4000 shared=10000 last exit code=4
+event signaled, _beginthreadex exit code=5
+wait on unsignaled event: timeout
+exit=0
