@@ -264,12 +264,32 @@ MimeType=application/x-ms-dos-executable;application/vnd.microsoft.portable-exec
 NoDisplay=true
 EOF
 if [ "$WITH_WINDOWS" = "1" ]; then
+    # LiberNT DLLs: usually already on the ISO; otherwise downloaded here (3 tries), and the
+    # seal-libernt-dlls boot service keeps trying at every boot until they are installed.
     n="$(find /usr/lib/peloader/sys32 -maxdepth 1 -iname '*.dll' 2>/dev/null | wc -l)"
     if [ "$n" -gt 0 ]; then
-        info "LiberNT DLLs already installed ($n)"
+        info "LiberNT DLLs installed ($n)"
     elif [ -f /usr/share/seal/libernt-dlls.sh ]; then
         info "downloading the LiberNT DLLs (open-source Windows libraries)"
-        sh /usr/share/seal/libernt-dlls.sh || warn "LiberNT DLL download failed; retry later with: seal-store windows setup"
+        try=1
+        while [ "$try" -le 3 ]; do
+            sh /usr/share/seal/libernt-dlls.sh && break
+            info "download attempt $try failed; retrying"
+            sleep $((try * 10))
+            try=$((try + 1))
+        done
+        n="$(find /usr/lib/peloader/sys32 -maxdepth 1 -iname '*.dll' 2>/dev/null | wc -l)"
+        if [ "$n" -gt 0 ]; then
+            info "LiberNT DLLs installed ($n)"
+        else
+            warn "LiberNT DLLs not downloaded yet; they install automatically at the next boot with internet"
+        fi
+    fi
+    if [ ! -x /usr/bin/seal-libernt-ensure ] && [ -f /usr/share/seal/seal-libernt-ensure.sh ]; then
+        install -m755 /usr/share/seal/seal-libernt-ensure.sh /usr/bin/seal-libernt-ensure
+    fi
+    if [ -f /usr/lib/systemd/system/seal-libernt-dlls.service ]; then
+        systemctl enable seal-libernt-dlls.service >/dev/null 2>&1 || true
     fi
 fi
 

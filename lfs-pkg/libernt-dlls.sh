@@ -70,7 +70,7 @@ trap 'rm -rf "${WORK}"' EXIT INT TERM
 install -vdm755 "${SYS32_DIR}" "${LICENSE_DIR}"
 
 # Fetch upstream GPL-3.0 license for attribution
-curl -fsSL "https://raw.githubusercontent.com/LiberNT/LiberNT/master/COPYING" \
+curl -fsSL --retry 3 "https://raw.githubusercontent.com/LiberNT/LiberNT/master/COPYING" \
     -o "${LICENSE_DIR}/COPYING" || true
 
 if [ "${MODE}" = "source" ]; then
@@ -87,9 +87,18 @@ else
     log "Querying latest official LiberNT amd64 release from GitHub..."
     ASSET_URL="$(python3 -c '
 import json, urllib.request
+import time
 req = urllib.request.Request("'"${LIBERNT_API}"'", headers={"User-Agent": "seal-libernt-fetch"})
-with urllib.request.urlopen(req, timeout=20) as r:
-    rels = json.loads(r.read())
+rels = None
+for attempt in range(4):
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            rels = json.loads(r.read())
+        break
+    except Exception as e:
+        if attempt == 3:
+            raise SystemExit(f"cannot reach the GitHub release list: {e}")
+        time.sleep(5 * (attempt + 1))
 for rel in rels:
     for a in rel.get("assets", []):
         name = a.get("name", "")
@@ -105,7 +114,7 @@ for rel in rels:
 raise SystemExit("no LiberNT amd64 release archive found")
 ')"
     log "Downloading ${ASSET_URL}..."
-    curl -fL --progress-bar "${ASSET_URL}" -o "${WORK}/libernt.zip"
+    curl -fL --retry 5 --retry-delay 5 --retry-all-errors --progress-bar "${ASSET_URL}" -o "${WORK}/libernt.zip"
 
     log "Unpacking release archive..."
     mkdir -p "${WORK}/unpacked" "${WORK}/iso" "${WORK}/cab"
@@ -180,6 +189,8 @@ for dirpath, _dirs, files in os.walk(search_root):
             skipped += 1
 
 print(f"Installed {installed} PE32+ (x86-64) LiberNT DLLs into {out_dir} (skipped {skipped} non-PE64 files).")
+# Callers (seal-setup-desktop, the first-boot service) retry when nothing was installed.
+sys.exit(0 if installed > 0 else 1)
 PYEOF
 
 log "Done! 'peloader' will automatically search ${PREFIX}/lib/peloader/sys32/ for external DLL imports."

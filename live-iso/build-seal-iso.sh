@@ -166,7 +166,8 @@ wpasupplicant iw rfkill wireless-regdb firmware-linux-free firmware-iwlwifi firm
 firmware-atheros firmware-misc-nonfree firmware-intel-sound sudo ca-certificates curl python3 \
 parted gdisk dosfstools e2fsprogs btrfs-progs xfsprogs ntfs-3g rsync grub-common grub2-common \
 grub-efi-amd64-bin grub-pc-bin efibootmgr os-prober systemd-zram-generator xz-utils zstd tar \
-nano less procps kmod kbd iproute2 iputils-ping pciutils usbutils bash-completion tzdata"
+nano less procps kmod kbd iproute2 iputils-ping pciutils usbutils bash-completion tzdata \
+p7zip-full cabextract"
 
 PLASMA_LITE_PKGS="plasma-workspace plasma-desktop kwin-x11 kwin-wayland xwayland sddm \
 systemsettings kscreen powerdevil power-profiles-daemon bluedevil bluez plasma-nm plasma-pa \
@@ -228,6 +229,18 @@ grep -q '/etc/seal/shell.sh' "${CHROOT_DIR}/etc/bash.bashrc" 2>/dev/null || \
         >> "${CHROOT_DIR}/etc/bash.bashrc"
 install -vm755 "${ROOT_DIR}/lfs-pkg/seal-lightweight.sh" "${CHROOT_DIR}/usr/share/seal/seal-lightweight.sh"
 install -vm755 "${ROOT_DIR}/lfs-pkg/libernt-dlls.sh" "${CHROOT_DIR}/usr/share/seal/libernt-dlls.sh"
+install -vm755 "${ROOT_DIR}/lfs-pkg/seal-libernt-ensure.sh" "${CHROOT_DIR}/usr/bin/seal-libernt-ensure"
+install -vdm755 "${CHROOT_DIR}/usr/lib/systemd/system"
+install -vm644 "${ROOT_DIR}/lfs-pkg/seal-libernt-dlls.service" "${CHROOT_DIR}/usr/lib/systemd/system/seal-libernt-dlls.service"
+# LiberNT DLLs (open-source, GPL/LGPL; license copied alongside) go onto the ISO itself, so
+# every install has them even without internet. If the download fails here, sealinstall and
+# the seal-libernt-dlls boot service fetch them later.
+log "Bundling the LiberNT DLLs for Windows programs..."
+if DESTDIR="${CHROOT_DIR}" PREFIX=/usr sh "${ROOT_DIR}/lfs-pkg/libernt-dlls.sh"; then
+    log "LiberNT DLLs bundled: $(find "${CHROOT_DIR}/usr/lib/peloader/sys32" -maxdepth 1 -iname '*.dll' | wc -l)"
+else
+    log "warning: LiberNT DLLs could not be downloaded now; installs will fetch them"
+fi
 install -vm755 "${ROOT_DIR}/lfs-pkg/papirus-icons.sh" "${CHROOT_DIR}/usr/share/seal/papirus-icons.sh"
 install -vm755 "${ROOT_DIR}/lfs-pkg/google-chrome.sh" "${CHROOT_DIR}/usr/share/seal/google-chrome.sh"
 install -vm644 "${ROOT_DIR}/lfs-pkg/seal-settings.desktop" "${CHROOT_DIR}/usr/share/applications/seal-settings.desktop"
@@ -267,6 +280,7 @@ printf 'LANG=C.UTF-8\n' > "${CHROOT_DIR}/etc/locale.conf"
 chroot "${CHROOT_DIR}" /bin/bash -eu -c '
     echo "root:seal" | chpasswd
     systemctl enable NetworkManager || true
+    systemctl enable seal-libernt-dlls.service || true
 '
 
 # Live-session pieces. sealinstall removes every one of them from the installed system.

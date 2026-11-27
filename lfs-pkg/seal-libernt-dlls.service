@@ -1,0 +1,14 @@
+[Unit]
+Description=Seal Linux: make sure the LiberNT DLLs for Windows programs are installed
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/usr/share/seal/libernt-dlls.sh
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/seal-libernt-ensure
+TimeoutStartSec=45min
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

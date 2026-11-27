@@ -61,8 +61,11 @@ An LFS/BLFS custom Linux stack featuring the **`seal`** Rust package manager, an
    - partitions the disk (BIOS boot + EFI + root, so it starts on old and new PCs) and copies
      the base system;
    - downloads **KDE Plasma 6** (lightweight profile), the **Seal Store** (Flatpak + Flathub +
-     Discover), **Google Chrome**, and **Windows support** (peloader, `.exe` double-click,
-     LiberNT DLLs; DLLs from a Windows install on the same PC are offered too);
+     Discover) and **Google Chrome**, and always sets up **Windows support**: peloader,
+     `.exe` double-click and the **LiberNT DLLs**. The DLLs ship on the ISO itself; if one is
+     ever missing, setup downloads it and the `seal-libernt-dlls` boot service keeps trying at
+     every boot (`sudo seal-libernt-ensure` checks by hand). DLLs from a Windows install on the
+     same PC are offered too;
    - installs GRUB the Debian way, so kernel updates keep the boot menu current.
 4. Restart, log in, and type `/help` in a terminal for every command.
 

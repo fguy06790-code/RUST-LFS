@@ -738,7 +738,12 @@ pub fn run_guided(mut cfg: InstallConfig, dry_run: bool) -> Result<(), String> {
         } else {
             ask_yes_no("Install Google Chrome?", true)
         };
-        cfg.install_windows = ask_yes_no("Install Windows program support (run .exe files, LiberNT DLLs)?", true);
+        // Always on in the guided install (turn it off only in --advanced).
+        cfg.install_windows = true;
+        println!(
+            "{}Windows program support is always installed: peloader, .exe double-click and the LiberNT DLLs.{}",
+            DIM, RESET
+        );
     }
     cfg.windows_dlls_from.clear();
     if cfg.install_windows {

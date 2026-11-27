@@ -53,6 +53,7 @@ section "Windows programs (.exe)"
 cmd "peloader program.exe" "Run a Windows program (or just double-click the .exe)" peloader
 cmd "seal-store windows" "Status of Windows support (peloader, DLLs, .exe double-click)" seal-store
 cmd "seal-store windows setup" "Install or repair Windows support and the LiberNT DLLs" seal-store
+cmd "sudo seal-libernt-ensure" "Check the LiberNT DLLs and download them if missing (--force: again)" seal-libernt-ensure
 cmd "seal-store windows import" "Copy DLLs from your own Windows install (dual-boot or USB disk)" seal-store
 cmd "seal-store windows search <words>" "Search the Windows app catalog (winget)" seal-store
 cmd "seal-store windows get <id>" "Download a Windows app's installer to ~/Downloads/Windows" seal-store
