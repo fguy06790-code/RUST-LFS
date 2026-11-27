@@ -36,6 +36,7 @@ run_one() {
     expected="$DIR/$2.expected"
     shift 2
     actual="$OUT/$name.out"
+    # shellcheck disable=SC2086 # ARGS holds several arguments
     (cd "$OUT" && timeout 60 "$P" "$@" "$name.exe" $ARGS > "$actual.raw" 2>&1)
     code=$?
     tr -d '\r' < "$actual.raw" > "$actual"

@@ -33,7 +33,6 @@ HOST_NAME="$(hostname 2>/dev/null || cat /etc/hostname 2>/dev/null || echo seal-
 USER_NAME="${USER:-$(id -un 2>/dev/null || echo seal)}"
 KERNEL="$(uname -r 2>/dev/null || echo unknown)"
 UPTIME="$(uptime -p 2>/dev/null | sed 's/^up //' || echo unknown)"
-SHELL_NAME="$(basename "${SHELL:-/bin/sh}")"
 DE_NAME="KDE Plasma 6 (${XDG_SESSION_TYPE:-wayland})"
 CPU_NAME="$(awk -F: '/model name/{gsub(/^ +/,"",$2); gsub(/\(R\)|\(TM\)|CPU /,"",$2); print $2; exit}' /proc/cpuinfo 2>/dev/null || uname -m)"
 MEM_INFO="$(awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} END{if(t>0) printf "%d MiB / %d MiB", (t-a)/1024, t/1024; else print "unknown"}' /proc/meminfo 2>/dev/null || echo unknown)"
@@ -45,19 +44,25 @@ if [ -r /sys/block/zram0/disksize ]; then
     fi
 fi
 
-INFO_1="${C1}${USER_NAME}${RST}@${C3}${HOST_NAME}${RST}"
-INFO_2="${DIM}──────────────────────────────${RST}"
-INFO_3="${C1}OS:${RST}      ${OS_NAME}"
-INFO_4="${C1}Kernel:${RST}  Linux ${KERNEL}"
-INFO_5="${C1}Uptime:${RST}  ${UPTIME}"
-INFO_6="${C1}DE:${RST}      ${DE_NAME}"
-INFO_7="${C1}Theme:${RST}   SealGlass / SealArctic"
-INFO_8="${C1}Icons:${RST}   Papirus-Dark (Arctic Cyan)"
-INFO_9="${C1}Font:${RST}    Inter / JetBrains Mono"
-INFO_10="${C1}Cursor:${RST}  Bibata-Modern-Ice"
-INFO_11="${C1}CPU:${RST}     ${CPU_NAME}"
-INFO_12="${C1}Memory:${RST}  ${MEM_INFO} | ZRAM ${ZRAM_INFO}"
-INFO_13="$(printf '\033[48;2;13;18;27m   \033[48;2;2;132;199m   \033[48;2;56;189;248m   \033[48;2;125;211;252m   \033[48;2;241;245;249m   \033[48;2;52;211;153m   \033[48;2;192;132;252m   \033[0m')"
+# The text shown to the right of logo line $1 (nothing past line 13).
+info_for_line() {
+    case "$1" in
+        1) printf '%s' "${C1}${USER_NAME}${RST}@${C3}${HOST_NAME}${RST}" ;;
+        2) printf '%s' "${DIM}──────────────────────────────${RST}" ;;
+        3) printf '%s' "${C1}OS:${RST}      ${OS_NAME}" ;;
+        4) printf '%s' "${C1}Kernel:${RST}  Linux ${KERNEL}" ;;
+        5) printf '%s' "${C1}Uptime:${RST}  ${UPTIME}" ;;
+        6) printf '%s' "${C1}DE:${RST}      ${DE_NAME}" ;;
+        7) printf '%s' "${C1}Theme:${RST}   SealGlass / SealArctic" ;;
+        8) printf '%s' "${C1}Icons:${RST}   Papirus-Dark (Arctic Cyan)" ;;
+        9) printf '%s' "${C1}Font:${RST}    Inter / JetBrains Mono" ;;
+        10) printf '%s' "${C1}Cursor:${RST}  Bibata-Modern-Ice" ;;
+        11) printf '%s' "${C1}CPU:${RST}     ${CPU_NAME}" ;;
+        12) printf '%s' "${C1}Memory:${RST}  ${MEM_INFO} | ZRAM ${ZRAM_INFO}" ;;
+        13) printf '\033[48;2;13;18;27m   \033[48;2;2;132;199m   \033[48;2;56;189;248m   \033[48;2;125;211;252m   \033[48;2;241;245;249m   \033[48;2;52;211;153m   \033[48;2;192;132;252m   \033[0m' ;;
+    esac
+}
+
 
 TERM_NAME="${TERM:-xterm-256color}"
 IMG_LINES=""
@@ -108,8 +113,7 @@ if [ -n "${IMG_LINES}" ]; then
     printf '\n'
     printf '%s\n' "${IMG_LINES}" | while IFS= read -r img_row; do
         idx=$((idx + 1))
-        eval "info_line=\"\${INFO_${idx}:-}\""
-        printf '  %s%s   %s\n' "${img_row}" "${RST}" "${info_line}"
+        printf '  %s%s   %s\n' "${img_row}" "${RST}" "$(info_for_line "${idx}")"
     done
     printf '\n'
     exit 0
@@ -119,6 +123,8 @@ idx=0
 printf '\n'
 while IFS= read -r raw_line; do
     idx=$((idx + 1))
+    # The ASCII art uses ${c1}..${c3} as literal color placeholders.
+    # shellcheck disable=SC2016
     plain="$(printf '%s' "${raw_line}" | sed -e 's/\${c[123]}//g')"
     pad_len=$((44 - ${#plain}))
     [ "${pad_len}" -lt 2 ] && pad_len=2
@@ -127,7 +133,6 @@ while IFS= read -r raw_line; do
         -e "s|\${c1}|${C1}|g" \
         -e "s|\${c2}|${C2}|g" \
         -e "s|\${c3}|${C3}|g")"
-    eval "info_line=\"\${INFO_${idx}:-}\""
-    printf ' %s%s%s%s\n' "${rendered}" "${RST}" "${pad}" "${info_line}"
+    printf ' %s%s%s%s\n' "${rendered}" "${RST}" "${pad}" "$(info_for_line "${idx}")"
 done < "${ASCII_FILE}"
 printf '\n'

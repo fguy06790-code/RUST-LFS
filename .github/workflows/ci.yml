@@ -10,6 +10,44 @@ env:
   RUSTFLAGS: "-D warnings"
 
 jobs:
+  # Keeps the code as clean as the 2026-11 review left it: every crate formatted and
+  # clippy-clean, every script shellcheck-clean, no unused Python names.
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install linters and X11 headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck python3-pyflakes libx11-dev
+
+      - name: Install stable Rust toolchain with rustfmt and clippy
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-uefi
+          components: rustfmt, clippy
+
+      - name: rustfmt (all crates)
+        run: |
+          for c in seal sealinstall sealstore sealsettings sealflash sealboot peloader peloader-gui; do
+            (cd "$c" && cargo fmt --check) || exit 1
+          done
+
+      - name: clippy (all crates)
+        run: |
+          for c in seal sealinstall sealstore sealsettings sealflash peloader peloader-gui; do
+            (cd "$c" && cargo clippy --offline --all-targets -- -D warnings) || exit 1
+          done
+          (cd sealboot && cargo clippy --offline --target x86_64-unknown-uefi -- -D warnings)
+
+      - name: shellcheck (every script except the generated bundle)
+        run: git ls-files '*.sh' | grep -v '^build-lfs-plasma-all-in-one.sh$' | xargs shellcheck -e SC1091
+
+      - name: pyflakes
+        run: git ls-files '*.py' | xargs python3 -m pyflakes
+
   build-and-test:
     runs-on: ubuntu-latest
     steps:

@@ -935,8 +935,18 @@ extern "win64" fn is_text_unicode(buf: *const u8, size: i32, result: *mut i32) -
         out |= REVERSE_SIGNATURE;
     }
     let units = b.len() / 2;
-    let zero_hi = b.chunks_exact(2).filter(|c| c[1] == 0 && c[0] != 0).count();
-    let zero_lo = b.chunks_exact(2).filter(|c| c[0] == 0 && c[1] != 0).count();
+    let zero_hi = b
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter(|c| c[1] == 0 && c[0] != 0)
+        .count();
+    let zero_lo = b
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter(|c| c[0] == 0 && c[1] != 0)
+        .count();
     if b.contains(&0) {
         out |= NULL_BYTES;
     }
@@ -1126,7 +1136,7 @@ pub fn local_offset_secs(unix_secs: i64) -> i64 {
             return 0;
         }
     }
-    tm.tm_gmtoff as i64
+    tm.tm_gmtoff
 }
 
 unsafe fn write_systemtime(out: *mut u16, st: [u16; 8]) {
@@ -1927,8 +1937,11 @@ extern "win64" fn set_critical_section_spin_count(_cs: *mut u8, _spin: u32) -> u
 
 // --- Events, mutexes, semaphores ---------------------------------------------
 
-fn named_objects() -> &'static Mutex<HashMap<String, (WaitKind, Arc<Signal>)>> {
-    static M: OnceLock<Mutex<HashMap<String, (WaitKind, Arc<Signal>)>>> = OnceLock::new();
+/// Named events, mutexes and semaphores, shared by every handle opened with that name.
+type NamedObjects = HashMap<String, (WaitKind, Arc<Signal>)>;
+
+fn named_objects() -> &'static Mutex<NamedObjects> {
+    static M: OnceLock<Mutex<NamedObjects>> = OnceLock::new();
     M.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -2515,7 +2528,7 @@ fn env_block_wide() -> &'static Mutex<Vec<u16>> {
 
 pub fn build_env_block_wide() -> Vec<u16> {
     let mut vars: Vec<(String, String)> = std::env::vars().collect();
-    vars.sort_by(|a, b| a.0.to_uppercase().cmp(&b.0.to_uppercase()));
+    vars.sort_by_key(|a| a.0.to_uppercase());
     let mut block = Vec::new();
     for (k, v) in vars {
         block.extend(format!("{}={}", k, v).encode_utf16());
@@ -2542,7 +2555,7 @@ extern "win64" fn get_environment_strings_w() -> *mut u16 {
 extern "win64" fn get_environment_strings_a() -> *mut c_char {
     let mut block = Vec::new();
     let mut vars: Vec<(String, String)> = std::env::vars().collect();
-    vars.sort_by(|a, b| a.0.to_uppercase().cmp(&b.0.to_uppercase()));
+    vars.sort_by_key(|a| a.0.to_uppercase());
     for (k, v) in vars {
         block.extend_from_slice(format!("{}={}", k, v).as_bytes());
         block.push(0);

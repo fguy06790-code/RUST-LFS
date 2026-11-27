@@ -862,13 +862,18 @@ fn windows_setup() -> Result<(), String> {
         return Err("peloader is missing; reinstall it with: sudo seal-setup-desktop".into());
     }
     if !Path::new("/usr/lib/binfmt.d/peloader.conf").is_file() {
-        run_root(
-            "sh",
-            &[
-                "-c",
-                "mkdir -p /usr/lib/binfmt.d && printf ':PE64:M::MZ::/usr/bin/peloader:\\n' > /usr/lib/binfmt.d/peloader.conf",
-            ],
-        )?;
+        // ./program.exe goes through seal-run-exe (peloader first, Wine for the rest) when it is
+        // installed; plain peloader otherwise.
+        let interpreter = if Path::new("/usr/bin/seal-run-exe").is_file() {
+            "/usr/bin/seal-run-exe"
+        } else {
+            "/usr/bin/peloader"
+        };
+        let script = format!(
+            "mkdir -p /usr/lib/binfmt.d && printf ':PE64:M::MZ::{}:\\n' > /usr/lib/binfmt.d/peloader.conf",
+            interpreter
+        );
+        run_root("sh", &["-c", &script])?;
     }
     let _ = run_root("systemctl", &["restart", "systemd-binfmt"]);
     let script = "/usr/share/seal/libernt-dlls.sh";
@@ -942,10 +947,8 @@ fn windows_import(src: Option<&str>) -> Result<(), String> {
         if !mounted {
             continue;
         }
-        let res = match find_system32(Path::new(mnt)) {
-            Some(dir) => Some(run_user(tool, &[&dir.to_string_lossy()])),
-            None => None,
-        };
+        let res =
+            find_system32(Path::new(mnt)).map(|dir| run_user(tool, &[&dir.to_string_lossy()]));
         let _ = run_root("umount", &[mnt]);
         if let Some(r) = res {
             return r;

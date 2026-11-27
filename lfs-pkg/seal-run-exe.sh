@@ -27,10 +27,15 @@ fi
 
 FILE="$1"
 shift
+# Absolute path: a terminal window opened below starts in another folder.
+case "$FILE" in /*) ;; *) FILE="$PWD/$FILE" ;; esac
 ENGINE="${SEAL_EXE_ENGINE:-auto}"
 NAME="$(basename "$FILE")"
 LOG="${XDG_RUNTIME_DIR:-/tmp}/seal-run-exe.$$.log"
-trap 'rm -f "$LOG" "$LOG.rc"' EXIT INT TERM
+trap 'rm -f "$LOG" "$LOG.rc"' EXIT
+# Ctrl+C / closing the window stops everything (the EXIT trap still cleans up).
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 have() { command -v "$1" >/dev/null 2>&1; }
 in_terminal() { [ -t 1 ] || [ -t 2 ]; }
@@ -57,7 +62,7 @@ open_terminal() {
         for term in konsole x-terminal-emulator xterm; do
             if have "$term"; then
                 if [ "$term" = "konsole" ]; then
-                    exec konsole --hold -e env SEAL_IN_TERMINAL=1 SEAL_EXE_ENGINE="$ENGINE" "$0" "$FILE" "$@"
+                    exec konsole --hold --workdir "$PWD" -e env SEAL_IN_TERMINAL=1 SEAL_EXE_ENGINE="$ENGINE" "$0" "$FILE" "$@"
                 fi
                 exec "$term" -e env SEAL_IN_TERMINAL=1 SEAL_EXE_ENGINE="$ENGINE" "$0" "$FILE" "$@"
             fi
@@ -92,11 +97,12 @@ run_peloader_console() {
 
 peloader_gave_up() {
     # $1 = exit code. True when peloader lacked something (not when the program itself failed).
-    [ "$1" -ge 128 ] && return 0
+    case "$1" in 130|143) return 1 ;; esac   # stopped by you (Ctrl+C) or closed: not a failure
+    [ "$1" -ge 128 ] && return 0              # crashed (killed by a signal)
     [ "$1" -ne 0 ] && grep -qE 'unimplemented function|load failed|unhandled exception|execution error' "$LOG" 2>/dev/null
 }
 
-lower="$(printf '%s' "$NAME" | tr 'A-Z' 'a-z')"
+lower="$(printf '%s' "$NAME" | tr '[:upper:]' '[:lower:]')"
 case "$lower" in
     *.msi)
         run_wine msiexec /i "$FILE" "$@"; exit $? ;;

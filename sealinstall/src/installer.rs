@@ -75,7 +75,7 @@ impl Drop for InstallGuard {
 }
 
 fn part_path(dev: &str, num: u8) -> String {
-    if dev.chars().last().map_or(false, |c| c.is_ascii_digit()) {
+    if dev.chars().last().is_some_and(|c| c.is_ascii_digit()) {
         format!("{}p{}", dev, num)
     } else {
         format!("{}{}", dev, num)
@@ -411,7 +411,8 @@ fn find_kernel_in_boot(root: &Path) -> Option<(String, Option<String>)> {
         .filter(|e| e.path().is_file())
         .filter_map(|e| e.file_name().into_string().ok())
         .collect();
-    names.sort();
+    // Version order, so vmlinuz-6.12.10 counts as newer than vmlinuz-6.12.9.
+    names.sort_by(|a, b| version_cmp(a, b));
     let kernel = names
         .iter()
         .rev()
@@ -436,6 +437,41 @@ fn find_kernel_in_boot(root: &Path) -> Option<(String, Option<String>)> {
         })
         .map(|n| format!("/boot/{}", n));
     Some((format!("/boot/{}", kernel), initrd))
+}
+
+/// Compares file names the way `sort -V` does: runs of digits compare as numbers.
+fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut x, mut y) = (a.as_bytes(), b.as_bytes());
+    loop {
+        match (x.first(), y.first()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let nx = x.iter().take_while(|c| c.is_ascii_digit()).count();
+                let ny = y.iter().take_while(|c| c.is_ascii_digit()).count();
+                // Strip leading zeros, then the longer number is bigger, else compare digits.
+                let dx = &x[..nx];
+                let dy = &y[..ny];
+                let tx = &dx[dx.iter().take_while(|c| **c == b'0').count()..];
+                let ty = &dy[dy.iter().take_while(|c| **c == b'0').count()..];
+                let ord = tx.len().cmp(&ty.len()).then_with(|| tx.cmp(ty));
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+                x = &x[nx..];
+                y = &y[ny..];
+            }
+            (Some(c), Some(d)) => {
+                if c != d {
+                    return c.cmp(d);
+                }
+                x = &x[1..];
+                y = &y[1..];
+            }
+        }
+    }
 }
 
 /// Removes every `[section]` block (case-insensitive) from INI-style text.
@@ -546,13 +582,14 @@ fn configure_sudo(mount_root: &Path, cfg: &InstallConfig) -> Result<(), String> 
 fn secure_accounts(mount_root: &Path, mnt: &str, cfg: &InstallConfig) -> Result<(), String> {
     let u = cfg.username.as_str();
 
-    if u != LIVE_USER && user_exists(mount_root, LIVE_USER) {
-        if run_step(false, "chroot", &[mnt, "userdel", "-r", LIVE_USER]).is_err() {
-            println!(
-                "warning: could not fully remove the live user '{}'",
-                LIVE_USER
-            );
-        }
+    if u != LIVE_USER
+        && user_exists(mount_root, LIVE_USER)
+        && run_step(false, "chroot", &[mnt, "userdel", "-r", LIVE_USER]).is_err()
+    {
+        println!(
+            "warning: could not fully remove the live user '{}'",
+            LIVE_USER
+        );
     }
 
     let groups = if cfg.user_sudo {
@@ -1811,6 +1848,34 @@ mod tests {
         assert_eq!(k, "/boot/vmlinuz-6.12.9-amd64");
         assert_eq!(i.as_deref(), Some("/boot/initrd.img-6.12.9-amd64"));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn find_kernel_picks_newest_by_version() {
+        let dir = std::env::temp_dir().join(format!("sealinstall-ver-{}", std::process::id()));
+        let boot = dir.join("boot");
+        fs::create_dir_all(&boot).unwrap();
+        for f in [
+            "vmlinuz-6.12.9-amd64",
+            "initrd.img-6.12.9-amd64",
+            "vmlinuz-6.12.10-amd64",
+            "initrd.img-6.12.10-amd64",
+        ] {
+            fs::write(boot.join(f), b"x").unwrap();
+        }
+        let (k, i) = find_kernel_in_boot(&dir).unwrap();
+        assert_eq!(k, "/boot/vmlinuz-6.12.10-amd64");
+        assert_eq!(i.as_deref(), Some("/boot/initrd.img-6.12.10-amd64"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn version_cmp_orders_numbers_numerically() {
+        use std::cmp::Ordering::*;
+        assert_eq!(version_cmp("6.12.10", "6.12.9"), Greater);
+        assert_eq!(version_cmp("6.1", "6.1.0"), Less);
+        assert_eq!(version_cmp("a007", "a7"), Equal);
+        assert_eq!(version_cmp("vmlinuz-6.2", "vmlinuz-6.10"), Less);
     }
 
     #[test]

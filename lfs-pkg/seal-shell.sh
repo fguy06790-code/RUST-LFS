@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Seal Linux interactive shell shortcuts (sourced from /etc/bash.bashrc).
 # Only plain interactive use is affected: scripts never see these functions.
 #   help                 -> seal-help (bash's own help still works: help <builtin>)

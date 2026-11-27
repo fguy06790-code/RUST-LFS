@@ -58,7 +58,7 @@ fi
 
 # Kernel-facing DLLs peloader implements itself (never copied).
 is_kernel_facing() {
-    case "$(echo "$1" | tr 'A-Z' 'a-z')" in
+    case "$(echo "$1" | tr '[:upper:]' '[:lower:]')" in
         ntdll.dll|kernel32.dll|kernelbase.dll|user32.dll|gdi32.dll|gdi32full.dll|win32u.dll|\
         advapi32.dll|sechost.dll|bcrypt.dll|bcryptprimitives.dll|cryptbase.dll|shell32.dll|ole32.dll|\
         secur32.dll|userenv.dll|ws2_32.dll|wsock32.dll|mswsock.dll|shlwapi.dll|version.dll|\
@@ -74,7 +74,7 @@ msvcp_win.dll msvcr100.dll msvcr110.dll msvcr120.dll msvcp100.dll msvcp110.dll m
 vcomp140.dll zlib1.dll"
 
 if [ "${MODE}" = "all" ]; then
-    CANDIDATES="$(cd "${SRC}" && ls -1 | grep -i '\.dll$' || true)"
+    CANDIDATES="$(find "${SRC}" -maxdepth 1 -type f -iname '*.dll' -exec basename {} \; | sort)"
 else
     CANDIDATES="${RUNTIME_SET}"
 fi
@@ -87,12 +87,10 @@ echo "    These files are Microsoft's: use them only with your own licensed Wind
 copied=0
 skipped=0
 for name in ${CANDIDATES}; do
-    src_file=""
-    for f in "${SRC}/${name}" "$(ls -1d "${SRC}"/* 2>/dev/null | grep -i "/${name}\$" | head -n1)"; do
-        [ -n "$f" ] && [ -f "$f" ] && { src_file="$f"; break; }
-    done
+    # Windows file names are case-insensitive: KERNEL32.dll and kernel32.dll are the same file.
+    src_file="$(find "${SRC}" -maxdepth 1 -type f -iname "${name}" -print 2>/dev/null | head -n1)"
     [ -n "${src_file}" ] || continue
-    base="$(basename "${src_file}" | tr 'A-Z' 'a-z')"
+    base="$(basename "${src_file}" | tr '[:upper:]' '[:lower:]')"
     if is_kernel_facing "${base}"; then
         skipped=$((skipped + 1))
         continue

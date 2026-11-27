@@ -329,7 +329,8 @@ pub fn install_archive(db: &SealDb, pkg_path: &Path, force: bool) -> Result<(), 
                 }
             }
         }
-        obsolete_dirs.sort_by(|a, b| b.len().cmp(&a.len()));
+        // A child path is always longer than its parent, so longest-first removes children first.
+        obsolete_dirs.sort_by_key(|d| std::cmp::Reverse(d.len()));
         for d in obsolete_dirs {
             let _ = fs::remove_dir(db.root().join(d));
         }
@@ -402,7 +403,7 @@ pub fn remove_package(db: &SealDb, pkg_name: &str, force: bool) -> Result<(), St
     }
 
     // Prune directories deepest-first; fs::remove_dir safely skips non-empty dirs.
-    dirs.sort_by(|a, b| b.len().cmp(&a.len()));
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.len()));
     for d in dirs {
         let _ = fs::remove_dir(db.root().join(d));
     }

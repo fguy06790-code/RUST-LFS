@@ -37,8 +37,7 @@ fn read_secret(msg: &str) -> String {
         let _ = Command::new("stty").arg("echo").status();
         println!();
     }
-    line.trim_end_matches(|c| c == '\r' || c == '\n')
-        .to_string()
+    line.trim_end_matches(['\r', '\n']).to_string()
 }
 
 fn edit_password(cfg: &mut InstallConfig) {

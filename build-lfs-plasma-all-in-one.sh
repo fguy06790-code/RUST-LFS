@@ -1353,7 +1353,10 @@ use meta::{split_list, PackageMeta};
 const VERSION: &str = "0.1.0";
 
 fn print_usage() {
-    println!("seal {} — Lightweight Rust package manager for LFS/BLFS", VERSION);
+    println!(
+        "seal {} — Lightweight Rust package manager for LFS/BLFS",
+        VERSION
+    );
     println!();
     println!("USAGE:");
     println!("    seal [GLOBAL OPTIONS] <COMMAND> [ARGS...]");
@@ -1663,7 +1666,14 @@ fn cmd_resolve(args: &[String]) -> Result<(), String> {
     let targets = &args[1..];
     let order = recipe::resolve_order(recipes_dir, targets)?;
     for (idx, r) in order.iter().enumerate() {
-        println!("{}. {} {}-{}  ({})", idx + 1, r.name, r.version, r.release, r.path.display());
+        println!(
+            "{}. {} {}-{}  ({})",
+            idx + 1,
+            r.name,
+            r.version,
+            r.release,
+            r.path.display()
+        );
     }
     Ok(())
 }
@@ -1677,7 +1687,8 @@ fn looks_like_app_name(s: &str) -> bool {
         && !s.ends_with(".tar.zst")
         && !s.ends_with(".tar.gz")
         && !std::path::Path::new(s).exists()
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+'))
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+'))
 }
 
 fn store_available() -> bool {
@@ -1688,7 +1699,11 @@ fn store_available() -> bool {
 
 /// Runs `seal-store <cmd> <args>` and passes on its exit code.
 fn hand_to_store(cmd: &str, args: &[String]) -> Result<(), String> {
-    println!("seal: '{}' is an app name; installing it with the Seal Store (seal-store {})", args.join(" "), cmd);
+    println!(
+        "seal: '{}' is an app name; installing it with the Seal Store (seal-store {})",
+        args.join(" "),
+        cmd
+    );
     let status = process::Command::new("seal-store")
         .arg(cmd)
         .args(args)
@@ -2476,10 +2491,18 @@ pub fn inspect_archive(pkg_path: &Path) -> Result<(PackageMeta, Vec<FileEntry>),
         return Err(format!("failed to extract archive {}", pkg_path.display()));
     }
 
-    let info_text = fs::read_to_string(tmp.path().join(SEALINFO_NAME))
-        .map_err(|_| format!("{} is not a valid seal archive (missing .SEALINFO)", pkg_path.display()))?;
-    let files_text = fs::read_to_string(tmp.path().join(SEALFILES_NAME))
-        .map_err(|_| format!("{} is not a valid seal archive (missing .SEALFILES)", pkg_path.display()))?;
+    let info_text = fs::read_to_string(tmp.path().join(SEALINFO_NAME)).map_err(|_| {
+        format!(
+            "{} is not a valid seal archive (missing .SEALINFO)",
+            pkg_path.display()
+        )
+    })?;
+    let files_text = fs::read_to_string(tmp.path().join(SEALFILES_NAME)).map_err(|_| {
+        format!(
+            "{} is not a valid seal archive (missing .SEALFILES)",
+            pkg_path.display()
+        )
+    })?;
 
     let meta = PackageMeta::from_sealinfo(&info_text)?;
     let files = parse_manifest(&files_text)?;
@@ -2487,10 +2510,9 @@ pub fn inspect_archive(pkg_path: &Path) -> Result<(PackageMeta, Vec<FileEntry>),
 }
 
 fn has_shared_libs(files: &[FileEntry]) -> bool {
-    files.iter().any(|f| {
-        f.kind != FileKind::Dir
-            && (f.path.ends_with(".so") || f.path.contains(".so."))
-    })
+    files
+        .iter()
+        .any(|f| f.kind != FileKind::Dir && (f.path.ends_with(".so") || f.path.contains(".so.")))
 }
 
 fn has_desktop_files(files: &[FileEntry]) -> bool {
@@ -2604,7 +2626,8 @@ pub fn install_archive(db: &SealDb, pkg_path: &Path, force: bool) -> Result<(), 
                 }
             }
         }
-        obsolete_dirs.sort_by(|a, b| b.len().cmp(&a.len()));
+        // A child path is always longer than its parent, so longest-first removes children first.
+        obsolete_dirs.sort_by_key(|d| std::cmp::Reverse(d.len()));
         for d in obsolete_dirs {
             let _ = fs::remove_dir(db.root().join(d));
         }
@@ -2677,7 +2700,7 @@ pub fn remove_package(db: &SealDb, pkg_name: &str, force: bool) -> Result<(), St
     }
 
     // Prune directories deepest-first; fs::remove_dir safely skips non-empty dirs.
-    dirs.sort_by(|a, b| b.len().cmp(&a.len()));
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.len()));
     for d in dirs {
         let _ = fs::remove_dir(db.root().join(d));
     }
@@ -2801,10 +2824,8 @@ pub fn build_recipe(recipe_path: &Path, out_dir: &Path) -> Result<(PackageMeta, 
     let work = TempDir::new(&format!("seal-build-{}", recipe.name))?;
     let build_dir = work.path().join("build");
     let dest_dir = work.path().join("dest");
-    fs::create_dir_all(&build_dir)
-        .map_err(|e| format!("failed creating build dir: {}", e))?;
-    fs::create_dir_all(&dest_dir)
-        .map_err(|e| format!("failed creating dest dir: {}", e))?;
+    fs::create_dir_all(&build_dir).map_err(|e| format!("failed creating build dir: {}", e))?;
+    fs::create_dir_all(&dest_dir).map_err(|e| format!("failed creating dest dir: {}", e))?;
 
     let jobs = env::var("JOBS").unwrap_or_else(|_| "1".to_string());
     let prefix = env::var("PREFIX").unwrap_or_else(|_| "/usr".to_string());
@@ -2963,27 +2984,81 @@ use std::io::{self, Read};
 use std::path::Path;
 
 const H0: [u32; 8] = [
-    0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a,
-    0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19,
+    0x6a09_e667,
+    0xbb67_ae85,
+    0x3c6e_f372,
+    0xa54f_f53a,
+    0x510e_527f,
+    0x9b05_688c,
+    0x1f83_d9ab,
+    0x5be0_cd19,
 ];
 
 const K: [u32; 64] = [
-    0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5,
-    0x3956_c25b, 0x59f1_11f1, 0x923f_82a4, 0xab1c_5ed5,
-    0xd807_aa98, 0x1283_5b01, 0x2431_85be, 0x550c_7dc3,
-    0x72be_5d74, 0x80de_b1fe, 0x9bdc_06a7, 0xc19b_f174,
-    0xe49b_69c1, 0xefbe_4786, 0x0fc1_9dc6, 0x240c_a1cc,
-    0x2de9_2c6f, 0x4a74_84aa, 0x5cb0_a9dc, 0x76f9_88da,
-    0x983e_5152, 0xa831_c66d, 0xb003_27c8, 0xbf59_7fc7,
-    0xc6e0_0bf3, 0xd5a7_9147, 0x06ca_6351, 0x1429_2967,
-    0x27b7_0a85, 0x2e1b_2138, 0x4d2c_6dfc, 0x5338_0d13,
-    0x650a_7354, 0x766a_0abb, 0x81c2_c92e, 0x9272_2c85,
-    0xa2bf_e8a1, 0xa81a_664b, 0xc24b_8b70, 0xc76c_51a3,
-    0xd192_e819, 0xd699_0624, 0xf40e_3585, 0x106a_a070,
-    0x19a4_c116, 0x1e37_6c08, 0x2748_774c, 0x34b0_bcb5,
-    0x391c_0cb3, 0x4ed8_aa4a, 0x5b9c_ca4f, 0x682e_6ff3,
-    0x748f_82ee, 0x78a5_636f, 0x84c8_7814, 0x8cc7_0208,
-    0x90be_fffa, 0xa450_6ceb, 0xbef9_a3f7, 0xc671_78f2,
+    0x428a_2f98,
+    0x7137_4491,
+    0xb5c0_fbcf,
+    0xe9b5_dba5,
+    0x3956_c25b,
+    0x59f1_11f1,
+    0x923f_82a4,
+    0xab1c_5ed5,
+    0xd807_aa98,
+    0x1283_5b01,
+    0x2431_85be,
+    0x550c_7dc3,
+    0x72be_5d74,
+    0x80de_b1fe,
+    0x9bdc_06a7,
+    0xc19b_f174,
+    0xe49b_69c1,
+    0xefbe_4786,
+    0x0fc1_9dc6,
+    0x240c_a1cc,
+    0x2de9_2c6f,
+    0x4a74_84aa,
+    0x5cb0_a9dc,
+    0x76f9_88da,
+    0x983e_5152,
+    0xa831_c66d,
+    0xb003_27c8,
+    0xbf59_7fc7,
+    0xc6e0_0bf3,
+    0xd5a7_9147,
+    0x06ca_6351,
+    0x1429_2967,
+    0x27b7_0a85,
+    0x2e1b_2138,
+    0x4d2c_6dfc,
+    0x5338_0d13,
+    0x650a_7354,
+    0x766a_0abb,
+    0x81c2_c92e,
+    0x9272_2c85,
+    0xa2bf_e8a1,
+    0xa81a_664b,
+    0xc24b_8b70,
+    0xc76c_51a3,
+    0xd192_e819,
+    0xd699_0624,
+    0xf40e_3585,
+    0x106a_a070,
+    0x19a4_c116,
+    0x1e37_6c08,
+    0x2748_774c,
+    0x34b0_bcb5,
+    0x391c_0cb3,
+    0x4ed8_aa4a,
+    0x5b9c_ca4f,
+    0x682e_6ff3,
+    0x748f_82ee,
+    0x78a5_636f,
+    0x84c8_7814,
+    0x8cc7_0208,
+    0x90be_fffa,
+    0xa450_6ceb,
+    0xbef9_a3f7,
+    0xc671_78f2,
 ];
 
 pub struct Sha256 {
@@ -3454,7 +3529,10 @@ const ALIASES: &[(&str, &str)] = &[
 ];
 
 fn print_usage() {
-    println!("{}{}Seal Store {}{} — apps for Seal Linux (Debian packages, Flathub, Windows)", BOLD, CYAN, VERSION, RESET);
+    println!(
+        "{}{}Seal Store {}{} — apps for Seal Linux (Debian packages, Flathub, Windows)",
+        BOLD, CYAN, VERSION, RESET
+    );
     println!();
     println!("USAGE:");
     println!("    seal-store                       Open the store (window on the desktop, menu in a terminal)");
@@ -3469,7 +3547,9 @@ fn print_usage() {
     println!();
     println!("  Windows programs:");
     println!("    seal-store windows               Status: peloader, .exe double-click, DLLs");
-    println!("    seal-store windows setup         Install or repair Windows support + LiberNT DLLs");
+    println!(
+        "    seal-store windows setup         Install or repair Windows support + LiberNT DLLs"
+    );
     println!("    seal-store windows import [src]  Copy DLLs from your own Windows (partition or System32 folder)");
     println!("    seal-store windows search <q>    Search the Windows app catalog (winget)");
     println!("    seal-store windows get <id>      Download a Windows app's installer to ~/Downloads/Windows");
@@ -3511,11 +3591,17 @@ fn cmd_exists(name: &str) -> bool {
 }
 
 fn is_root() -> bool {
-    capture("id", &["-u"]).map(|s| s.trim() == "0").unwrap_or(false)
+    capture("id", &["-u"])
+        .map(|s| s.trim() == "0")
+        .unwrap_or(false)
 }
 
 fn capture(prog: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(prog).args(args).stderr(Stdio::null()).output().ok()?;
+    let out = Command::new(prog)
+        .args(args)
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
     if out.status.success() {
         Some(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -3540,11 +3626,19 @@ fn run_root(prog: &str, args: &[&str]) -> Result<(), String> {
     } else if cmd_exists("sudo") {
         Command::new("sudo").arg(prog).args(args).status()
     } else {
-        return Err(format!("'{}' needs administrator rights and sudo is not installed", prog));
+        return Err(format!(
+            "'{}' needs administrator rights and sudo is not installed",
+            prog
+        ));
     };
     match status {
         Ok(s) if s.success() => Ok(()),
-        Ok(s) => Err(format!("{} {} failed (exit {:?})", prog, args.join(" "), s.code())),
+        Ok(s) => Err(format!(
+            "{} {} failed (exit {:?})",
+            prog,
+            args.join(" "),
+            s.code()
+        )),
         Err(e) => Err(format!("failed to run {}: {}", prog, e)),
     }
 }
@@ -3594,7 +3688,10 @@ fn has_apt() -> bool {
 
 fn apt_lists_ready() -> bool {
     std::fs::read_dir("/var/lib/apt/lists")
-        .map(|rd| rd.flatten().any(|e| e.file_name().to_string_lossy().ends_with("_Packages")))
+        .map(|rd| {
+            rd.flatten()
+                .any(|e| e.file_name().to_string_lossy().ends_with("_Packages"))
+        })
         .unwrap_or(false)
 }
 
@@ -3603,7 +3700,10 @@ fn ensure_apt_lists() -> Result<(), String> {
         return Err("apt is not available on this system".into());
     }
     if !apt_lists_ready() {
-        println!("{}Downloading the package lists (first time only)...{}", DIM, RESET);
+        println!(
+            "{}Downloading the package lists (first time only)...{}",
+            DIM, RESET
+        );
         run_root("apt-get", &["update"])?;
     }
     Ok(())
@@ -3667,7 +3767,9 @@ fn install_chrome() -> Result<(), String> {
             "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb",
         ],
     )?;
-    let _ = Command::new("chmod").args(["755", &dir.to_string_lossy()]).status();
+    let _ = Command::new("chmod")
+        .args(["755", &dir.to_string_lossy()])
+        .status();
     let res = run_root("apt-get", &["install", "-y", &deb.to_string_lossy()]);
     let _ = std::fs::remove_dir_all(&dir);
     res
@@ -3686,7 +3788,10 @@ fn ensure_flathub() -> Result<(), String> {
     let remotes = capture("flatpak", &["remotes", "--columns=name"]).unwrap_or_default();
     if !remotes.lines().any(|l| l.trim() == "flathub") {
         println!("Adding Flathub...");
-        run_root("flatpak", &["remote-add", "--if-not-exists", "flathub", FLATHUB_URL])?;
+        run_root(
+            "flatpak",
+            &["remote-add", "--if-not-exists", "flathub", FLATHUB_URL],
+        )?;
     }
     Ok(())
 }
@@ -3694,7 +3799,11 @@ fn ensure_flathub() -> Result<(), String> {
 fn looks_like_flatpak_id(s: &str) -> bool {
     let parts: Vec<&str> = s.split('.').collect();
     parts.len() >= 3
-        && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        })
 }
 
 fn flathub_search(query: &str) -> Vec<(String, String, String)> {
@@ -3703,40 +3812,61 @@ fn flathub_search(query: &str) -> Vec<(String, String, String)> {
             .lines()
             .filter_map(|l| {
                 let mut c = l.splitn(3, '\t');
-                Some((c.next()?.to_string(), c.next()?.to_string(), c.next().unwrap_or("").to_string()))
+                Some((
+                    c.next()?.to_string(),
+                    c.next()?.to_string(),
+                    c.next().unwrap_or("").to_string(),
+                ))
             })
             .collect(),
         Err(_) => {
             // Offline fallback: flatpak's own (possibly older) copy of the Flathub catalog.
-            capture("flatpak", &["search", "--columns=application,name,description", query])
-                .unwrap_or_default()
-                .lines()
-                .filter_map(|l| {
-                    let mut c = l.splitn(3, '\t');
-                    Some((c.next()?.to_string(), c.next()?.to_string(), c.next().unwrap_or("").to_string()))
-                })
-                .filter(|(id, _, _)| looks_like_flatpak_id(id))
-                .take(12)
-                .collect()
+            capture(
+                "flatpak",
+                &["search", "--columns=application,name,description", query],
+            )
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| {
+                let mut c = l.splitn(3, '\t');
+                Some((
+                    c.next()?.to_string(),
+                    c.next()?.to_string(),
+                    c.next().unwrap_or("").to_string(),
+                ))
+            })
+            .filter(|(id, _, _)| looks_like_flatpak_id(id))
+            .take(12)
+            .collect()
         }
     }
 }
 
 fn flatpak_installed() -> Vec<(String, String, String)> {
-    capture("flatpak", &["list", "--app", "--columns=application,name,version"])
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            let mut c = l.split('\t');
-            Some((c.next()?.to_string(), c.next().unwrap_or("").to_string(), c.next().unwrap_or("").to_string()))
-        })
-        .collect()
+    capture(
+        "flatpak",
+        &["list", "--app", "--columns=application,name,version"],
+    )
+    .unwrap_or_default()
+    .lines()
+    .filter_map(|l| {
+        let mut c = l.split('\t');
+        Some((
+            c.next()?.to_string(),
+            c.next().unwrap_or("").to_string(),
+            c.next().unwrap_or("").to_string(),
+        ))
+    })
+    .collect()
 }
 
 fn flatpak_install(id: &str) -> Result<(), String> {
     ensure_flathub()?;
     println!("Installing {} from Flathub...", id);
-    run_root("flatpak", &["install", "-y", "--noninteractive", "flathub", id])
+    run_root(
+        "flatpak",
+        &["install", "-y", "--noninteractive", "flathub", id],
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3755,7 +3885,11 @@ fn search(query: &str) -> Result<(), String> {
             println!("  (none)");
         }
         for (name, desc) in rows {
-            let mark = if dpkg_installed(&name) { format!(" {}[installed]{}", GREEN, RESET) } else { String::new() };
+            let mark = if dpkg_installed(&name) {
+                format!(" {}[installed]{}", GREEN, RESET)
+            } else {
+                String::new()
+            };
             println!("  {}{:<28}{} {}{}", ORANGE, name, RESET, desc, mark);
         }
     } else {
@@ -3769,10 +3903,20 @@ fn search(query: &str) -> Result<(), String> {
         println!("  (none, or no internet connection)");
     }
     for (id, name, summary) in hits.iter().take(10) {
-        let mark = if installed.iter().any(|(i, _, _)| i == id) { format!(" {}[installed]{}", GREEN, RESET) } else { String::new() };
-        println!("  {}{:<28}{} {} — {}{}", ORANGE, id, RESET, name, summary, mark);
+        let mark = if installed.iter().any(|(i, _, _)| i == id) {
+            format!(" {}[installed]{}", GREEN, RESET)
+        } else {
+            String::new()
+        };
+        println!(
+            "  {}{:<28}{} {} — {}{}",
+            ORANGE, id, RESET, name, summary, mark
+        );
     }
-    println!("\n{}Install with: seal-store install <name or id>   (or just: install <name>){}", DIM, RESET);
+    println!(
+        "\n{}Install with: seal-store install <name or id>   (or just: install <name>){}",
+        DIM, RESET
+    );
     Ok(())
 }
 
@@ -3806,11 +3950,18 @@ fn install_one(app: &str) -> Result<(), String> {
         .iter()
         .filter(|(id, name, _)| {
             name.eq_ignore_ascii_case(app)
-                || id.rsplit('.').next().map(|l| l.eq_ignore_ascii_case(app)).unwrap_or(false)
+                || id
+                    .rsplit('.')
+                    .next()
+                    .map(|l| l.eq_ignore_ascii_case(app))
+                    .unwrap_or(false)
         })
         .collect();
     if let Some((id, name, summary)) = exact.first() {
-        if confirm(&format!("Install {} ({}) — {} from Flathub?", name, id, summary)) {
+        if confirm(&format!(
+            "Install {} ({}) — {} from Flathub?",
+            name, id, summary
+        )) {
             return flatpak_install(id);
         }
         return Err("cancelled".into());
@@ -3828,7 +3979,10 @@ fn install_one(app: &str) -> Result<(), String> {
         }
         return Err("cancelled".into());
     }
-    Err(format!("no app called \"{}\" was found; try: seal-store search {}", app, app))
+    Err(format!(
+        "no app called \"{}\" was found; try: seal-store search {}",
+        app, app
+    ))
 }
 
 fn install(apps: &[String]) -> Result<(), String> {
@@ -3844,7 +3998,11 @@ fn install(apps: &[String]) -> Result<(), String> {
             println!("{}Installed {}.{}", GREEN, app, RESET);
         }
     }
-    if failed.is_empty() { Ok(()) } else { Err(format!("not installed: {}", failed.join(", "))) }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("not installed: {}", failed.join(", ")))
+    }
 }
 
 fn remove_one(app: &str) -> Result<(), String> {
@@ -3867,7 +4025,10 @@ fn remove_one(app: &str) -> Result<(), String> {
     if dpkg_installed(&target) {
         return run_root("apt-get", &["remove", "-y", &target]);
     }
-    Err(format!("\"{}\" is not installed (see: seal-store list)", app))
+    Err(format!(
+        "\"{}\" is not installed (see: seal-store list)",
+        app
+    ))
 }
 
 fn remove(apps: &[String]) -> Result<(), String> {
@@ -3884,7 +4045,11 @@ fn remove(apps: &[String]) -> Result<(), String> {
             }
         }
     }
-    if failed.is_empty() { Ok(()) } else { Err(format!("not removed: {}", failed.join(", "))) }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("not removed: {}", failed.join(", ")))
+    }
 }
 
 fn update() -> Result<(), String> {
@@ -3903,7 +4068,10 @@ fn update() -> Result<(), String> {
         if let Err(e) = run_root("flatpak", &["update", "-y", "--noninteractive"]) {
             problems.push(e);
         }
-        let _ = run_root("flatpak", &["uninstall", "--unused", "-y", "--noninteractive"]);
+        let _ = run_root(
+            "flatpak",
+            &["uninstall", "--unused", "-y", "--noninteractive"],
+        );
     }
     if problems.is_empty() {
         println!("\n{}Everything is up to date.{}", GREEN, RESET);
@@ -3916,14 +4084,21 @@ fn update() -> Result<(), String> {
 fn desktop_apps() -> Vec<String> {
     let mut names = Vec::new();
     for dir in ["/usr/share/applications", "/usr/local/share/applications"] {
-        let Ok(rd) = std::fs::read_dir(dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            continue;
+        };
         for e in rd.flatten() {
             let p = e.path();
             if p.extension().map(|x| x != "desktop").unwrap_or(true) {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&p) else { continue };
-            if text.lines().any(|l| l.trim() == "NoDisplay=true" || l.trim() == "Hidden=true") {
+            let Ok(text) = std::fs::read_to_string(&p) else {
+                continue;
+            };
+            if text
+                .lines()
+                .any(|l| l.trim() == "NoDisplay=true" || l.trim() == "Hidden=true")
+            {
                 continue;
             }
             if let Some(n) = text.lines().find_map(|l| l.strip_prefix("Name=")) {
@@ -3944,7 +4119,13 @@ fn list() -> Result<(), String> {
         println!("  (none)");
     } else {
         for chunk in apps.chunks(4) {
-            println!("  {}", chunk.iter().map(|s| format!("{:<26}", s)).collect::<String>());
+            println!(
+                "  {}",
+                chunk
+                    .iter()
+                    .map(|s| format!("{:<26}", s))
+                    .collect::<String>()
+            );
         }
     }
     section("Flathub apps");
@@ -3961,7 +4142,10 @@ fn list() -> Result<(), String> {
     }
     let dlls = count_dlls(Path::new("/usr/lib/peloader/sys32"));
     let own = count_dlls(&home().join(".local/share/peloader/drive_c/windows/system32"));
-    println!("  Windows support: {} LiberNT DLLs, {} DLLs from your Windows", dlls, own);
+    println!(
+        "  Windows support: {} LiberNT DLLs, {} DLLs from your Windows",
+        dlls, own
+    );
     Ok(())
 }
 
@@ -3973,7 +4157,13 @@ fn info(app: &str) -> Result<(), String> {
     if has_apt() {
         ensure_apt_lists()?;
         if let Some(text) = capture("apt-cache", &["show", "--no-all-versions", app]) {
-            let keep = ["Package:", "Version:", "Installed-Size:", "Homepage:", "Description:"];
+            let keep = [
+                "Package:",
+                "Version:",
+                "Installed-Size:",
+                "Homepage:",
+                "Description:",
+            ];
             for line in text.lines() {
                 if keep.iter().any(|k| line.starts_with(k)) || line.starts_with(' ') {
                     println!("{}", line);
@@ -3981,7 +4171,11 @@ fn info(app: &str) -> Result<(), String> {
             }
             println!(
                 "Status: {}",
-                if dpkg_installed(app) { "installed" } else { "not installed (seal-store install it)" }
+                if dpkg_installed(app) {
+                    "installed"
+                } else {
+                    "not installed (seal-store install it)"
+                }
             );
             return Ok(());
         }
@@ -4014,8 +4208,14 @@ fn gui() -> Result<(), String> {
         return Ok(());
     }
     if !cmd_exists("plasma-discover") {
-        println!("{}The Seal Store window (KDE Discover) is not installed; using the terminal store.{}", DIM, RESET);
-        println!("{}Install it with: seal-store install plasma-discover{}", DIM, RESET);
+        println!(
+            "{}The Seal Store window (KDE Discover) is not installed; using the terminal store.{}",
+            DIM, RESET
+        );
+        println!(
+            "{}Install it with: seal-store install plasma-discover{}",
+            DIM, RESET
+        );
     }
     menu();
     Ok(())
@@ -4029,7 +4229,12 @@ fn count_dlls(dir: &Path) -> usize {
     std::fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
-                .filter(|e| e.file_name().to_string_lossy().to_ascii_lowercase().ends_with(".dll"))
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .to_ascii_lowercase()
+                        .ends_with(".dll")
+                })
                 .count()
         })
         .unwrap_or(0)
@@ -4037,23 +4242,43 @@ fn count_dlls(dir: &Path) -> usize {
 
 fn windows_status() -> Result<(), String> {
     section("Windows program support");
-    let pel = capture("peloader", &["--version"]).map(|s| s.lines().next().unwrap_or("").to_string());
+    let pel =
+        capture("peloader", &["--version"]).map(|s| s.lines().next().unwrap_or("").to_string());
     match pel {
         Some(v) => println!("  peloader          : {}{}{}", GREEN, v.trim(), RESET),
-        None => println!("  peloader          : {}not installed{} (seal-store windows setup)", ORANGE, RESET),
+        None => println!(
+            "  peloader          : {}not installed{} (seal-store windows setup)",
+            ORANGE, RESET
+        ),
     }
     println!(
         "  Windows windows   : {}",
-        if Path::new("/usr/lib/peloader/libpeloader_gui.so").is_file() { "yes (GUI backend installed)" } else { "no GUI backend" }
+        if Path::new("/usr/lib/peloader/libpeloader_gui.so").is_file() {
+            "yes (GUI backend installed)"
+        } else {
+            "no GUI backend"
+        }
     );
-    let binfmt = Path::new("/proc/sys/fs/binfmt_misc/PE64").exists() || Path::new("/proc/sys/fs/binfmt_misc/peloader").exists();
+    let binfmt = Path::new("/proc/sys/fs/binfmt_misc/PE64").exists()
+        || Path::new("/proc/sys/fs/binfmt_misc/peloader").exists();
     println!(
         "  .exe double-click : {}",
-        if binfmt { "on" } else { "off (seal-store windows setup turns it on)" }
+        if binfmt {
+            "on"
+        } else {
+            "off (seal-store windows setup turns it on)"
+        }
     );
-    println!("  LiberNT DLLs      : {} in /usr/lib/peloader/sys32", count_dlls(Path::new("/usr/lib/peloader/sys32")));
+    println!(
+        "  LiberNT DLLs      : {} in /usr/lib/peloader/sys32",
+        count_dlls(Path::new("/usr/lib/peloader/sys32"))
+    );
     let own = home().join(".local/share/peloader/drive_c/windows/system32");
-    println!("  Your Windows DLLs : {} in {}", count_dlls(&own), own.display());
+    println!(
+        "  Your Windows DLLs : {} in {}",
+        count_dlls(&own),
+        own.display()
+    );
     match capture("wine", &["--version"]) {
         Some(v) => println!(
             "  Wine              : {}{}{} (32-bit programs, installers, what peloader cannot run yet)",
@@ -4074,10 +4299,17 @@ fn windows_setup() -> Result<(), String> {
     section("Setting up Windows program support");
     if has_apt() {
         ensure_apt_lists()?;
-        let need: Vec<&str> = ["cabextract", "p7zip-full", "python3", "curl", "wine", "wine64"]
-            .into_iter()
-            .filter(|p| !dpkg_installed(p) && apt_has(p))
-            .collect();
+        let need: Vec<&str> = [
+            "cabextract",
+            "p7zip-full",
+            "python3",
+            "curl",
+            "wine",
+            "wine64",
+        ]
+        .into_iter()
+        .filter(|p| !dpkg_installed(p) && apt_has(p))
+        .collect();
         if !need.is_empty() {
             let mut args = vec!["install", "-y", "--no-install-recommends"];
             args.extend(need.iter().copied());
@@ -4090,8 +4322,14 @@ fn windows_setup() -> Result<(), String> {
                 run_root("dpkg", &["--add-architecture", "i386"])?;
                 run_root("apt-get", &["update"])?;
             }
-            if let Err(e) = run_root("apt-get", &["install", "-y", "--no-install-recommends", "wine32:i386"]) {
-                println!("{}32-bit Wine not installed ({}); 64-bit programs still work.{}", ORANGE, e, RESET);
+            if let Err(e) = run_root(
+                "apt-get",
+                &["install", "-y", "--no-install-recommends", "wine32:i386"],
+            ) {
+                println!(
+                    "{}32-bit Wine not installed ({}); 64-bit programs still work.{}",
+                    ORANGE, e, RESET
+                );
             }
         }
     }
@@ -4099,13 +4337,18 @@ fn windows_setup() -> Result<(), String> {
         return Err("peloader is missing; reinstall it with: sudo seal-setup-desktop".into());
     }
     if !Path::new("/usr/lib/binfmt.d/peloader.conf").is_file() {
-        run_root(
-            "sh",
-            &[
-                "-c",
-                "mkdir -p /usr/lib/binfmt.d && printf ':PE64:M::MZ::/usr/bin/peloader:\\n' > /usr/lib/binfmt.d/peloader.conf",
-            ],
-        )?;
+        // ./program.exe goes through seal-run-exe (peloader first, Wine for the rest) when it is
+        // installed; plain peloader otherwise.
+        let interpreter = if Path::new("/usr/bin/seal-run-exe").is_file() {
+            "/usr/bin/seal-run-exe"
+        } else {
+            "/usr/bin/peloader"
+        };
+        let script = format!(
+            "mkdir -p /usr/lib/binfmt.d && printf ':PE64:M::MZ::{}:\\n' > /usr/lib/binfmt.d/peloader.conf",
+            interpreter
+        );
+        run_root("sh", &["-c", &script])?;
     }
     let _ = run_root("systemctl", &["restart", "systemd-binfmt"]);
     let script = "/usr/share/seal/libernt-dlls.sh";
@@ -4113,7 +4356,10 @@ fn windows_setup() -> Result<(), String> {
         println!("Downloading the LiberNT DLLs (open-source Windows libraries)...");
         run_root("sh", &[script])?;
     } else {
-        println!("{}libernt-dlls.sh is not on this system; skipping the LiberNT download.{}", DIM, RESET);
+        println!(
+            "{}libernt-dlls.sh is not on this system; skipping the LiberNT download.{}",
+            DIM, RESET
+        );
     }
     windows_status()
 }
@@ -4138,10 +4384,14 @@ fn windows_import(src: Option<&str>) -> Result<(), String> {
     if !cmd_exists(tool) {
         return Err(format!("{} is not installed", tool));
     }
-    println!("{}These DLLs belong to Microsoft: use only your own licensed Windows, on this computer.{}", DIM, RESET);
+    println!(
+        "{}These DLLs belong to Microsoft: use only your own licensed Windows, on this computer.{}",
+        DIM, RESET
+    );
     // A folder: import from it directly.
     if let Some(s) = src.filter(|s| !s.starts_with("/dev/")) {
-        let dir = find_system32(Path::new(s)).ok_or_else(|| format!("no Windows System32 folder found in {}", s))?;
+        let dir = find_system32(Path::new(s))
+            .ok_or_else(|| format!("no Windows System32 folder found in {}", s))?;
         return run_user(tool, &[&dir.to_string_lossy()]);
     }
     // Already-mounted Windows (Dolphin mounts NTFS under /media/<user>/...)?
@@ -4172,10 +4422,8 @@ fn windows_import(src: Option<&str>) -> Result<(), String> {
         if !mounted {
             continue;
         }
-        let res = match find_system32(Path::new(mnt)) {
-            Some(dir) => Some(run_user(tool, &[&dir.to_string_lossy()])),
-            None => None,
-        };
+        let res =
+            find_system32(Path::new(mnt)).map(|dir| run_user(tool, &[&dir.to_string_lossy()]));
         let _ = run_root("umount", &[mnt]);
         if let Some(r) = res {
             return r;
@@ -4188,7 +4436,10 @@ fn windows_search(query: &str) -> Result<(), String> {
     if query.trim().is_empty() {
         return Err("usage: seal-store windows search <words>".into());
     }
-    section(&format!("Windows apps matching \"{}\" (winget catalog)", query));
+    section(&format!(
+        "Windows apps matching \"{}\" (winget catalog)",
+        query
+    ));
     let text = helper(&["winget-search", query])?;
     if text.trim().is_empty() {
         println!("  (none)");
@@ -4199,7 +4450,10 @@ fn windows_search(query: &str) -> Result<(), String> {
             println!("  {}{:<36}{} {} {}", ORANGE, c[0], RESET, c[1], c[2]);
         }
     }
-    println!("\n{}Download one with: seal-store windows get <id>{}", DIM, RESET);
+    println!(
+        "\n{}Download one with: seal-store windows get <id>{}",
+        DIM, RESET
+    );
     Ok(())
 }
 
@@ -4237,7 +4491,10 @@ fn windows(args: &[String]) -> Result<(), String> {
 // ---------------------------------------------------------------------------------------------
 
 fn pause() {
-    let _ = prompt(&format!("\n{}Press Enter to go back to the menu{}", DIM, RESET));
+    let _ = prompt(&format!(
+        "\n{}Press Enter to go back to the menu{}",
+        DIM, RESET
+    ));
 }
 
 fn report(res: Result<(), String>) {
@@ -4249,9 +4506,15 @@ fn report(res: Result<(), String>) {
 fn menu() {
     loop {
         println!();
-        println!("{}{}================================================================{}", BOLD, CYAN, RESET);
+        println!(
+            "{}{}================================================================{}",
+            BOLD, CYAN, RESET
+        );
         println!("{}{}  SEAL STORE {}{}", BOLD, CYAN, VERSION, RESET);
-        println!("{}{}================================================================{}", BOLD, CYAN, RESET);
+        println!(
+            "{}{}================================================================{}",
+            BOLD, CYAN, RESET
+        );
         println!("  1) Search apps");
         println!("  2) Install an app");
         println!("  3) Remove an app");
@@ -4273,14 +4536,18 @@ fn menu() {
             "2" => {
                 let a = prompt("App to install (name, Debian package or Flathub ID): ");
                 if !a.is_empty() {
-                    report(install(&a.split_whitespace().map(String::from).collect::<Vec<_>>()));
+                    report(install(
+                        &a.split_whitespace().map(String::from).collect::<Vec<_>>(),
+                    ));
                     pause();
                 }
             }
             "3" => {
                 let a = prompt("App to remove: ");
                 if !a.is_empty() {
-                    report(remove(&a.split_whitespace().map(String::from).collect::<Vec<_>>()));
+                    report(remove(
+                        &a.split_whitespace().map(String::from).collect::<Vec<_>>(),
+                    ));
                     pause();
                 }
             }
@@ -4306,8 +4573,13 @@ fn menu() {
                 match prompt("> ").as_str() {
                     "s" | "S" => report(windows_setup()),
                     "i" | "I" => {
-                        let src = prompt("Windows partition or System32 folder (Enter = find it): ");
-                        report(windows_import(if src.is_empty() { None } else { Some(&src) }));
+                        let src =
+                            prompt("Windows partition or System32 folder (Enter = find it): ");
+                        report(windows_import(if src.is_empty() {
+                            None
+                        } else {
+                            Some(&src)
+                        }));
                     }
                     _ => continue,
                 }
@@ -4336,8 +4608,22 @@ fn install_seal_recipe(pkg: &str) -> Result<(), String> {
     if !cmd_exists("seal") {
         return Err("the seal package manager is not installed".into());
     }
-    let recipes = if Path::new("/usr/share/seal/recipes").is_dir() { "/usr/share/seal/recipes" } else { "seal/recipes" };
-    run_root("seal", &["build-tree", recipes, pkg, "--out-dir", "/var/cache/seal", "--install"])
+    let recipes = if Path::new("/usr/share/seal/recipes").is_dir() {
+        "/usr/share/seal/recipes"
+    } else {
+        "seal/recipes"
+    };
+    run_root(
+        "seal",
+        &[
+            "build-tree",
+            recipes,
+            pkg,
+            "--out-dir",
+            "/var/cache/seal",
+            "--install",
+        ],
+    )
 }
 
 /// Exit quietly when the reader of our output goes away (`seal-store search x | head`)
@@ -4356,7 +4642,12 @@ fn main() {
     default_sigpipe();
     let args: Vec<String> = env::args().collect();
     if args.len() == 1 {
-        let res = if interactive() { menu(); Ok(()) } else { gui() };
+        let res = if interactive() {
+            menu();
+            Ok(())
+        } else {
+            gui()
+        };
         if let Err(e) = res {
             eprintln!("seal-store: {}", e);
             process::exit(1);
@@ -4396,7 +4687,10 @@ fn main() {
             Some(p) => install_seal_recipe(p),
             None => Err("usage: seal-store install-seal <recipe>".into()),
         },
-        other => Err(format!("unknown command '{}' (try: seal-store --help)", other)),
+        other => Err(format!(
+            "unknown command '{}' (try: seal-store --help)",
+            other
+        )),
     };
     if let Err(e) = res {
         eprintln!("{}seal-store:{} {}", ORANGE, RESET, e);
@@ -4420,7 +4714,9 @@ mod tests {
 
     #[test]
     fn aliases_resolve() {
-        assert!(ALIASES.iter().any(|(a, t)| *a == "chrome" && *t == "chrome"));
+        assert!(ALIASES
+            .iter()
+            .any(|(a, t)| *a == "chrome" && *t == "chrome"));
         for (_, t) in ALIASES {
             assert!(*t == "chrome" || looks_like_flatpak_id(t.trim_start_matches("flathub:")));
         }
@@ -4455,7 +4751,7 @@ __LFS_AIO_EOF__
 use std::env;
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
 const VERSION: &str = "0.2.0";
@@ -4515,7 +4811,10 @@ fn main() {
 }
 
 fn print_help() {
-    println!("seal-settings {} — Seal Linux System Settings Center", VERSION);
+    println!(
+        "seal-settings {} — Seal Linux System Settings Center",
+        VERSION
+    );
     println!();
     println!("USAGE:");
     println!("    seal-settings                                 Interactive settings menu");
@@ -4583,8 +4882,12 @@ fn cmd_gui(panel: Option<&str>) -> i32 {
     } else if has_cmd("systemsettings5") {
         "systemsettings5"
     } else {
-        eprintln!("seal-settings: KDE System Settings GUI is not installed (running in console mode).");
-        eprintln!("Use `seal-settings display`, `audio`, `network`, `power`, etc. in the terminal.");
+        eprintln!(
+            "seal-settings: KDE System Settings GUI is not installed (running in console mode)."
+        );
+        eprintln!(
+            "Use `seal-settings display`, `audio`, `network`, `power`, etc. in the terminal."
+        );
         return 1;
     };
 
@@ -4647,7 +4950,9 @@ fn cmd_display(args: &[String]) -> i32 {
             }
             if !found {
                 println!("  No active graphical display detected (headless / WSL / TTY).");
-                println!("  On KDE Plasma, use `seal-settings gui display` or `kscreen-doctor -o`.");
+                println!(
+                    "  On KDE Plasma, use `seal-settings gui display` or `kscreen-doctor -o`."
+                );
             }
             0
         }
@@ -4690,7 +4995,9 @@ fn cmd_display(args: &[String]) -> i32 {
         "rotate" | "rotation" => {
             // Usage: seal-settings display rotate <output> <normal|left|right|inverted>
             if args.len() < 3 {
-                eprintln!("Usage: seal-settings display rotate <output> <normal|left|right|inverted>");
+                eprintln!(
+                    "Usage: seal-settings display rotate <output> <normal|left|right|inverted>"
+                );
                 return 2;
             }
             let out = &args[1];
@@ -4748,29 +5055,21 @@ fn cmd_display(args: &[String]) -> i32 {
             1
         }
         "brightness" => {
+            let backlights = backlight_devices();
             if args.len() < 2 {
-                // Show backlight status
-                if let Ok(entries) = fs::read_dir("/sys/class/backlight") {
-                    for e in entries.flatten() {
-                        let cur = fs::read_to_string(e.path().join("brightness"))
-                            .ok()
-                            .and_then(|s| s.trim().parse::<u64>().ok())
-                            .unwrap_or(0);
-                        let max = fs::read_to_string(e.path().join("max_brightness"))
-                            .ok()
-                            .and_then(|s| s.trim().parse::<u64>().ok())
-                            .unwrap_or(1)
-                            .max(1);
-                        println!(
-                            "  Backlight {}: {}% ({}/{})",
-                            e.file_name().to_string_lossy(),
-                            cur * 100 / max,
-                            cur,
-                            max
-                        );
-                    }
-                } else {
+                if backlights.is_empty() {
                     println!("  No laptop backlight sysfs device found.");
+                }
+                for dev in &backlights {
+                    let cur = read_u64(&dev.join("brightness")).unwrap_or(0);
+                    let max = read_u64(&dev.join("max_brightness")).unwrap_or(1).max(1);
+                    println!(
+                        "  Backlight {}: {}% ({}/{})",
+                        dev.file_name().unwrap_or_default().to_string_lossy(),
+                        cur * 100 / max,
+                        cur,
+                        max
+                    );
                 }
                 return 0;
             }
@@ -4785,24 +5084,25 @@ fn cmd_display(args: &[String]) -> i32 {
                 let arg = format!("{}%", pct);
                 return run_cmd("brightnessctl", &["set", &arg]);
             }
-            if let Ok(entries) = fs::read_dir("/sys/class/backlight") {
-                for e in entries.flatten() {
-                    let max = fs::read_to_string(e.path().join("max_brightness"))
-                        .ok()
-                        .and_then(|s| s.trim().parse::<u64>().ok())
-                        .unwrap_or(100);
-                    let target = (max * pct) / 100;
-                    let p = e.path().join("brightness");
-                    if !write_root(&p.to_string_lossy(), &format!("{}\n", target)) {
-                        eprintln!("seal-settings: failed setting brightness (try sudo)");
-                        return 1;
-                    }
-                    println!("Brightness set to {}%", pct);
-                    return 0;
-                }
+            if backlights.is_empty() {
+                eprintln!("seal-settings: no adjustable backlight found.");
+                return 1;
             }
-            eprintln!("seal-settings: no adjustable backlight found.");
-            1
+            // Some laptops list more than one device (e.g. acpi_video0 and intel_backlight)
+            // and only one of them changes the screen, so set them all.
+            let mut set_any = false;
+            for dev in &backlights {
+                let max = read_u64(&dev.join("max_brightness")).unwrap_or(100);
+                let target = max * pct / 100;
+                let p = dev.join("brightness");
+                set_any |= write_root(&p.to_string_lossy(), &format!("{}\n", target));
+            }
+            if !set_any {
+                eprintln!("seal-settings: failed setting brightness (try sudo)");
+                return 1;
+            }
+            println!("Brightness set to {}%", pct);
+            0
         }
         "nightlight" => {
             let state = args.get(1).map(|s| s.as_str()).unwrap_or("toggle");
@@ -4821,7 +5121,15 @@ fn cmd_display(args: &[String]) -> i32 {
             };
             let rc = run_cmd(
                 kwrite,
-                &["--file", "kwinrc", "--group", "NightColor", "--key", "Active", val],
+                &[
+                    "--file",
+                    "kwinrc",
+                    "--group",
+                    "NightColor",
+                    "--key",
+                    "Active",
+                    val,
+                ],
             );
             if rc == 0 {
                 kwin_reconfigure();
@@ -5040,7 +5348,9 @@ fn cmd_power(args: &[String]) -> i32 {
     match sub {
         "status" => {
             println!("=== Power & Performance Settings ===");
-            if let Ok(gov) = fs::read_to_string("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor") {
+            if let Ok(gov) =
+                fs::read_to_string("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+            {
                 println!("  CPU Governor : {}", gov.trim());
             } else {
                 println!("  CPU Governor : managed by firmware / host");
@@ -5105,12 +5415,18 @@ fn cmd_power(args: &[String]) -> i32 {
                 eprintln!("Install power profiles for laptops/desktops with: seal-store install power-profiles-daemon");
                 return 1;
             }
-            let applied = govs.iter().filter(|p| write_root(p, &format!("{}\n", gov))).count();
+            let applied = govs
+                .iter()
+                .filter(|p| write_root(p, &format!("{}\n", gov)))
+                .count();
             if applied > 0 {
                 println!("Set CPU governor '{}' on {} cores.", gov, applied);
                 0
             } else {
-                eprintln!("seal-settings: unable to set governor '{}' (try sudo).", gov);
+                eprintln!(
+                    "seal-settings: unable to set governor '{}' (try sudo).",
+                    gov
+                );
                 1
             }
         }
@@ -5127,12 +5443,24 @@ fn cmd_power(args: &[String]) -> i32 {
 // ---------------------------------------------------------------------------
 
 fn find_qdbus() -> Option<&'static str> {
-    for c in &["/opt/qt6/bin/qdbus", "qdbus6", "qdbus", "qdbus-qt5"] {
-        if Path::new(c).is_file() || has_cmd(c) {
-            return Some(c);
-        }
-    }
-    None
+    ["/opt/qt6/bin/qdbus", "qdbus6", "qdbus", "qdbus-qt5"]
+        .iter()
+        .find(|&c| Path::new(c).is_file() || has_cmd(c))
+        .copied()
+}
+
+/// The laptop backlight devices under /sys/class/backlight, in name order.
+fn backlight_devices() -> Vec<PathBuf> {
+    let mut devs: Vec<PathBuf> = fs::read_dir("/sys/class/backlight")
+        .map(|entries| entries.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    devs.sort();
+    devs
+}
+
+/// A number stored in a sysfs-style file.
+fn read_u64(path: &Path) -> Option<u64> {
+    fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
 fn eval_plasma_js(js: &str) -> i32 {
@@ -5159,7 +5487,10 @@ fn desktop_file_exists(name: &str) -> bool {
     ];
     if let Ok(home) = env::var("HOME") {
         dirs.push(format!("{}/.local/share/applications", home));
-        dirs.push(format!("{}/.local/share/flatpak/exports/share/applications", home));
+        dirs.push(format!(
+            "{}/.local/share/flatpak/exports/share/applications",
+            home
+        ));
     }
     dirs.iter().any(|d| Path::new(d).join(name).is_file())
 }
@@ -5203,7 +5534,9 @@ fn set_default_apps(text: &str, desk: &str) -> String {
 }
 
 fn kread(file: &str, group: &str, key: &str) -> Option<String> {
-    let bin = ["kreadconfig6", "kreadconfig5"].into_iter().find(|b| has_cmd(b))?;
+    let bin = ["kreadconfig6", "kreadconfig5"]
+        .into_iter()
+        .find(|b| has_cmd(b))?;
     capture_cmd(bin, &["--file", file, "--group", group, "--key", key])
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -5234,7 +5567,8 @@ fn cmd_appearance(args: &[String]) -> i32 {
             );
             println!(
                 "  Look and feel   : {}",
-                kread("kdeglobals", "KDE", "LookAndFeelPackage").unwrap_or_else(|| "default".into())
+                kread("kdeglobals", "KDE", "LookAndFeelPackage")
+                    .unwrap_or_else(|| "default".into())
             );
             let browser = capture_cmd("xdg-settings", &["get", "default-web-browser"])
                 .map(|s| s.trim().to_string())
@@ -5336,13 +5670,18 @@ if (allDesktops.length > 0) {
                     eval_plasma_js(&js)
                 }
                 _ => {
-                    eprintln!("Usage: seal-settings customize dock <bottom|left|right|floating|full>");
+                    eprintln!(
+                        "Usage: seal-settings customize dock <bottom|left|right|floating|full>"
+                    );
                     2
                 }
             }
         }
         "browser" => {
-            let desktop = args.get(1).map(|s| s.as_str()).unwrap_or("google-chrome.desktop");
+            let desktop = args
+                .get(1)
+                .map(|s| s.as_str())
+                .unwrap_or("google-chrome.desktop");
             let desk_file = if desktop.ends_with(".desktop") {
                 desktop.to_string()
             } else {
@@ -5404,13 +5743,27 @@ if (allDesktops.length > 0) {
                 eprintln!("seal-settings: KDE kwriteconfig not installed.");
                 return 1;
             };
-            run_cmd(kwrite, &["--file", "kdeglobals", "--group", "Icons", "--key", "Theme", theme])
+            run_cmd(
+                kwrite,
+                &[
+                    "--file",
+                    "kdeglobals",
+                    "--group",
+                    "Icons",
+                    "--key",
+                    "Theme",
+                    theme,
+                ],
+            )
         }
         "theme" => {
             let mode = args.get(1).map(|s| s.as_str()).unwrap_or("dark");
-            let seal = ["/usr/share/plasma/look-and-feel/org.kde.seal.arctic", "/opt/kf6/share/plasma/look-and-feel/org.kde.seal.arctic"]
-                .iter()
-                .any(|p| Path::new(p).is_dir());
+            let seal = [
+                "/usr/share/plasma/look-and-feel/org.kde.seal.arctic",
+                "/opt/kf6/share/plasma/look-and-feel/org.kde.seal.arctic",
+            ]
+            .iter()
+            .any(|p| Path::new(p).is_dir());
             let lnf = match mode {
                 "light" => "org.kde.breeze.desktop",
                 "breeze-dark" => "org.kde.breezedark.desktop",
@@ -5448,7 +5801,15 @@ if (allDesktops.length > 0) {
             };
             let rc = run_cmd(
                 kwrite,
-                &["--file", "baloofilerc", "--group", "Basic Settings", "--key", "Indexing-Enabled", val],
+                &[
+                    "--file",
+                    "baloofilerc",
+                    "--group",
+                    "Basic Settings",
+                    "--key",
+                    "Indexing-Enabled",
+                    val,
+                ],
             );
             if rc == 0 {
                 println!("KDE Baloo file indexer set to Indexing-Enabled={}", val);
@@ -5597,20 +5958,20 @@ fn cmd_system(args: &[String]) -> i32 {
 // ---------------------------------------------------------------------------
 
 fn find_sealboot_conf() -> Option<&'static str> {
-    for p in &[
+    [
         "/boot/efi/EFI/SealBoot/sealboot.conf",
         "/efi/EFI/SealBoot/sealboot.conf",
         "/boot/EFI/SealBoot/sealboot.conf",
-    ] {
-        if Path::new(p).is_file() {
-            return Some(p);
-        }
-    }
-    None
+    ]
+    .iter()
+    .find(|&p| Path::new(p).is_file())
+    .copied()
 }
 
 fn is_root() -> bool {
-    capture_cmd("id", &["-u"]).map(|s| s.trim() == "0").unwrap_or(false)
+    capture_cmd("id", &["-u"])
+        .map(|s| s.trim() == "0")
+        .unwrap_or(false)
 }
 
 /// Runs a command as root (directly, or through sudo which asks for the password).
@@ -5622,7 +5983,10 @@ fn run_root(prog: &str, args: &[&str]) -> i32 {
         full.extend_from_slice(args);
         run_cmd("sudo", &full)
     } else {
-        eprintln!("seal-settings: '{}' needs administrator rights (run as root)", prog);
+        eprintln!(
+            "seal-settings: '{}' needs administrator rights (run as root)",
+            prog
+        );
         1
     }
 }
@@ -5672,7 +6036,9 @@ fn grub_menu_entries() -> Vec<String> {
     fs::read_to_string("/boot/grub/grub.cfg")
         .unwrap_or_default()
         .lines()
-        .filter(|l| l.trim_start().starts_with("menuentry ") && !l.starts_with(' ') && !l.starts_with('\t'))
+        .filter(|l| {
+            l.trim_start().starts_with("menuentry ") && !l.starts_with(' ') && !l.starts_with('\t')
+        })
         .filter_map(|l| l.split(['\'', '"']).nth(1).map(|s| s.to_string()))
         .collect()
 }
@@ -5691,7 +6057,10 @@ fn cmd_grub(sub: &str, val: Option<&String>) -> i32 {
             };
             println!("  Wait time (timeout) : {} s", get("GRUB_TIMEOUT"));
             println!("  Default entry       : {}", get("GRUB_DEFAULT"));
-            println!("  Kernel options      : {}", get("GRUB_CMDLINE_LINUX_DEFAULT"));
+            println!(
+                "  Kernel options      : {}",
+                get("GRUB_CMDLINE_LINUX_DEFAULT")
+            );
             let entries = grub_menu_entries();
             if entries.is_empty() {
                 println!("  Menu entries        : (only root can read /boot/grub/grub.cfg: sudo seal-settings bootloader)");
@@ -5713,7 +6082,11 @@ fn cmd_grub(sub: &str, val: Option<&String>) -> i32 {
                 eprintln!("seal-settings: {} must be a whole number", sub);
                 return 2;
             }
-            let key = if sub == "timeout" { "GRUB_TIMEOUT" } else { "GRUB_DEFAULT" };
+            let key = if sub == "timeout" {
+                "GRUB_TIMEOUT"
+            } else {
+                "GRUB_DEFAULT"
+            };
             if !write_root(path, &set_kv(&text, key, v)) {
                 eprintln!("seal-settings: could not write {} (try with sudo)", path);
                 return 1;
@@ -5737,9 +6110,13 @@ fn cmd_bootloader(args: &[String]) -> i32 {
     if Path::new("/etc/default/grub").is_file() {
         return cmd_grub(sub, args.get(1));
     }
-    let sdboot = ["/boot/efi/loader/loader.conf", "/efi/loader/loader.conf", "/boot/loader/loader.conf"]
-        .into_iter()
-        .find(|p| Path::new(p).is_file());
+    let sdboot = [
+        "/boot/efi/loader/loader.conf",
+        "/efi/loader/loader.conf",
+        "/boot/loader/loader.conf",
+    ]
+    .into_iter()
+    .find(|p| Path::new(p).is_file());
     if let Some(conf) = sdboot {
         let text = fs::read_to_string(conf).unwrap_or_default();
         return match sub {
@@ -5777,7 +6154,9 @@ fn cmd_bootloader(args: &[String]) -> i32 {
     }
     let Some(conf_path) = find_sealboot_conf() else {
         println!("=== Boot menu ===");
-        println!("  No GRUB, systemd-boot or SealBoot configuration found (is /boot/efi mounted?).");
+        println!(
+            "  No GRUB, systemd-boot or SealBoot configuration found (is /boot/efi mounted?)."
+        );
         return 0;
     };
 
@@ -5841,7 +6220,11 @@ fn cmd_win32(args: &[String]) -> i32 {
             println!("=== Windows PE32+ (peloader + LiberNT) ===");
             println!(
                 "  peloader     : {}",
-                if has_cmd("peloader") { "installed" } else { "not installed" }
+                if has_cmd("peloader") {
+                    "installed"
+                } else {
+                    "not installed"
+                }
             );
             println!(
                 "  peloader-gui : {}",
@@ -5863,7 +6246,10 @@ fn cmd_win32(args: &[String]) -> i32 {
                         .count()
                 })
                 .unwrap_or(0);
-            println!("  LiberNT DLLs : {} PE32+ .dll files in /usr/lib/peloader/sys32", dll_count);
+            println!(
+                "  LiberNT DLLs : {} PE32+ .dll files in /usr/lib/peloader/sys32",
+                dll_count
+            );
             println!(
                 "  binfmt_misc  : {}",
                 if Path::new("/proc/sys/fs/binfmt_misc/peloader").exists() {
@@ -5898,9 +6284,11 @@ fn cmd_info() {
     let os_name = fs::read_to_string("/etc/os-release")
         .ok()
         .and_then(|s| {
-            s.lines()
-                .find(|l| l.starts_with("PRETTY_NAME="))
-                .map(|l| l.trim_start_matches("PRETTY_NAME=").trim_matches('"').to_string())
+            s.lines().find(|l| l.starts_with("PRETTY_NAME=")).map(|l| {
+                l.trim_start_matches("PRETTY_NAME=")
+                    .trim_matches('"')
+                    .to_string()
+            })
         })
         .unwrap_or_else(|| "Seal Linux 1.0".to_string());
     let kernel = capture_cmd("uname", &["-r"])
@@ -5922,13 +6310,25 @@ fn cmd_info() {
             let mut avail = 0u64;
             for l in s.lines() {
                 if l.starts_with("MemTotal:") {
-                    total = l.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(0);
+                    total = l
+                        .split_whitespace()
+                        .nth(1)
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0);
                 } else if l.starts_with("MemAvailable:") {
-                    avail = l.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(0);
+                    avail = l
+                        .split_whitespace()
+                        .nth(1)
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0);
                 }
             }
             if total > 0 {
-                Some(format!("{} MiB / {} MiB", (total.saturating_sub(avail)) / 1024, total / 1024))
+                Some(format!(
+                    "{} MiB / {} MiB",
+                    (total.saturating_sub(avail)) / 1024,
+                    total / 1024
+                ))
             } else {
                 None
             }
@@ -5943,7 +6343,11 @@ fn cmd_info() {
         });
     let session = env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "tty".into());
     let disk = capture_cmd("df", &["-h", "--output=used,size", "/"])
-        .and_then(|s| s.lines().nth(1).map(|l| l.split_whitespace().collect::<Vec<_>>().join(" used of ")))
+        .and_then(|s| {
+            s.lines()
+                .nth(1)
+                .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" used of "))
+        })
         .unwrap_or_else(|| "unknown".into());
 
     println!("  OS          : {}", os_name);
@@ -5977,7 +6381,9 @@ fn run_interactive_menu() {
         println!("  [3] Network & Wi-Fi (NetworkManager)");
         println!("  [4] Bluetooth");
         println!("  [5] Power, CPU Profile & zram Swap");
-        println!("  [6] Customize Desktop (Widgets On/Off, App Dock, Default Browser, Theme, Icons)");
+        println!(
+            "  [6] Customize Desktop (Widgets On/Off, App Dock, Default Browser, Theme, Icons)"
+        );
         println!("  [7] System (Hostname, Timezone, Keyboard, Storage, Services)");
         println!("  [8] Boot Menu (GRUB / SealBoot: wait time & default entry)");
         println!("  [9] Windows .exe Compatibility (peloader & LiberNT DLLs)");
@@ -5993,7 +6399,8 @@ fn run_interactive_menu() {
                 let _ = cmd_display(&["list".into()]);
                 let sub = prompt("Action (enter=back, `set <out> <WxH@Hz>`, `scale <out> <f>`, `rotate <out> <dir>`, `primary <out>`, `brightness <0-100>`, `nightlight on|off`, `gui`): ");
                 if !sub.is_empty() {
-                    let parts: Vec<String> = sub.split_whitespace().map(|s| s.to_string()).collect();
+                    let parts: Vec<String> =
+                        sub.split_whitespace().map(|s| s.to_string()).collect();
                     let _ = cmd_display(&parts);
                 }
             }
@@ -6001,7 +6408,8 @@ fn run_interactive_menu() {
                 let _ = cmd_audio(&["status".into()]);
                 let sub = prompt("Action (enter=back, `volume <0-150%>`, `mute`, `gui`): ");
                 if !sub.is_empty() {
-                    let parts: Vec<String> = sub.split_whitespace().map(|s| s.to_string()).collect();
+                    let parts: Vec<String> =
+                        sub.split_whitespace().map(|s| s.to_string()).collect();
                     let _ = cmd_audio(&parts);
                 }
             }
@@ -6009,7 +6417,8 @@ fn run_interactive_menu() {
                 let _ = cmd_network(&["status".into()]);
                 let sub = prompt("Action (enter=back, `scan`, `connect <ssid> <pass>`, `gui`): ");
                 if !sub.is_empty() {
-                    let parts: Vec<String> = sub.split_whitespace().map(|s| s.to_string()).collect();
+                    let parts: Vec<String> =
+                        sub.split_whitespace().map(|s| s.to_string()).collect();
                     let _ = cmd_network(&parts);
                 }
             }
@@ -6017,15 +6426,19 @@ fn run_interactive_menu() {
                 let _ = cmd_bluetooth(&["status".into()]);
                 let sub = prompt("Action (enter=back, `on`, `off`, `scan`, `gui`): ");
                 if !sub.is_empty() {
-                    let parts: Vec<String> = sub.split_whitespace().map(|s| s.to_string()).collect();
+                    let parts: Vec<String> =
+                        sub.split_whitespace().map(|s| s.to_string()).collect();
                     let _ = cmd_bluetooth(&parts);
                 }
             }
             "5" => {
                 let _ = cmd_power(&["status".into()]);
-                let sub = prompt("Action (enter=back, `profile performance|balanced|power-saver`, `gui`): ");
+                let sub = prompt(
+                    "Action (enter=back, `profile performance|balanced|power-saver`, `gui`): ",
+                );
                 if !sub.is_empty() {
-                    let parts: Vec<String> = sub.split_whitespace().map(|s| s.to_string()).collect();
+                    let parts: Vec<String> =
+                        sub.split_whitespace().map(|s| s.to_string()).collect();
                     let _ = cmd_power(&parts);
                 }
             }
@@ -6033,7 +6446,8 @@ fn run_interactive_menu() {
                 let _ = cmd_appearance(&["status".into()]);
                 let sub = prompt("Action (enter=back, `widgets on|off|edit`, `dock bottom|left|right`, `browser google-chrome`, `icons Papirus-Dark`, `theme dark|light`, `rice-reset`, `gui`): ");
                 if !sub.is_empty() {
-                    let parts: Vec<String> = sub.split_whitespace().map(|s| s.to_string()).collect();
+                    let parts: Vec<String> =
+                        sub.split_whitespace().map(|s| s.to_string()).collect();
                     let _ = cmd_appearance(&parts);
                 }
             }
@@ -6041,7 +6455,8 @@ fn run_interactive_menu() {
                 let _ = cmd_system(&["status".into()]);
                 let sub = prompt("Action (enter=back, `hostname <name>`, `timezone <tz>`, `keyboard <layout>`, `disk`, `services`): ");
                 if !sub.is_empty() {
-                    let parts: Vec<String> = sub.split_whitespace().map(|s| s.to_string()).collect();
+                    let parts: Vec<String> =
+                        sub.split_whitespace().map(|s| s.to_string()).collect();
                     let _ = cmd_system(&parts);
                 }
             }
@@ -6049,7 +6464,8 @@ fn run_interactive_menu() {
                 let _ = cmd_bootloader(&["status".into()]);
                 let sub = prompt("Action (enter=back, `timeout <sec>`, `default <idx>`): ");
                 if !sub.is_empty() {
-                    let parts: Vec<String> = sub.split_whitespace().map(|s| s.to_string()).collect();
+                    let parts: Vec<String> =
+                        sub.split_whitespace().map(|s| s.to_string()).collect();
                     let _ = cmd_bootloader(&parts);
                 }
             }
@@ -6057,7 +6473,8 @@ fn run_interactive_menu() {
                 let _ = cmd_win32(&["status".into()]);
                 let sub = prompt("Action (enter=back, `install-libernt`): ");
                 if !sub.is_empty() {
-                    let parts: Vec<String> = sub.split_whitespace().map(|s| s.to_string()).collect();
+                    let parts: Vec<String> =
+                        sub.split_whitespace().map(|s| s.to_string()).collect();
                     let _ = cmd_win32(&parts);
                 }
             }
@@ -6220,6 +6637,7 @@ __LFS_AIO_EOF__
     chmod 755 "${_ees_dst}/lfs-pkg/seal-help.sh"
     mkdir -p "${_ees_dst}/lfs-pkg"
     cat > "${_ees_dst}/lfs-pkg/seal-shell.sh" << '__LFS_AIO_EOF__'
+# shellcheck shell=bash
 # Seal Linux interactive shell shortcuts (sourced from /etc/bash.bashrc).
 # Only plain interactive use is affected: scripts never see these functions.
 #   help                 -> seal-help (bash's own help still works: help <builtin>)
@@ -6392,7 +6810,7 @@ raise SystemExit("no LiberNT amd64 release archive found")
     fi
 
     # Extract any reactos.cab archives containing system32 DLLs
-    for cab in $(find "${WORK}/unpacked" "${WORK}/iso" -iname '*.cab' 2>/dev/null); do
+    find "${WORK}/unpacked" "${WORK}/iso" -iname '*.cab' 2>/dev/null | while IFS= read -r cab; do
         log "Extracting CAB: $(basename "${cab}")"
         if command -v cabextract >/dev/null 2>&1; then
             cabextract -q -d "${WORK}/cab" "${cab}" || true
@@ -7749,12 +8167,16 @@ fn print_usage() {
     );
     println!();
     println!("USAGE:");
-    println!("    sudo sealinstall               Guided install: disk, name, password, desktop, then it");
+    println!(
+        "    sudo sealinstall               Guided install: disk, name, password, desktop, then it"
+    );
     println!("                                   downloads KDE Plasma, Seal Store, Chrome and Windows support");
     println!("    sudo sealinstall --advanced    Menu with every option (dual boot, filesystem, bootloader, ...)");
     println!();
     println!("OPTIONS:");
-    println!("    --advanced             Open the full configuration menu instead of the guided install");
+    println!(
+        "    --advanced             Open the full configuration menu instead of the guided install"
+    );
     println!("    --config <file>        Load configuration file (like archinstall --config)");
     println!("    --save-default <file>  Write default Seal Linux config file and exit");
     println!("    --silent               Run installation non-interactively using --config");
@@ -7813,7 +8235,10 @@ fn main() {
         let cfg = InstallConfig::default();
         match cfg.save(&out) {
             Ok(()) => {
-                println!("Wrote default sealinstall configuration to {}", out.display());
+                println!(
+                    "Wrote default sealinstall configuration to {}",
+                    out.display()
+                );
                 return;
             }
             Err(e) => {
@@ -7859,30 +8284,30 @@ use std::path::Path;
 
 #[derive(Clone)]
 pub struct InstallConfig {
-    pub target_mode: String,        // "erase-disk" | "partition" | "image"
-    pub target_path: String,        // disk (/dev/sda), root partition (/dev/sda4), or .img path
-    pub efi_partition: String,      // existing EFI partition (/dev/sda1) when target_mode="partition"
-    pub format_efi: bool,           // false by default in "partition" mode (preserves Windows EFI!)
-    pub image_size: String,         // e.g. "20G" (for target_mode="image")
-    pub filesystem: String,         // "ext4" | "btrfs" | "xfs"
-    pub hostname: String,           // default: "seal-linux"
-    pub timezone: String,           // default: "UTC"
-    pub locale: String,             // default: "C.UTF-8" (built into glibc, always available)
-    pub keyboard: String,           // XKB / console layout, default: "us"
-    pub username: String,           // default: "seal"
-    pub user_sudo: bool,            // default: true
-    pub password: Option<String>,   // typed interactively; kept in memory only, never saved
-    pub password_hash: String,      // crypt(3) hash for --silent installs (openssl passwd -6)
-    pub profile: String,            // "plasma-lite" | "minimal-console" | "plasma-full"
-    pub init_system: String,        // "systemd" | "sysv"
-    pub bootloader: String,         // "grub-efi" | "systemd-boot"
-    pub swap_mode: String,          // "zram" | "swapfile" | "none"
+    pub target_mode: String,      // "erase-disk" | "partition" | "image"
+    pub target_path: String,      // disk (/dev/sda), root partition (/dev/sda4), or .img path
+    pub efi_partition: String,    // existing EFI partition (/dev/sda1) when target_mode="partition"
+    pub format_efi: bool,         // false by default in "partition" mode (preserves Windows EFI!)
+    pub image_size: String,       // e.g. "20G" (for target_mode="image")
+    pub filesystem: String,       // "ext4" | "btrfs" | "xfs"
+    pub hostname: String,         // default: "seal-linux"
+    pub timezone: String,         // default: "UTC"
+    pub locale: String,           // default: "C.UTF-8" (built into glibc, always available)
+    pub keyboard: String,         // XKB / console layout, default: "us"
+    pub username: String,         // default: "seal"
+    pub user_sudo: bool,          // default: true
+    pub password: Option<String>, // typed interactively; kept in memory only, never saved
+    pub password_hash: String,    // crypt(3) hash for --silent installs (openssl passwd -6)
+    pub profile: String,          // "plasma-lite" | "minimal-console" | "plasma-full"
+    pub init_system: String,      // "systemd" | "sysv"
+    pub bootloader: String,       // "grub-efi" | "systemd-boot"
+    pub swap_mode: String,        // "zram" | "swapfile" | "none"
     pub enable_rust_userspace: bool,
     pub enable_peloader: bool,
-    pub install_chrome: bool,       // netinstall: Google Chrome
-    pub install_windows: bool,      // netinstall: Windows support (peloader stack + LiberNT DLLs)
-    pub windows_dlls_from: String,  // partition (/dev/sda3) or System32 path to import DLLs from
-    pub install_source: String,     // "netinstall" | "live-clone" | "lfs-from-source"
+    pub install_chrome: bool,      // netinstall: Google Chrome
+    pub install_windows: bool,     // netinstall: Windows support (peloader stack + LiberNT DLLs)
+    pub windows_dlls_from: String, // partition (/dev/sda3) or System32 path to import DLLs from
+    pub install_source: String,    // "netinstall" | "live-clone" | "lfs-from-source"
 }
 
 impl Default for InstallConfig {
@@ -7940,8 +8365,12 @@ impl InstallConfig {
         out.push_str(&format!("keyboard={}\n", self.keyboard));
         out.push_str(&format!("username={}\n", self.username));
         out.push_str(&format!("user_sudo={}\n", self.user_sudo));
-        out.push_str("# password_hash: crypt(3) hash of the user's password, needed for --silent\n");
-        out.push_str("# installs (generate with: openssl passwd -6). Interactive installs ask instead.\n");
+        out.push_str(
+            "# password_hash: crypt(3) hash of the user's password, needed for --silent\n",
+        );
+        out.push_str(
+            "# installs (generate with: openssl passwd -6). Interactive installs ask instead.\n",
+        );
         out.push_str(&format!("password_hash={}\n", self.password_hash));
         out.push_str(&format!("profile={}\n", self.profile));
         out.push_str(&format!("init_system={}\n", self.init_system));
@@ -7952,8 +8381,12 @@ impl InstallConfig {
             self.enable_rust_userspace
         ));
         out.push_str(&format!("enable_peloader={}\n", self.enable_peloader));
-        out.push_str("# netinstall: base system from the ISO, then KDE Plasma, Seal Store, Chrome and\n");
-        out.push_str("# Windows support are downloaded. live-clone: copy the running system only.\n");
+        out.push_str(
+            "# netinstall: base system from the ISO, then KDE Plasma, Seal Store, Chrome and\n",
+        );
+        out.push_str(
+            "# Windows support are downloaded. live-clone: copy the running system only.\n",
+        );
         out.push_str(&format!("install_source={}\n", self.install_source));
         out.push_str(&format!("install_chrome={}\n", self.install_chrome));
         out.push_str(&format!("install_windows={}\n", self.install_windows));
@@ -8024,7 +8457,7 @@ impl InstallConfig {
 
     /// True once the installer knows what password to give the user account.
     pub fn has_password(&self) -> bool {
-        self.password.as_deref().map_or(false, |p| !p.is_empty()) || !self.password_hash.is_empty()
+        self.password.as_deref().is_some_and(|p| !p.is_empty()) || !self.password_hash.is_empty()
     }
 
     /// Copy of this config that is safe to leave on the installed system (no secrets).
@@ -8065,7 +8498,9 @@ impl InstallConfig {
                 );
             }
             if self.efi_partition.trim() == self.target_path.trim() {
-                return Err("target root partition and EFI partition cannot be the same device".into());
+                return Err(
+                    "target root partition and EFI partition cannot be the same device".into(),
+                );
             }
         }
         if !matches!(self.filesystem.as_str(), "ext4" | "btrfs" | "xfs") {
@@ -8135,10 +8570,7 @@ impl InstallConfig {
             self.install_source.as_str(),
             "netinstall" | "live-clone" | "lfs-from-source"
         ) {
-            return Err(format!(
-                "invalid install_source '{}'",
-                self.install_source
-            ));
+            return Err(format!("invalid install_source '{}'", self.install_source));
         }
         Ok(())
     }
@@ -8185,7 +8617,7 @@ fn read_secret(msg: &str) -> String {
         let _ = Command::new("stty").arg("echo").status();
         println!();
     }
-    line.trim_end_matches(|c| c == '\r' || c == '\n').to_string()
+    line.trim_end_matches(['\r', '\n']).to_string()
 }
 
 fn edit_password(cfg: &mut InstallConfig) {
@@ -8324,7 +8756,11 @@ fn render_menu(cfg: &InstallConfig) {
         } else {
             format!(" (dlls from {})", cfg.windows_dlls_from)
         },
-        if cfg.enable_rust_userspace { "yes" } else { "no" },
+        if cfg.enable_rust_userspace {
+            "yes"
+        } else {
+            "no"
+        },
         if cfg.enable_peloader { "yes" } else { "no" }
     );
 
@@ -8366,7 +8802,9 @@ fn render_menu(cfg: &InstallConfig) {
 fn edit_target(cfg: &mut InstallConfig) {
     println!("\nChoose installation target mode:");
     println!("  1) Erase entire disk         (wipes whole disk & creates GPT EFI + root)");
-    println!("  2) Install into a partition  (dual-boot safe - preserves Windows & other partitions)");
+    println!(
+        "  2) Install into a partition  (dual-boot safe - preserves Windows & other partitions)"
+    );
     println!("  3) Sparse loopback .img file (safe virtual disk image, touches no real disks)");
     match prompt("Select [1-3]: ").as_str() {
         "1" => {
@@ -8380,7 +8818,8 @@ fn edit_target(cfg: &mut InstallConfig) {
                     println!("  {}) {}", i + 1, d);
                 }
             }
-            let choice = prompt("Enter disk number or device path (e.g. /dev/sda or /dev/nvme0n1): ");
+            let choice =
+                prompt("Enter disk number or device path (e.g. /dev/sda or /dev/nvme0n1): ");
             if let Ok(idx) = choice.parse::<usize>() {
                 if idx >= 1 && idx <= disks.len() {
                     if let Some(dev) = disks[idx - 1].split_whitespace().next() {
@@ -8405,7 +8844,8 @@ fn edit_target(cfg: &mut InstallConfig) {
                 println!("(No partitions auto-detected; enter device paths manually, e.g. /dev/nvme0n1p5)");
             }
 
-            let root_choice = prompt("Target ROOT partition (ONLY this partition will be formatted): ");
+            let root_choice =
+                prompt("Target ROOT partition (ONLY this partition will be formatted): ");
             if let Ok(idx) = root_choice.parse::<usize>() {
                 if idx >= 1 && idx <= parts.len() {
                     if let Some(dev) = parts[idx - 1].split_whitespace().next() {
@@ -8438,7 +8878,8 @@ fn edit_target(cfg: &mut InstallConfig) {
             let fmt_efi = prompt(
                 "Format EFI partition? [y/N - choose 'n' to keep Windows Boot Manager intact!]: ",
             );
-            cfg.format_efi = fmt_efi.eq_ignore_ascii_case("y") || fmt_efi.eq_ignore_ascii_case("yes");
+            cfg.format_efi =
+                fmt_efi.eq_ignore_ascii_case("y") || fmt_efi.eq_ignore_ascii_case("yes");
         }
         "3" => {
             cfg.target_mode = "image".to_string();
@@ -8473,16 +8914,24 @@ fn edit_filesystem(cfg: &mut InstallConfig) {
 }
 
 fn edit_timezone_locale(cfg: &mut InstallConfig) {
-    println!("\nCommon timezones: UTC, America/Los_Angeles, America/New_York, Europe/London, Asia/Tokyo");
+    println!(
+        "\nCommon timezones: UTC, America/Los_Angeles, America/New_York, Europe/London, Asia/Tokyo"
+    );
     let tz = prompt(&format!("Timezone [{}]: ", cfg.timezone));
     if !tz.is_empty() {
         cfg.timezone = tz;
     }
-    let loc = prompt(&format!("Locale (C.UTF-8 always works, e.g. en_US.UTF-8) [{}]: ", cfg.locale));
+    let loc = prompt(&format!(
+        "Locale (C.UTF-8 always works, e.g. en_US.UTF-8) [{}]: ",
+        cfg.locale
+    ));
     if !loc.is_empty() {
         cfg.locale = loc;
     }
-    let kb = prompt(&format!("Keyboard layout (us, gb, de, fr, ...) [{}]: ", cfg.keyboard));
+    let kb = prompt(&format!(
+        "Keyboard layout (us, gb, de, fr, ...) [{}]: ",
+        cfg.keyboard
+    ));
     if !kb.is_empty() {
         cfg.keyboard = kb;
     }
@@ -8505,7 +8954,9 @@ fn edit_user(cfg: &mut InstallConfig) {
 
 fn edit_profile(cfg: &mut InstallConfig) {
     println!("\nSelect desktop profile:");
-    println!("  1) plasma-lite     - Lightweight KDE Plasma + Konsole + Dolphin + SDDM (Recommended)");
+    println!(
+        "  1) plasma-lite     - Lightweight KDE Plasma + Konsole + Dolphin + SDDM (Recommended)"
+    );
     println!("  2) minimal-console - Ultra-lightweight CLI only (~350 MB)");
     println!("  3) plasma-full     - KDE Plasma + Kate + Gwenview + Ark");
     match prompt("Select [1-3]: ").as_str() {
@@ -8538,7 +8989,11 @@ fn edit_stack(cfg: &mut InstallConfig) {
     );
     let w = prompt(&format!(
         "Copy DLLs from your Windows (partition like /dev/sda3, '-' for none) [{}]: ",
-        if cfg.windows_dlls_from.is_empty() { "none" } else { &cfg.windows_dlls_from }
+        if cfg.windows_dlls_from.is_empty() {
+            "none"
+        } else {
+            &cfg.windows_dlls_from
+        }
     ));
     if w == "-" {
         cfg.windows_dlls_from.clear();
@@ -8663,7 +9118,10 @@ fn installable_disks() -> Vec<(String, String)> {
             continue;
         }
         let dev = cols[0];
-        if dev.starts_with("/dev/zram") || dev.starts_with("/dev/loop") || dev.starts_with("/dev/sr") {
+        if dev.starts_with("/dev/zram")
+            || dev.starts_with("/dev/loop")
+            || dev.starts_with("/dev/sr")
+        {
             continue;
         }
         let labels = Command::new("lsblk")
@@ -8676,7 +9134,10 @@ fn installable_disks() -> Vec<(String, String)> {
         }
         let size = cols.get(1).copied().unwrap_or("?");
         let tran = cols.get(3).copied().unwrap_or("").to_uppercase();
-        let model = cols.get(4).map(|m| m.replace("\\x20", " ")).unwrap_or_default();
+        let model = cols
+            .get(4)
+            .map(|m| m.replace("\\x20", " "))
+            .unwrap_or_default();
         let parts = Command::new("lsblk")
             .args(["-nr", "-o", "FSTYPE,LABEL", dev])
             .output()
@@ -8706,7 +9167,14 @@ fn installable_disks() -> Vec<(String, String)> {
         };
         disks.push((
             dev.to_string(),
-            format!("{:<14} {:>7}  {} {}  ({})", dev, size, tran, model.trim(), has),
+            format!(
+                "{:<14} {:>7}  {} {}  ({})",
+                dev,
+                size,
+                tran,
+                model.trim(),
+                has
+            ),
         ));
     }
     disks
@@ -8716,17 +9184,26 @@ fn ask_disk(cfg: &mut InstallConfig) -> bool {
     loop {
         let disks = installable_disks();
         if disks.is_empty() {
-            println!("{}No disk found to install to.{} Plug one in and press Enter, or type q to quit.", ORANGE, RESET);
+            println!(
+                "{}No disk found to install to.{} Plug one in and press Enter, or type q to quit.",
+                ORANGE, RESET
+            );
             if prompt("> ").eq_ignore_ascii_case("q") {
                 return false;
             }
             continue;
         }
-        println!("Seal Linux will use the whole disk you pick. {}Everything on it is erased.{}", ORANGE, RESET);
+        println!(
+            "Seal Linux will use the whole disk you pick. {}Everything on it is erased.{}",
+            ORANGE, RESET
+        );
         for (i, (_, desc)) in disks.iter().enumerate() {
             println!("  {}) {}", i + 1, desc);
         }
-        println!("  {}a) Advanced: install next to Windows in a partition (dual boot){}", DIM, RESET);
+        println!(
+            "  {}a) Advanced: install next to Windows in a partition (dual boot){}",
+            DIM, RESET
+        );
         let a = prompt(&format!("Disk [1-{}]: ", disks.len()));
         if a.eq_ignore_ascii_case("a") {
             edit_target(cfg);
@@ -8738,7 +9215,10 @@ fn ask_disk(cfg: &mut InstallConfig) -> bool {
         let pick = if a.is_empty() && disks.len() == 1 {
             Some(0)
         } else {
-            a.parse::<usize>().ok().filter(|n| *n >= 1 && *n <= disks.len()).map(|n| n - 1)
+            a.parse::<usize>()
+                .ok()
+                .filter(|n| *n >= 1 && *n <= disks.len())
+                .map(|n| n - 1)
         };
         match pick {
             Some(i) => {
@@ -8768,12 +9248,27 @@ fn valid_name(s: &str, allow_upper: bool) -> bool {
 pub fn run_guided(mut cfg: InstallConfig, dry_run: bool) -> Result<(), String> {
     const TOTAL: u32 = 6;
     println!();
-    println!("{}{}================================================================{}", BOLD, CYAN, RESET);
+    println!(
+        "{}{}================================================================{}",
+        BOLD, CYAN, RESET
+    );
     println!("{}{}  Seal Linux Installer{}", BOLD, CYAN, RESET);
-    println!("{}  Installs Seal Linux, then downloads KDE Plasma, the Seal Store,{}", DIM, RESET);
-    println!("{}  Google Chrome and Windows program support.{}", DIM, RESET);
-    println!("{}{}================================================================{}", BOLD, CYAN, RESET);
-    println!("{}Press Ctrl+C at any time to stop; nothing is changed until the last question.{}", DIM, RESET);
+    println!(
+        "{}  Installs Seal Linux, then downloads KDE Plasma, the Seal Store,{}",
+        DIM, RESET
+    );
+    println!(
+        "{}  Google Chrome and Windows program support.{}",
+        DIM, RESET
+    );
+    println!(
+        "{}{}================================================================{}",
+        BOLD, CYAN, RESET
+    );
+    println!(
+        "{}Press Ctrl+C at any time to stop; nothing is changed until the last question.{}",
+        DIM, RESET
+    );
     if !is_root() && !dry_run {
         return Err("the installer needs administrator rights: run  sudo sealinstall".into());
     }
@@ -8853,16 +9348,28 @@ pub fn run_guided(mut cfg: InstallConfig, dry_run: bool) -> Result<(), String> {
             cfg.timezone = tz;
             break;
         }
-        println!("Unknown time zone '{}'. Use Region/City, e.g. America/New_York.", tz);
+        println!(
+            "Unknown time zone '{}'. Use Region/City, e.g. America/New_York.",
+            tz
+        );
     }
-    println!("{}Examples: us, gb, de, fr, es, it, br, ca, jp{}", DIM, RESET);
+    println!(
+        "{}Examples: us, gb, de, fr, es, it, br, ca, jp{}",
+        DIM, RESET
+    );
     loop {
         let k = prompt(&format!("Keyboard layout [{}]: ", cfg.keyboard));
         if k.is_empty() {
             break;
         }
-        if k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-            let _ = Command::new("loadkeys").arg(&k).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        if k.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            let _ = Command::new("loadkeys")
+                .arg(&k)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
             cfg.keyboard = k;
             break;
         }
@@ -8880,7 +9387,10 @@ pub fn run_guided(mut cfg: InstallConfig, dry_run: bool) -> Result<(), String> {
             "3" => cfg.profile = "minimal-console".into(),
             _ => cfg.profile = "plasma-lite".into(),
         }
-        println!("{}The Seal Store with Flatpak and Flathub is always installed.{}", DIM, RESET);
+        println!(
+            "{}The Seal Store with Flatpak and Flathub is always installed.{}",
+            DIM, RESET
+        );
         cfg.install_chrome = if cfg.profile == "minimal-console" {
             false
         } else {
@@ -8903,13 +9413,23 @@ pub fn run_guided(mut cfg: InstallConfig, dry_run: bool) -> Result<(), String> {
         } else {
             println!();
             for (dev, label) in &wins {
-                let label = if label.is_empty() { String::new() } else { format!(" '{}'", label) };
+                let label = if label.is_empty() {
+                    String::new()
+                } else {
+                    format!(" '{}'", label)
+                };
                 if dev.starts_with(&cfg.target_path) && cfg.target_mode == "erase-disk" {
-                    println!("  Windows on {}{} is on the disk being erased; its DLLs cannot be kept.", dev, label);
+                    println!(
+                        "  Windows on {}{} is on the disk being erased; its DLLs cannot be kept.",
+                        dev, label
+                    );
                     continue;
                 }
                 if ask_yes_no(
-                    &format!("  Found Windows on {}{}. Copy its DLLs so Windows programs run better?", dev, label),
+                    &format!(
+                        "  Found Windows on {}{}. Copy its DLLs so Windows programs run better?",
+                        dev, label
+                    ),
                     true,
                 ) {
                     cfg.windows_dlls_from = dev.clone();
@@ -8926,18 +9446,39 @@ pub fn run_guided(mut cfg: InstallConfig, dry_run: bool) -> Result<(), String> {
             "partition {} (EFI {}, other partitions kept)",
             cfg.target_path, cfg.efi_partition
         ),
-        _ => format!("the WHOLE disk {} (everything on it is erased)", cfg.target_path),
+        _ => format!(
+            "the WHOLE disk {} (everything on it is erased)",
+            cfg.target_path
+        ),
     };
     println!("  Install to : {}", what);
-    println!("  Computer   : {}    User: {} (administrator)", cfg.hostname, cfg.username);
-    println!("  Time zone  : {}    Keyboard: {}", cfg.timezone, cfg.keyboard);
+    println!(
+        "  Computer   : {}    User: {} (administrator)",
+        cfg.hostname, cfg.username
+    );
+    println!(
+        "  Time zone  : {}    Keyboard: {}",
+        cfg.timezone, cfg.keyboard
+    );
     println!("  Desktop    : {}", cfg.profile_description());
     if cfg.install_source == "netinstall" {
         println!(
             "  Downloads  : {}Seal Store (Flatpak + Flathub){}{}",
-            if cfg.profile == "minimal-console" { "" } else { "KDE Plasma, " },
-            if cfg.install_chrome { ", Google Chrome" } else { "" },
-            if cfg.install_windows { ", Windows support + LiberNT DLLs" } else { "" }
+            if cfg.profile == "minimal-console" {
+                ""
+            } else {
+                "KDE Plasma, "
+            },
+            if cfg.install_chrome {
+                ", Google Chrome"
+            } else {
+                ""
+            },
+            if cfg.install_windows {
+                ", Windows support + LiberNT DLLs"
+            } else {
+                ""
+            }
         );
     }
     if !cfg.windows_dlls_from.is_empty() {
@@ -8967,7 +9508,9 @@ pub fn run_guided(mut cfg: InstallConfig, dry_run: bool) -> Result<(), String> {
     installer::run_install(&cfg, false)?;
     println!();
     println!("{}{}Seal Linux is installed.{}", BOLD, GREEN, RESET);
-    let again = prompt("Remove the USB stick / ISO, then press Enter to restart (or type n to stay here): ");
+    let again = prompt(
+        "Remove the USB stick / ISO, then press Enter to restart (or type n to stay here): ",
+    );
     if !again.eq_ignore_ascii_case("n") {
         let _ = Command::new("systemctl").arg("reboot").status();
     }
@@ -9048,7 +9591,10 @@ pub fn run_interactive(mut cfg: InstallConfig, default_dry_run: bool) -> Result<
                     return Ok(());
                 }
                 if !cfg.has_password() {
-                    println!("Choose a password for '{}' before installing.", cfg.username);
+                    println!(
+                        "Choose a password for '{}' before installing.",
+                        cfg.username
+                    );
                     edit_password(&mut cfg);
                     if !cfg.has_password() {
                         eprintln!("Cannot start install: the user account needs a password.");
@@ -9174,7 +9720,7 @@ impl Drop for InstallGuard {
 }
 
 fn part_path(dev: &str, num: u8) -> String {
-    if dev.chars().last().map_or(false, |c| c.is_ascii_digit()) {
+    if dev.chars().last().is_some_and(|c| c.is_ascii_digit()) {
         format!("{}p{}", dev, num)
     } else {
         format!("{}{}", dev, num)
@@ -9275,9 +9821,7 @@ fn root_has_prog(root: &Path, prog: &str) -> bool {
 pub fn bootloader_available(root: &Path, name: &str) -> bool {
     match name {
         "grub-efi" => root.join(GRUB_EFI_DIR).is_dir() && root_has_prog(root, "grub-install"),
-        "systemd-boot" => {
-            root.join(SYSTEMD_BOOT_EFI).is_file() && root_has_prog(root, "bootctl")
-        }
+        "systemd-boot" => root.join(SYSTEMD_BOOT_EFI).is_file() && root_has_prog(root, "bootctl"),
         "sealboot" => root.join(SEALBOOT_EFI).is_file(),
         _ => false,
     }
@@ -9512,8 +10056,13 @@ fn find_kernel_in_boot(root: &Path) -> Option<(String, Option<String>)> {
         .filter(|e| e.path().is_file())
         .filter_map(|e| e.file_name().into_string().ok())
         .collect();
-    names.sort();
-    let kernel = names.iter().rev().find(|n| n.starts_with("vmlinuz"))?.clone();
+    // Version order, so vmlinuz-6.12.10 counts as newer than vmlinuz-6.12.9.
+    names.sort_by(|a, b| version_cmp(a, b));
+    let kernel = names
+        .iter()
+        .rev()
+        .find(|n| n.starts_with("vmlinuz"))?
+        .clone();
     let version = kernel
         .trim_start_matches("vmlinuz")
         .trim_start_matches('-')
@@ -9533,6 +10082,41 @@ fn find_kernel_in_boot(root: &Path) -> Option<(String, Option<String>)> {
         })
         .map(|n| format!("/boot/{}", n));
     Some((format!("/boot/{}", kernel), initrd))
+}
+
+/// Compares file names the way `sort -V` does: runs of digits compare as numbers.
+fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut x, mut y) = (a.as_bytes(), b.as_bytes());
+    loop {
+        match (x.first(), y.first()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let nx = x.iter().take_while(|c| c.is_ascii_digit()).count();
+                let ny = y.iter().take_while(|c| c.is_ascii_digit()).count();
+                // Strip leading zeros, then the longer number is bigger, else compare digits.
+                let dx = &x[..nx];
+                let dy = &y[..ny];
+                let tx = &dx[dx.iter().take_while(|c| **c == b'0').count()..];
+                let ty = &dy[dy.iter().take_while(|c| **c == b'0').count()..];
+                let ord = tx.len().cmp(&ty.len()).then_with(|| tx.cmp(ty));
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+                x = &x[nx..];
+                y = &y[ny..];
+            }
+            (Some(c), Some(d)) => {
+                if c != d {
+                    return c.cmp(d);
+                }
+                x = &x[1..];
+                y = &y[1..];
+            }
+        }
+    }
 }
 
 /// Removes every `[section]` block (case-insensitive) from INI-style text.
@@ -9643,10 +10227,14 @@ fn configure_sudo(mount_root: &Path, cfg: &InstallConfig) -> Result<(), String> 
 fn secure_accounts(mount_root: &Path, mnt: &str, cfg: &InstallConfig) -> Result<(), String> {
     let u = cfg.username.as_str();
 
-    if u != LIVE_USER && user_exists(mount_root, LIVE_USER) {
-        if run_step(false, "chroot", &[mnt, "userdel", "-r", LIVE_USER]).is_err() {
-            println!("warning: could not fully remove the live user '{}'", LIVE_USER);
-        }
+    if u != LIVE_USER
+        && user_exists(mount_root, LIVE_USER)
+        && run_step(false, "chroot", &[mnt, "userdel", "-r", LIVE_USER]).is_err()
+    {
+        println!(
+            "warning: could not fully remove the live user '{}'",
+            LIVE_USER
+        );
     }
 
     let groups = if cfg.user_sudo {
@@ -9928,7 +10516,10 @@ fn install_systemd_boot(t: &BootTarget) -> Result<(), String> {
     }
     entry.push_str(&format!("options {} quiet\n", t.kernel_opts));
     write_file(&esp.join("loader/entries/seal.conf"), &entry)?;
-    write_file(&esp.join("loader/loader.conf"), "default seal.conf\ntimeout 5\n")?;
+    write_file(
+        &esp.join("loader/loader.conf"),
+        "default seal.conf\ntimeout 5\n",
+    )?;
 
     let in_target = bootloader_available(t.mount_root, "systemd-boot");
     if bootctl_install(t, in_target, false).is_err() {
@@ -9982,14 +10573,24 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
     let mut bios_disk: Option<String> = None;
     let (efi_part, root_part, should_format_efi) = match cfg.target_mode.as_str() {
         "image" => {
-            run_step(dry_run, "truncate", &["-s", &cfg.image_size, &cfg.target_path])?;
+            run_step(
+                dry_run,
+                "truncate",
+                &["-s", &cfg.image_size, &cfg.target_path],
+            )?;
             make_gpt_layout(dry_run, &cfg.target_path, &cfg.filesystem)?;
 
             let ldev = if dry_run {
-                println!("[dry-run] losetup --find --show --partscan {}", cfg.target_path);
+                println!(
+                    "[dry-run] losetup --find --show --partscan {}",
+                    cfg.target_path
+                );
                 "/dev/loop0".to_string()
             } else {
-                let d = capture_cmd("losetup", &["--find", "--show", "--partscan", &cfg.target_path])?;
+                let d = capture_cmd(
+                    "losetup",
+                    &["--find", "--show", "--partscan", &cfg.target_path],
+                )?;
                 guard.loop_dev = Some(d.clone());
                 d
             };
@@ -10049,8 +10650,14 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
     let efi_mnt = mount_root.join("boot/efi");
     let efi_mnt_str = efi_mnt.to_string_lossy().into_owned();
     if dry_run {
-        println!("[dry-run] mkdir -p {} && mount {} {}", mnt_str, root_part, mnt_str);
-        println!("[dry-run] mkdir -p {} && mount {} {}", efi_mnt_str, efi_part, efi_mnt_str);
+        println!(
+            "[dry-run] mkdir -p {} && mount {} {}",
+            mnt_str, root_part, mnt_str
+        );
+        println!(
+            "[dry-run] mkdir -p {} && mount {} {}",
+            efi_mnt_str, efi_part, efi_mnt_str
+        );
     } else {
         fs::create_dir_all(&mount_root).map_err(|e| format!("mkdir {}: {}", mnt_str, e))?;
         run_step(false, "mount", &[&root_part, &mnt_str])?;
@@ -10111,7 +10718,10 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
 
     // 5. Identify the new partitions. The kernel line uses root=PARTUUID=, which the kernel
     //    resolves by itself; root=UUID= only works when an initramfs is present (LFS has none).
-    stage(3, "Setting up your account, computer name, time zone and keyboard");
+    stage(
+        3,
+        "Setting up your account, computer name, time zone and keyboard",
+    );
     let (efi_uuid, root_uuid, root_partuuid) = if dry_run {
         (
             "DRYRUN-EFI-UUID".to_string(),
@@ -10143,7 +10753,11 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
     );
 
     if cfg.swap_mode == "swapfile" {
-        run_step(dry_run, "fallocate", &["-l", "4G", &format!("{}/swapfile", mnt_str)])?;
+        run_step(
+            dry_run,
+            "fallocate",
+            &["-l", "4G", &format!("{}/swapfile", mnt_str)],
+        )?;
         run_step(dry_run, "chmod", &["600", &format!("{}/swapfile", mnt_str)])?;
         run_step(dry_run, "mkswap", &[&format!("{}/swapfile", mnt_str)])?;
         fstab.push_str("/swapfile  none  swap  sw  0 0\n");
@@ -10168,7 +10782,10 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
             }
         );
         println!("[dry-run] kernel command line: {}", kernel_opts);
-        println!("[dry-run] keyboard layout {} (console + desktop), locale {}", cfg.keyboard, cfg.locale);
+        println!(
+            "[dry-run] keyboard layout {} (console + desktop), locale {}",
+            cfg.keyboard, cfg.locale
+        );
         if cfg.install_source == "netinstall" {
             println!(
                 "[dry-run] chroot seal-setup-desktop --profile {}{}{}: KDE Plasma, Seal Store (Flatpak + Flathub + Discover){}{}",
@@ -10224,7 +10841,10 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
     let _ = run_step(false, "chmod", &["1777", &format!("{}/tmp", mnt_str)]);
 
     write_file(&mount_root.join("etc/fstab"), &fstab)?;
-    write_file(&mount_root.join("etc/hostname"), &format!("{}\n", cfg.hostname))?;
+    write_file(
+        &mount_root.join("etc/hostname"),
+        &format!("{}\n", cfg.hostname),
+    )?;
     write_file(
         &mount_root.join("etc/hosts"),
         &format!(
@@ -10247,15 +10867,34 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
     // Virtual filesystems for the chroot steps. /sys is bound recursively so efivarfs is
     // visible and grub-install / bootctl can create UEFI boot entries.
     // --rbind so /dev/pts (terminals for apt and package scripts) is there too.
-    run_step(false, "mount", &["--rbind", "/dev", &format!("{}/dev", mnt_str)])?;
-    run_step(false, "mount", &["-t", "proc", "proc", &format!("{}/proc", mnt_str)])?;
-    run_step(false, "mount", &["--rbind", "/sys", &format!("{}/sys", mnt_str)])?;
-    run_step(false, "mount", &["-t", "tmpfs", "tmpfs", &format!("{}/run", mnt_str)])?;
+    run_step(
+        false,
+        "mount",
+        &["--rbind", "/dev", &format!("{}/dev", mnt_str)],
+    )?;
+    run_step(
+        false,
+        "mount",
+        &["-t", "proc", "proc", &format!("{}/proc", mnt_str)],
+    )?;
+    run_step(
+        false,
+        "mount",
+        &["--rbind", "/sys", &format!("{}/sys", mnt_str)],
+    )?;
+    run_step(
+        false,
+        "mount",
+        &["-t", "tmpfs", "tmpfs", &format!("{}/run", mnt_str)],
+    )?;
 
     // Timezone
     let tz_target = format!("/usr/share/zoneinfo/{}", cfg.timezone);
     if !mount_root.join(tz_target.trim_start_matches('/')).exists() {
-        println!("warning: timezone '{}' not found in the new system", cfg.timezone);
+        println!(
+            "warning: timezone '{}' not found in the new system",
+            cfg.timezone
+        );
     }
     let _ = run_step(
         false,
@@ -10273,7 +10912,10 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
     // Download the desktop: KDE Plasma, Seal Store (Flatpak + Flathub + Discover), Chrome,
     // Windows support. A failure here (no internet) still leaves a bootable console system.
     if cfg.install_source == "netinstall" {
-        stage(4, "Downloading KDE Plasma, the Seal Store, Chrome and Windows support");
+        stage(
+            4,
+            "Downloading KDE Plasma, the Seal Store, Chrome and Windows support",
+        );
         if debian {
             if let Err(e) = run_desktop_setup(&mount_root, &mnt_str, cfg, bios_disk.as_deref()) {
                 warnings.push(format!(
@@ -10282,10 +10924,15 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
                 ));
             }
         } else {
-            warnings.push("netinstall needs a Debian-based Seal ISO; the desktop was not downloaded".into());
+            warnings.push(
+                "netinstall needs a Debian-based Seal ISO; the desktop was not downloaded".into(),
+            );
         }
     } else {
-        stage(4, "Desktop download skipped (live-clone copies the running system as it is)");
+        stage(
+            4,
+            "Desktop download skipped (live-clone copies the running system as it is)",
+        );
     }
     configure_locale(&mount_root, &mnt_str, cfg, &mut warnings);
 
@@ -10370,11 +11017,27 @@ fn stage(n: u32, msg: &str) {
 ///   3  rest    Seal Linux root
 fn make_gpt_layout(dry_run: bool, dev: &str, fs_type: &str) -> Result<(), String> {
     run_step(dry_run, "parted", &["-s", dev, "mklabel", "gpt"])?;
-    run_step(dry_run, "parted", &["-s", dev, "mkpart", "BIOSBOOT", "1MiB", "2MiB"])?;
-    run_step(dry_run, "parted", &["-s", dev, "set", "1", "bios_grub", "on"])?;
-    run_step(dry_run, "parted", &["-s", dev, "mkpart", "ESP", "fat32", "2MiB", "514MiB"])?;
+    run_step(
+        dry_run,
+        "parted",
+        &["-s", dev, "mkpart", "BIOSBOOT", "1MiB", "2MiB"],
+    )?;
+    run_step(
+        dry_run,
+        "parted",
+        &["-s", dev, "set", "1", "bios_grub", "on"],
+    )?;
+    run_step(
+        dry_run,
+        "parted",
+        &["-s", dev, "mkpart", "ESP", "fat32", "2MiB", "514MiB"],
+    )?;
     run_step(dry_run, "parted", &["-s", dev, "set", "2", "esp", "on"])?;
-    run_step(dry_run, "parted", &["-s", dev, "mkpart", "SEALROOT", fs_type, "514MiB", "100%"])?;
+    run_step(
+        dry_run,
+        "parted",
+        &["-s", dev, "mkpart", "SEALROOT", fs_type, "514MiB", "100%"],
+    )?;
     Ok(())
 }
 
@@ -10398,7 +11061,11 @@ fn disk_by_id(disk: &str) -> String {
         let mut names: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
         names.sort();
         for p in names {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+            let name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
             if name.contains("-part") {
                 continue;
             }
@@ -10422,7 +11089,10 @@ fn copy_resolv_conf(mount_root: &Path) {
         return;
     };
     let dst = mount_root.join("etc/resolv.conf");
-    if fs::symlink_metadata(&dst).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+    if fs::symlink_metadata(&dst)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
         let _ = fs::remove_file(&dst);
     }
     let _ = fs::write(&dst, text);
@@ -10473,7 +11143,10 @@ fn configure_keyboard(mount_root: &Path, cfg: &InstallConfig) {
             k
         ),
     );
-    let _ = fs::write(mount_root.join("etc/vconsole.conf"), format!("KEYMAP={}\n", k));
+    let _ = fs::write(
+        mount_root.join("etc/vconsole.conf"),
+        format!("KEYMAP={}\n", k),
+    );
     let xorg = mount_root.join("etc/X11/xorg.conf.d");
     if fs::create_dir_all(&xorg).is_ok() {
         let _ = fs::write(
@@ -10525,15 +11198,24 @@ fn configure_locale(mount_root: &Path, mnt: &str, cfg: &InstallConfig, warnings:
             lang = "C.UTF-8".into();
         }
     }
-    let _ = fs::write(mount_root.join("etc/locale.conf"), format!("LANG={}\n", lang));
-    let _ = fs::write(mount_root.join("etc/default/locale"), format!("LANG={}\n", lang));
+    let _ = fs::write(
+        mount_root.join("etc/locale.conf"),
+        format!("LANG={}\n", lang),
+    );
+    let _ = fs::write(
+        mount_root.join("etc/default/locale"),
+        format!("LANG={}\n", lang),
+    );
 }
 
 /// Windows installations on this computer: (partition, label) for every NTFS partition that
 /// holds Windows\System32. The partitions are mounted read-only just long enough to look.
 pub fn detect_windows_partitions() -> Vec<(String, String)> {
     let mut found = Vec::new();
-    let Ok(rows) = capture_cmd("lsblk", &["-pnr", "-o", "NAME,FSTYPE,TYPE,MOUNTPOINT,LABEL"]) else {
+    let Ok(rows) = capture_cmd(
+        "lsblk",
+        &["-pnr", "-o", "NAME,FSTYPE,TYPE,MOUNTPOINT,LABEL"],
+    ) else {
         return found;
     };
     let probe = Path::new("/mnt/seal-winprobe");
@@ -10543,7 +11225,10 @@ pub fn detect_windows_partitions() -> Vec<(String, String)> {
             continue;
         }
         let dev = cols[0];
-        let label = cols.get(4).map(|s| s.replace("\\x20", " ")).unwrap_or_default();
+        let label = cols
+            .get(4)
+            .map(|s| s.replace("\\x20", " "))
+            .unwrap_or_default();
         if let Some(mp) = cols.get(3).filter(|m| !m.is_empty()) {
             if find_system32(Path::new(&mp.replace("\\x20", " "))).is_some() {
                 found.push((dev.to_string(), label));
@@ -10624,7 +11309,9 @@ fn import_windows_dlls(mount_root: &Path, mnt: &str, cfg: &InstallConfig) -> Res
         None => Err(format!("no Windows\\System32 found on {}", src)),
         Some(dir) => {
             let home_rel = format!("home/{}", cfg.username);
-            let drive_c = mount_root.join(&home_rel).join(".local/share/peloader/drive_c");
+            let drive_c = mount_root
+                .join(&home_rel)
+                .join(".local/share/peloader/drive_c");
             println!(
                 "    Copying DLLs from {} (your own Windows; never redistributed)",
                 dir.display()
@@ -10683,11 +11370,20 @@ fn install_grub_debian(
         let res = run_step(
             false,
             "chroot",
-            &[t.mnt, "grub-install", "--target=i386-pc", "--boot-directory=/boot", disk],
+            &[
+                t.mnt,
+                "grub-install",
+                "--target=i386-pc",
+                "--boot-directory=/boot",
+                disk,
+            ],
         );
         if let Err(e) = res {
             if uefi {
-                warnings.push(format!("BIOS boot code was not installed ({}); the disk still boots on UEFI", e));
+                warnings.push(format!(
+                    "BIOS boot code was not installed ({}); the disk still boots on UEFI",
+                    e
+                ));
             } else {
                 return Err(e);
             }
@@ -10743,7 +11439,10 @@ fn install_grub_debian(
         if uefi {
             return Err(e);
         }
-        warnings.push(format!("UEFI boot loader was not installed ({}); the disk still boots on BIOS", e));
+        warnings.push(format!(
+            "UEFI boot loader was not installed ({}); the disk still boots on BIOS",
+            e
+        ));
     }
 
     run_step(false, "chroot", &[t.mnt, "update-grub"])
@@ -10797,6 +11496,34 @@ mod tests {
     }
 
     #[test]
+    fn find_kernel_picks_newest_by_version() {
+        let dir = std::env::temp_dir().join(format!("sealinstall-ver-{}", std::process::id()));
+        let boot = dir.join("boot");
+        fs::create_dir_all(&boot).unwrap();
+        for f in [
+            "vmlinuz-6.12.9-amd64",
+            "initrd.img-6.12.9-amd64",
+            "vmlinuz-6.12.10-amd64",
+            "initrd.img-6.12.10-amd64",
+        ] {
+            fs::write(boot.join(f), b"x").unwrap();
+        }
+        let (k, i) = find_kernel_in_boot(&dir).unwrap();
+        assert_eq!(k, "/boot/vmlinuz-6.12.10-amd64");
+        assert_eq!(i.as_deref(), Some("/boot/initrd.img-6.12.10-amd64"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn version_cmp_orders_numbers_numerically() {
+        use std::cmp::Ordering::*;
+        assert_eq!(version_cmp("6.12.10", "6.12.9"), Greater);
+        assert_eq!(version_cmp("6.1", "6.1.0"), Less);
+        assert_eq!(version_cmp("a007", "a7"), Equal);
+        assert_eq!(version_cmp("vmlinuz-6.2", "vmlinuz-6.10"), Less);
+    }
+
+    #[test]
     fn find_kernel_without_initrd() {
         let dir = std::env::temp_dir().join(format!("sealinstall-test2-{}", std::process::id()));
         let boot = dir.join("boot");
@@ -10846,11 +11573,18 @@ use std::process;
 const VERSION: &str = "0.1.0";
 
 fn print_usage() {
-    println!("sealflash {} — Bootable USB creator for Seal Linux (Linux & Windows)", VERSION);
+    println!(
+        "sealflash {} — Bootable USB creator for Seal Linux (Linux & Windows)",
+        VERSION
+    );
     println!();
     println!("USAGE:");
-    println!("    sealflash                                            (Interactive USB flash wizard)");
-    println!("    sealflash list                                       (List removable USB drives)");
+    println!(
+        "    sealflash                                            (Interactive USB flash wizard)"
+    );
+    println!(
+        "    sealflash list                                       (List removable USB drives)"
+    );
     println!("    sealflash write <image.iso|.img> <device> [OPTIONS]  (Flash image to USB)");
     println!("    sealflash verify <image.iso|.img> <device>           (Verify USB SHA-256)");
     println!();
@@ -10880,7 +11614,13 @@ fn cmd_list() {
     }
     println!("Detected removable USB drives:");
     for (i, d) in devs.iter().enumerate() {
-        println!("  {}) {:<20} {:>10}  {}", i + 1, d.path, d.size_human(), d.model);
+        println!(
+            "  {}) {:<20} {:>10}  {}",
+            i + 1,
+            d.path,
+            d.size_human(),
+            d.model
+        );
     }
 }
 
@@ -10901,7 +11641,13 @@ fn run_interactive() -> Result<(), String> {
     } else {
         println!("\nRemovable USB drives:");
         for (i, d) in devs.iter().enumerate() {
-            println!("  {}) {:<20} {:>10}  {}", i + 1, d.path, d.size_human(), d.model);
+            println!(
+                "  {}) {:<20} {:>10}  {}",
+                i + 1,
+                d.path,
+                d.size_human(),
+                d.model
+            );
         }
         let sel = prompt("Select drive number (or enter path): ");
         if let Ok(idx) = sel.parse::<usize>() {
@@ -10919,7 +11665,10 @@ fn run_interactive() -> Result<(), String> {
         return Err("no target USB device selected".into());
     }
 
-    println!("\nWARNING: ALL DATA ON '{}' WILL BE PERMANENTLY ERASED!", target);
+    println!(
+        "\nWARNING: ALL DATA ON '{}' WILL BE PERMANENTLY ERASED!",
+        target
+    );
     if prompt("Type YES to flash: ") != "YES" {
         println!("Cancelled.");
         return Ok(());
@@ -10992,7 +11741,10 @@ fn main() {
                 flash::verify_image(Path::new(&args[2]), &args[3])
             }
         }
-        other => Err(format!("unknown command '{}' (try 'sealflash --help')", other)),
+        other => Err(format!(
+            "unknown command '{}' (try 'sealflash --help')",
+            other
+        )),
     };
 
     if let Err(e) = res {
@@ -11130,8 +11882,7 @@ pub fn is_device_removable(dev_path: &str) -> bool {
 #[cfg(target_os = "windows")]
 pub fn is_device_removable(dev_path: &str) -> bool {
     let list = list_usb_devices();
-    list.iter()
-        .any(|d| d.path.eq_ignore_ascii_case(dev_path))
+    list.iter().any(|d| d.path.eq_ignore_ascii_case(dev_path))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
@@ -11269,14 +12020,24 @@ pub fn write_image(
         }
     }
 
-    println!("==> [sealflash] Image:  {} ({:.1} MiB)", image_path.display(), total_bytes as f64 / (1024.0 * 1024.0));
+    println!(
+        "==> [sealflash] Image:  {} ({:.1} MiB)",
+        image_path.display(),
+        total_bytes as f64 / (1024.0 * 1024.0)
+    );
     println!("==> [sealflash] Target: {}", device_path);
 
     if dry_run {
         println!("[dry-run] unmount partitions on {}", device_path);
-        println!("[dry-run] stream {} bytes in 4 MiB chunks -> {} + fsync", total_bytes, device_path);
+        println!(
+            "[dry-run] stream {} bytes in 4 MiB chunks -> {} + fsync",
+            total_bytes, device_path
+        );
         if verify {
-            println!("[dry-run] read back {} bytes from {} and verify SHA-256", total_bytes, device_path);
+            println!(
+                "[dry-run] read back {} bytes from {} and verify SHA-256",
+                total_bytes, device_path
+            );
         }
         return Ok(());
     }
@@ -11338,14 +12099,20 @@ pub fn write_image(
     println!("  Source SHA-256: {}", src_hash);
 
     if verify {
-        println!("==> [sealflash] Verifying written bytes on {}...", device_path);
+        println!(
+            "==> [sealflash] Verifying written bytes on {}...",
+            device_path
+        );
         let mut dev_in = File::open(device_path)
             .map_err(|e| format!("failed reopening {} for verification: {}", device_path, e))?;
         let dev_hash = sha256::hash_exact_bytes(&mut dev_in, total_bytes)
             .map_err(|e| format!("verification read failed: {}", e))?;
         println!("  USB    SHA-256: {}", dev_hash);
         if src_hash != dev_hash {
-            return Err("SHA-256 MISMATCH! USB write may be corrupted — re-flash or try another drive.".into());
+            return Err(
+                "SHA-256 MISMATCH! USB write may be corrupted — re-flash or try another drive."
+                    .into(),
+            );
         }
         println!("==> [sealflash] VERIFIED OK! Bootable USB is ready.");
     } else {
@@ -11360,15 +12127,25 @@ pub fn verify_image(image_path: &Path, device_path: &str) -> Result<(), String> 
         .map_err(|e| format!("cannot read image '{}': {}", image_path.display(), e))?;
     let total = meta.len();
 
-    println!("==> [sealflash] Hashing source image {}...", image_path.display());
+    println!(
+        "==> [sealflash] Hashing source image {}...",
+        image_path.display()
+    );
     let mut src = File::open(image_path).map_err(|e| format!("open image failed: {}", e))?;
     let src_hash = sha256::hash_exact_bytes(&mut src, total)
         .map_err(|e| format!("source hash failed: {}", e))?;
     println!("  Source SHA-256: {}", src_hash);
 
-    println!("==> [sealflash] Hashing first {} bytes of {}...", total, device_path);
-    let mut dev = File::open(device_path)
-        .map_err(|e| format!("open device '{}' failed (run as root/Admin): {}", device_path, e))?;
+    println!(
+        "==> [sealflash] Hashing first {} bytes of {}...",
+        total, device_path
+    );
+    let mut dev = File::open(device_path).map_err(|e| {
+        format!(
+            "open device '{}' failed (run as root/Admin): {}",
+            device_path, e
+        )
+    })?;
     let dev_hash = sha256::hash_exact_bytes(&mut dev, total)
         .map_err(|e| format!("device hash failed: {}", e))?;
     println!("  Target SHA-256: {}", dev_hash);
@@ -11388,27 +12165,81 @@ __LFS_AIO_EOF__
 use std::io::{self, Read};
 
 const H0: [u32; 8] = [
-    0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a,
-    0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19,
+    0x6a09_e667,
+    0xbb67_ae85,
+    0x3c6e_f372,
+    0xa54f_f53a,
+    0x510e_527f,
+    0x9b05_688c,
+    0x1f83_d9ab,
+    0x5be0_cd19,
 ];
 
 const K: [u32; 64] = [
-    0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5,
-    0x3956_c25b, 0x59f1_11f1, 0x923f_82a4, 0xab1c_5ed5,
-    0xd807_aa98, 0x1283_5b01, 0x2431_85be, 0x550c_7dc3,
-    0x72be_5d74, 0x80de_b1fe, 0x9bdc_06a7, 0xc19b_f174,
-    0xe49b_69c1, 0xefbe_4786, 0x0fc1_9dc6, 0x240c_a1cc,
-    0x2de9_2c6f, 0x4a74_84aa, 0x5cb0_a9dc, 0x76f9_88da,
-    0x983e_5152, 0xa831_c66d, 0xb003_27c8, 0xbf59_7fc7,
-    0xc6e0_0bf3, 0xd5a7_9147, 0x06ca_6351, 0x1429_2967,
-    0x27b7_0a85, 0x2e1b_2138, 0x4d2c_6dfc, 0x5338_0d13,
-    0x650a_7354, 0x766a_0abb, 0x81c2_c92e, 0x9272_2c85,
-    0xa2bf_e8a1, 0xa81a_664b, 0xc24b_8b70, 0xc76c_51a3,
-    0xd192_e819, 0xd699_0624, 0xf40e_3585, 0x106a_a070,
-    0x19a4_c116, 0x1e37_6c08, 0x2748_774c, 0x34b0_bcb5,
-    0x391c_0cb3, 0x4ed8_aa4a, 0x5b9c_ca4f, 0x682e_6ff3,
-    0x748f_82ee, 0x78a5_636f, 0x84c8_7814, 0x8cc7_0208,
-    0x90be_fffa, 0xa450_6ceb, 0xbef9_a3f7, 0xc671_78f2,
+    0x428a_2f98,
+    0x7137_4491,
+    0xb5c0_fbcf,
+    0xe9b5_dba5,
+    0x3956_c25b,
+    0x59f1_11f1,
+    0x923f_82a4,
+    0xab1c_5ed5,
+    0xd807_aa98,
+    0x1283_5b01,
+    0x2431_85be,
+    0x550c_7dc3,
+    0x72be_5d74,
+    0x80de_b1fe,
+    0x9bdc_06a7,
+    0xc19b_f174,
+    0xe49b_69c1,
+    0xefbe_4786,
+    0x0fc1_9dc6,
+    0x240c_a1cc,
+    0x2de9_2c6f,
+    0x4a74_84aa,
+    0x5cb0_a9dc,
+    0x76f9_88da,
+    0x983e_5152,
+    0xa831_c66d,
+    0xb003_27c8,
+    0xbf59_7fc7,
+    0xc6e0_0bf3,
+    0xd5a7_9147,
+    0x06ca_6351,
+    0x1429_2967,
+    0x27b7_0a85,
+    0x2e1b_2138,
+    0x4d2c_6dfc,
+    0x5338_0d13,
+    0x650a_7354,
+    0x766a_0abb,
+    0x81c2_c92e,
+    0x9272_2c85,
+    0xa2bf_e8a1,
+    0xa81a_664b,
+    0xc24b_8b70,
+    0xc76c_51a3,
+    0xd192_e819,
+    0xd699_0624,
+    0xf40e_3585,
+    0x106a_a070,
+    0x19a4_c116,
+    0x1e37_6c08,
+    0x2748_774c,
+    0x34b0_bcb5,
+    0x391c_0cb3,
+    0x4ed8_aa4a,
+    0x5b9c_ca4f,
+    0x682e_6ff3,
+    0x748f_82ee,
+    0x78a5_636f,
+    0x84c8_7814,
+    0x8cc7_0208,
+    0x90be_fffa,
+    0xa450_6ceb,
+    0xbef9_a3f7,
+    0xc671_78f2,
 ];
 
 pub struct Sha256 {
@@ -11597,8 +12428,8 @@ use core::ptr;
 use config::{BootConfig, BootEntry, EntryKind, FixedStr};
 use uefi::{
     ascii_to_utf16, print_ascii, EfiBootServices, EfiFileProtocol, EfiHandle, EfiInputKey,
-    EfiLoadedImageProtocol, EfiSimpleTextInputProtocol, EfiSimpleTextOutputProtocol,
-    EfiStatus, EfiSystemTable, ATTR_BLACK_ON_CYAN, ATTR_CYAN_ON_BLACK, ATTR_GRAY_ON_BLACK,
+    EfiLoadedImageProtocol, EfiSimpleTextInputProtocol, EfiSimpleTextOutputProtocol, EfiStatus,
+    EfiSystemTable, ATTR_BLACK_ON_CYAN, ATTR_CYAN_ON_BLACK, ATTR_GRAY_ON_BLACK,
     ATTR_WHITE_ON_BLACK, ATTR_YELLOW_ON_BLACK, EFI_LOADED_IMAGE_PROTOCOL_GUID, EFI_RESET_COLD,
     EFI_RESET_SHUTDOWN, EFI_SUCCESS, SCAN_DOWN, SCAN_UP,
 };
@@ -11610,10 +12441,7 @@ fn panic(_info: &PanicInfo) -> ! {
     }
 }
 
-fn load_config(
-    bs: *mut EfiBootServices,
-    root: *mut EfiFileProtocol,
-) -> BootConfig {
+fn load_config(bs: *mut EfiBootServices, root: *mut EfiFileProtocol) -> BootConfig {
     let mut cfg = BootConfig::new();
 
     if let Some((buf, len)) = fs::read_file_pool(bs, root, "\\EFI\\SealBoot\\sealboot.conf") {
@@ -11671,11 +12499,7 @@ fn load_config(
     cfg
 }
 
-fn draw_countdown(
-    con_out: *mut EfiSimpleTextOutputProtocol,
-    row: usize,
-    countdown: Option<u32>,
-) {
+fn draw_countdown(con_out: *mut EfiSimpleTextOutputProtocol, row: usize, countdown: Option<u32>) {
     unsafe {
         ((*con_out).set_cursor_position)(con_out, 2, row);
         if let Some(secs) = countdown {
@@ -11708,12 +12532,20 @@ fn draw_menu(
         ((*con_out).set_attribute)(con_out, ATTR_CYAN_ON_BLACK);
     }
 
-    print_ascii(con_out, "========================================================\n");
-    print_ascii(con_out, "  SEALBOOT 0.1.0 — Seal Linux UEFI Boot Manager (Rust)\n");
-    print_ascii(con_out, "========================================================\n\n");
+    print_ascii(
+        con_out,
+        "========================================================\n",
+    );
+    print_ascii(
+        con_out,
+        "  SEALBOOT 0.1.0 — Seal Linux UEFI Boot Manager (Rust)\n",
+    );
+    print_ascii(
+        con_out,
+        "========================================================\n\n",
+    );
 
-    for i in 0..cfg.count {
-        let entry = &cfg.entries[i];
+    for (i, entry) in cfg.entries.iter().take(cfg.count).enumerate() {
         unsafe {
             ((*con_out).set_cursor_position)(con_out, 3, 6 + i * 2);
             if i == selected {
@@ -11742,7 +12574,7 @@ fn draw_menu(
 
     draw_countdown(con_out, 10 + cfg.count * 2, countdown);
 
-    // Render Seal Linux hexagonal crystal emblem in top-right UEFI framebuffer
+    // Draw the Seal Linux crest in the top-right corner of the framebuffer
     gop::draw_seal_crest(bs);
 }
 
@@ -11777,7 +12609,10 @@ fn boot_efi_entry(
         Some(pair) => pair,
         None => {
             unsafe { ((*con_out).set_attribute)(con_out, ATTR_YELLOW_ON_BLACK) };
-            print_ascii(con_out, "sealboot: ERROR — file not found on EFI System Partition!\n");
+            print_ascii(
+                con_out,
+                "sealboot: ERROR — file not found on EFI System Partition!\n",
+            );
             print_ascii(con_out, "Press any key to return to menu...\n");
             return 1;
         }
@@ -11798,7 +12633,10 @@ fn boot_efi_entry(
 
     if load_st != EFI_SUCCESS || child_handle.is_null() {
         unsafe { ((*con_out).set_attribute)(con_out, ATTR_YELLOW_ON_BLACK) };
-        print_ascii(con_out, "sealboot: LoadImage failed (is CONFIG_EFI_STUB=y enabled?)\n");
+        print_ascii(
+            con_out,
+            "sealboot: LoadImage failed (is CONFIG_EFI_STUB=y enabled?)\n",
+        );
         return load_st;
     }
 
@@ -11824,7 +12662,10 @@ fn boot_efi_entry(
         }
     }
 
-    print_ascii(con_out, "sealboot: transferring control via StartImage...\n");
+    print_ascii(
+        con_out,
+        "sealboot: transferring control via StartImage...\n",
+    );
     let start_st = unsafe { ((*bs).start_image)(child_handle, ptr::null_mut(), ptr::null_mut()) };
     if start_st != EFI_SUCCESS {
         unsafe { ((*bs).unload_image)(child_handle) };
@@ -11832,8 +12673,12 @@ fn boot_efi_entry(
     start_st
 }
 
+/// UEFI entry point.
+///
+/// # Safety
+/// Called only by the firmware, with a valid image handle and system table.
 #[no_mangle]
-pub extern "efiapi" fn efi_main(
+pub unsafe extern "efiapi" fn efi_main(
     image_handle: EfiHandle,
     system_table: *mut EfiSystemTable,
 ) -> EfiStatus {
@@ -11866,7 +12711,10 @@ pub extern "efiapi" fn efi_main(
     let root = match fs::open_root_volume(bs, device_handle) {
         Some(r) => r,
         None => {
-            print_ascii(con_out, "sealboot: failed to open EFI System Partition volume\n");
+            print_ascii(
+                con_out,
+                "sealboot: failed to open EFI System Partition volume\n",
+            );
             return 1;
         }
     };
@@ -11950,14 +12798,8 @@ pub extern "efiapi" fn efi_main(
                     ((*rt).reset_system)(EFI_RESET_SHUTDOWN, EFI_SUCCESS, 0, ptr::null());
                 },
                 EntryKind::EfiImage => {
-                    let status = boot_efi_entry(
-                        image_handle,
-                        device_handle,
-                        bs,
-                        root,
-                        con_out,
-                        &entry,
-                    );
+                    let status =
+                        boot_efi_entry(image_handle, device_handle, bs, root, con_out, &entry);
                     if status != EFI_SUCCESS {
                         // Wait for a keypress before returning to menu
                         while poll_key(con_in).is_none() {
@@ -11996,7 +12838,7 @@ pub const ATTR_CYAN_ON_BLACK: usize = 0x0B;
 pub const ATTR_YELLOW_ON_BLACK: usize = 0x0E;
 pub const ATTR_WHITE_ON_BLACK: usize = 0x0F;
 pub const ATTR_GRAY_ON_BLACK: usize = 0x07;
-pub const ATTR_BLACK_ON_CYAN: usize = 0x00 | (0x03 << 4);
+pub const ATTR_BLACK_ON_CYAN: usize = 0x03 << 4;
 
 // Key scan codes
 pub const SCAN_UP: u16 = 0x01;
@@ -12131,16 +12973,14 @@ pub struct EfiBootServices {
         usize,
         *mut EfiHandle,
     ) -> EfiStatus,
-    pub start_image:
-        extern "efiapi" fn(EfiHandle, *mut usize, *mut *mut u16) -> EfiStatus,
+    pub start_image: extern "efiapi" fn(EfiHandle, *mut usize, *mut *mut u16) -> EfiStatus,
     pub exit: *const c_void,
     pub unload_image: extern "efiapi" fn(EfiHandle) -> EfiStatus,
     pub exit_boot_services: *const c_void,
     // Misc Services
     pub get_next_monotonic_count: *const c_void,
     pub stall: extern "efiapi" fn(usize) -> EfiStatus,
-    pub set_watchdog_timer:
-        extern "efiapi" fn(usize, u64, usize, *const u16) -> EfiStatus,
+    pub set_watchdog_timer: extern "efiapi" fn(usize, u64, usize, *const u16) -> EfiStatus,
     // DriverSupport Services
     pub connect_controller: *const c_void,
     pub disconnect_controller: *const c_void,
@@ -12193,21 +13033,15 @@ pub struct EfiSimpleFileSystemProtocol {
 #[repr(C)]
 pub struct EfiFileProtocol {
     pub revision: u64,
-    pub open: extern "efiapi" fn(
-        *mut Self,
-        *mut *mut EfiFileProtocol,
-        *const u16,
-        u64,
-        u64,
-    ) -> EfiStatus,
+    pub open:
+        extern "efiapi" fn(*mut Self, *mut *mut EfiFileProtocol, *const u16, u64, u64) -> EfiStatus,
     pub close: extern "efiapi" fn(*mut Self) -> EfiStatus,
     pub delete: *const c_void,
     pub read: extern "efiapi" fn(*mut Self, *mut usize, *mut u8) -> EfiStatus,
     pub write: *const c_void,
     pub get_position: *const c_void,
     pub set_position: *const c_void,
-    pub get_info:
-        extern "efiapi" fn(*mut Self, *const EfiGuid, *mut usize, *mut u8) -> EfiStatus,
+    pub get_info: extern "efiapi" fn(*mut Self, *const EfiGuid, *mut usize, *mut u8) -> EfiStatus,
 }
 
 #[repr(C)]
@@ -12354,7 +13188,12 @@ pub fn read_file_pool(
     let mut info_buf = [0u8; 512];
     let mut info_len = info_buf.len();
     let info_st = unsafe {
-        ((*file).get_info)(file, &EFI_FILE_INFO_GUID, &mut info_len, info_buf.as_mut_ptr())
+        ((*file).get_info)(
+            file,
+            &EFI_FILE_INFO_GUID,
+            &mut info_len,
+            info_buf.as_mut_ptr(),
+        )
     };
     if info_st != EFI_SUCCESS || info_len < 16 {
         unsafe { ((*file).close)(file) };
@@ -12559,7 +13398,11 @@ fn parse_u32(s: &str) -> Option<u32> {
             return None;
         }
     }
-    if any { Some(val) } else { None }
+    if any {
+        Some(val)
+    } else {
+        None
+    }
 }
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/sealboot/src"
@@ -12930,7 +13773,7 @@ fi
 
 # Kernel-facing DLLs peloader implements itself (never copied).
 is_kernel_facing() {
-    case "$(echo "$1" | tr 'A-Z' 'a-z')" in
+    case "$(echo "$1" | tr '[:upper:]' '[:lower:]')" in
         ntdll.dll|kernel32.dll|kernelbase.dll|user32.dll|gdi32.dll|gdi32full.dll|win32u.dll|\
         advapi32.dll|sechost.dll|bcrypt.dll|bcryptprimitives.dll|cryptbase.dll|shell32.dll|ole32.dll|\
         secur32.dll|userenv.dll|ws2_32.dll|wsock32.dll|mswsock.dll|shlwapi.dll|version.dll|\
@@ -12946,7 +13789,7 @@ msvcp_win.dll msvcr100.dll msvcr110.dll msvcr120.dll msvcp100.dll msvcp110.dll m
 vcomp140.dll zlib1.dll"
 
 if [ "${MODE}" = "all" ]; then
-    CANDIDATES="$(cd "${SRC}" && ls -1 | grep -i '\.dll$' || true)"
+    CANDIDATES="$(find "${SRC}" -maxdepth 1 -type f -iname '*.dll' -exec basename {} \; | sort)"
 else
     CANDIDATES="${RUNTIME_SET}"
 fi
@@ -12959,12 +13802,10 @@ echo "    These files are Microsoft's: use them only with your own licensed Wind
 copied=0
 skipped=0
 for name in ${CANDIDATES}; do
-    src_file=""
-    for f in "${SRC}/${name}" "$(ls -1d "${SRC}"/* 2>/dev/null | grep -i "/${name}\$" | head -n1)"; do
-        [ -n "$f" ] && [ -f "$f" ] && { src_file="$f"; break; }
-    done
+    # Windows file names are case-insensitive: KERNEL32.dll and kernel32.dll are the same file.
+    src_file="$(find "${SRC}" -maxdepth 1 -type f -iname "${name}" -print 2>/dev/null | head -n1)"
     [ -n "${src_file}" ] || continue
-    base="$(basename "${src_file}" | tr 'A-Z' 'a-z')"
+    base="$(basename "${src_file}" | tr '[:upper:]' '[:lower:]')"
     if is_kernel_facing "${base}"; then
         skipped=$((skipped + 1))
         continue
@@ -13261,16 +14102,22 @@ pub extern "C" fn peloader_gui_set_trace(enabled: c_int) {
     TRACE.store(enabled != 0, Ordering::Relaxed);
 }
 
+/// Address of the GUI function `func_name` exported by `dll_name`, or 0 if this plugin
+/// does not provide it.
+///
+/// # Safety
+/// Both arguments must be null or point to NUL-terminated strings (peloader passes
+/// C string literals and names read from the program's import table).
 #[no_mangle]
-pub extern "C" fn peloader_gui_resolve(
+pub unsafe extern "C" fn peloader_gui_resolve(
     dll_name: *const c_char,
     func_name: *const c_char,
 ) -> usize {
     if dll_name.is_null() || func_name.is_null() {
         return 0;
     }
-    let dll = unsafe { read_cstr(dll_name) }.to_ascii_lowercase();
-    let func = unsafe { read_cstr(func_name) };
+    let dll = read_cstr(dll_name).to_ascii_lowercase();
+    let func = read_cstr(func_name);
 
     match dll.as_str() {
         "user32" => match func.as_str() {
@@ -13333,7 +14180,10 @@ extern "win64" fn u32_message_box_a(
     };
 
     if trace_enabled() {
-        eprintln!("[peloader-gui] MessageBoxA(title={:?}, body={:?})", title, body);
+        eprintln!(
+            "[peloader-gui] MessageBoxA(title={:?}, body={:?})",
+            title, body
+        );
     }
 
     let (dpy, screen, wm_del) = {
@@ -13361,7 +14211,8 @@ extern "win64" fn u32_message_box_a(
     unsafe {
         let root = x11::XRootWindow(dpy, screen);
         let black = x11::XBlackPixel(dpy, screen);
-        let xwin = x11::XCreateSimpleWindow(dpy, root, 200, 200, win_w, win_h, 1, black, 0x00F0_F0F0);
+        let xwin =
+            x11::XCreateSimpleWindow(dpy, root, 200, 200, win_w, win_h, 1, black, 0x00F0_F0F0);
 
         if let Ok(ctitle) = CString::new(title.as_str()) {
             x11::XStoreName(dpy, xwin, ctitle.as_ptr());
@@ -13405,9 +14256,25 @@ extern "win64" fn u32_message_box_a(
 
                     // OK button
                     x11::XSetForeground(dpy, gc, 0x00E1_E1E1);
-                    x11::XFillRectangle(dpy, xwin, gc, btn_x, btn_y, btn_w as c_uint, btn_h as c_uint);
+                    x11::XFillRectangle(
+                        dpy,
+                        xwin,
+                        gc,
+                        btn_x,
+                        btn_y,
+                        btn_w as c_uint,
+                        btn_h as c_uint,
+                    );
                     x11::XSetForeground(dpy, gc, 0x0060_6060);
-                    x11::XDrawRectangle(dpy, xwin, gc, btn_x, btn_y, btn_w as c_uint, btn_h as c_uint);
+                    x11::XDrawRectangle(
+                        dpy,
+                        xwin,
+                        gc,
+                        btn_x,
+                        btn_y,
+                        btn_w as c_uint,
+                        btn_h as c_uint,
+                    );
                     x11::XSetForeground(dpy, gc, 0x0000_0000);
                     x11::XDrawString(dpy, xwin, gc, btn_x + 34, btn_y + 18, ok_label.as_ptr(), 2);
                     x11::XFlush(dpy);
@@ -13612,7 +14479,10 @@ extern "win64" fn u32_create_window_ex_a(
 
 extern "win64" fn u32_show_window(hwnd: usize, cmd_show: i32) -> i32 {
     if trace_enabled() {
-        eprintln!("[peloader-gui] ShowWindow(hwnd=0x{:x}, cmd={})", hwnd, cmd_show);
+        eprintln!(
+            "[peloader-gui] ShowWindow(hwnd=0x{:x}, cmd={})",
+            hwnd, cmd_show
+        );
     }
     let st = state().lock().unwrap();
     if st.display == 0 {
@@ -14043,13 +14913,7 @@ extern "win64" fn gdi_set_bk_mode(hdc: usize, mode: i32) -> i32 {
     }
 }
 
-extern "win64" fn gdi_text_out_a(
-    hdc: usize,
-    x: i32,
-    y: i32,
-    text: *const c_char,
-    len: i32,
-) -> i32 {
+extern "win64" fn gdi_text_out_a(hdc: usize, x: i32, y: i32, text: *const c_char, len: i32) -> i32 {
     if text.is_null() || len <= 0 {
         return 0;
     }
@@ -14066,18 +14930,20 @@ extern "win64" fn gdi_text_out_a(
         x11::XSetForeground(dpy, dc.gc as x11::GC, dc.text_color);
         x11::XSetBackground(dpy, dc.gc as x11::GC, dc.bk_color);
         // XDrawString uses the font baseline; shift down ~14px to match Win32 top-left origin.
-        x11::XDrawString(dpy, dc.xwin, dc.gc as x11::GC, x, y + 14, text, len as c_int);
+        x11::XDrawString(
+            dpy,
+            dc.xwin,
+            dc.gc as x11::GC,
+            x,
+            y + 14,
+            text,
+            len as c_int,
+        );
     }
     1
 }
 
-extern "win64" fn gdi_rectangle(
-    hdc: usize,
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-) -> i32 {
+extern "win64" fn gdi_rectangle(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) -> i32 {
     let st = state().lock().unwrap();
     if st.display == 0 {
         return 0;
@@ -14160,15 +15026,9 @@ pub const EXPOSURE_MASK: c_long = 1 << 15;
 pub const STRUCTURE_NOTIFY_MASK: c_long = 1 << 17;
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct XEvent {
     pub raw: [c_long; 24],
-}
-
-impl Default for XEvent {
-    fn default() -> Self {
-        Self { raw: [0; 24] }
-    }
 }
 
 impl XEvent {
@@ -15075,13 +15935,11 @@ def validate_pe(path: str):
         ilt, _, _, name_rva, iat = struct.unpack_from("<IIIII", img, d)
         if ilt == 0 and name_rva == 0 and iat == 0:
             break
-        dll = cstr(name_rva)
         p = ilt
         while True:
             ent = struct.unpack_from("<Q", img, p)[0]
             if ent == 0:
                 break
-            _fn = cstr(ent + 2)
             imp_count += 1
             p += 8
         d += 20
@@ -15421,9 +16279,7 @@ import os
 import pty
 import re
 import select
-import shutil
 import signal
-import struct
 import sys
 import termios
 import time
@@ -16023,7 +16879,6 @@ HOST_NAME="$(hostname 2>/dev/null || cat /etc/hostname 2>/dev/null || echo seal-
 USER_NAME="${USER:-$(id -un 2>/dev/null || echo seal)}"
 KERNEL="$(uname -r 2>/dev/null || echo unknown)"
 UPTIME="$(uptime -p 2>/dev/null | sed 's/^up //' || echo unknown)"
-SHELL_NAME="$(basename "${SHELL:-/bin/sh}")"
 DE_NAME="KDE Plasma 6 (${XDG_SESSION_TYPE:-wayland})"
 CPU_NAME="$(awk -F: '/model name/{gsub(/^ +/,"",$2); gsub(/\(R\)|\(TM\)|CPU /,"",$2); print $2; exit}' /proc/cpuinfo 2>/dev/null || uname -m)"
 MEM_INFO="$(awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} END{if(t>0) printf "%d MiB / %d MiB", (t-a)/1024, t/1024; else print "unknown"}' /proc/meminfo 2>/dev/null || echo unknown)"
@@ -16035,19 +16890,25 @@ if [ -r /sys/block/zram0/disksize ]; then
     fi
 fi
 
-INFO_1="${C1}${USER_NAME}${RST}@${C3}${HOST_NAME}${RST}"
-INFO_2="${DIM}──────────────────────────────${RST}"
-INFO_3="${C1}OS:${RST}      ${OS_NAME}"
-INFO_4="${C1}Kernel:${RST}  Linux ${KERNEL}"
-INFO_5="${C1}Uptime:${RST}  ${UPTIME}"
-INFO_6="${C1}DE:${RST}      ${DE_NAME}"
-INFO_7="${C1}Theme:${RST}   SealGlass / SealArctic"
-INFO_8="${C1}Icons:${RST}   Papirus-Dark (Arctic Cyan)"
-INFO_9="${C1}Font:${RST}    Inter / JetBrains Mono"
-INFO_10="${C1}Cursor:${RST}  Bibata-Modern-Ice"
-INFO_11="${C1}CPU:${RST}     ${CPU_NAME}"
-INFO_12="${C1}Memory:${RST}  ${MEM_INFO} | ZRAM ${ZRAM_INFO}"
-INFO_13="$(printf '\033[48;2;13;18;27m   \033[48;2;2;132;199m   \033[48;2;56;189;248m   \033[48;2;125;211;252m   \033[48;2;241;245;249m   \033[48;2;52;211;153m   \033[48;2;192;132;252m   \033[0m')"
+# The text shown to the right of logo line $1 (nothing past line 13).
+info_for_line() {
+    case "$1" in
+        1) printf '%s' "${C1}${USER_NAME}${RST}@${C3}${HOST_NAME}${RST}" ;;
+        2) printf '%s' "${DIM}──────────────────────────────${RST}" ;;
+        3) printf '%s' "${C1}OS:${RST}      ${OS_NAME}" ;;
+        4) printf '%s' "${C1}Kernel:${RST}  Linux ${KERNEL}" ;;
+        5) printf '%s' "${C1}Uptime:${RST}  ${UPTIME}" ;;
+        6) printf '%s' "${C1}DE:${RST}      ${DE_NAME}" ;;
+        7) printf '%s' "${C1}Theme:${RST}   SealGlass / SealArctic" ;;
+        8) printf '%s' "${C1}Icons:${RST}   Papirus-Dark (Arctic Cyan)" ;;
+        9) printf '%s' "${C1}Font:${RST}    Inter / JetBrains Mono" ;;
+        10) printf '%s' "${C1}Cursor:${RST}  Bibata-Modern-Ice" ;;
+        11) printf '%s' "${C1}CPU:${RST}     ${CPU_NAME}" ;;
+        12) printf '%s' "${C1}Memory:${RST}  ${MEM_INFO} | ZRAM ${ZRAM_INFO}" ;;
+        13) printf '\033[48;2;13;18;27m   \033[48;2;2;132;199m   \033[48;2;56;189;248m   \033[48;2;125;211;252m   \033[48;2;241;245;249m   \033[48;2;52;211;153m   \033[48;2;192;132;252m   \033[0m' ;;
+    esac
+}
+
 
 TERM_NAME="${TERM:-xterm-256color}"
 IMG_LINES=""
@@ -16098,8 +16959,7 @@ if [ -n "${IMG_LINES}" ]; then
     printf '\n'
     printf '%s\n' "${IMG_LINES}" | while IFS= read -r img_row; do
         idx=$((idx + 1))
-        eval "info_line=\"\${INFO_${idx}:-}\""
-        printf '  %s%s   %s\n' "${img_row}" "${RST}" "${info_line}"
+        printf '  %s%s   %s\n' "${img_row}" "${RST}" "$(info_for_line "${idx}")"
     done
     printf '\n'
     exit 0
@@ -16109,6 +16969,8 @@ idx=0
 printf '\n'
 while IFS= read -r raw_line; do
     idx=$((idx + 1))
+    # The ASCII art uses ${c1}..${c3} as literal color placeholders.
+    # shellcheck disable=SC2016
     plain="$(printf '%s' "${raw_line}" | sed -e 's/\${c[123]}//g')"
     pad_len=$((44 - ${#plain}))
     [ "${pad_len}" -lt 2 ] && pad_len=2
@@ -16117,8 +16979,7 @@ while IFS= read -r raw_line; do
         -e "s|\${c1}|${C1}|g" \
         -e "s|\${c2}|${C2}|g" \
         -e "s|\${c3}|${C3}|g")"
-    eval "info_line=\"\${INFO_${idx}:-}\""
-    printf ' %s%s%s%s\n' "${rendered}" "${RST}" "${pad}" "${info_line}"
+    printf ' %s%s%s%s\n' "${rendered}" "${RST}" "${pad}" "$(info_for_line "${idx}")"
 done < "${ASCII_FILE}"
 printf '\n'
 __LFS_AIO_EOF__
@@ -17205,7 +18066,7 @@ UUID=${EFI_UUID}   /boot/efi  vfat  umask=0077        0 2
 EOF
 
     # Locate installed kernel image inside /boot
-    _vmlinuz="$(ls -1 "${IMG_MNT}"/boot/vmlinuz* 2>/dev/null | head -n1 || true)"
+    _vmlinuz="$(find "${IMG_MNT}/boot" -maxdepth 1 -name 'vmlinuz*' 2>/dev/null | sort -V | tail -n1)"
     if [ -z "${_vmlinuz}" ]; then
         warn "No /boot/vmlinuz* kernel found inside ${IMG_MNT}/boot."
         warn "Compile and install your Linux kernel in ${LFS}/usr/src/linux before booting this image."
@@ -17215,7 +18076,7 @@ EOF
     fi
 
     _initrd_line=""
-    _initrd="$(ls -1 "${IMG_MNT}"/boot/initr* 2>/dev/null | head -n1 || true)"
+    _initrd="$(find "${IMG_MNT}/boot" -maxdepth 1 -name 'initr*' 2>/dev/null | sort -V | tail -n1)"
     if [ -n "${_initrd}" ]; then
         _initrd_line="    initrd /boot/$(basename "${_initrd}")"
     fi
@@ -17427,10 +18288,10 @@ make_live_iso() {
         -comp zstd -Xcompression-level 19 -noappend \
         -e sources blfs_root jhalfs dev proc sys run tmp var/tmp
 
-    _vmlinuz="$(ls -1 "${LFS}"/boot/vmlinuz* 2>/dev/null | head -n1 || true)"
+    _vmlinuz="$(find "${LFS}/boot" -maxdepth 1 -name 'vmlinuz*' 2>/dev/null | sort -V | tail -n1)"
     [ -n "${_vmlinuz}" ] || die "No kernel /boot/vmlinuz* found in ${LFS}/boot; build the kernel first."
     cp -v "${_vmlinuz}" "${_iso_dir}/boot/vmlinuz"
-    _initrd="$(ls -1 "${LFS}"/boot/initr* 2>/dev/null | head -n1 || true)"
+    _initrd="$(find "${LFS}/boot" -maxdepth 1 -name 'initr*' 2>/dev/null | sort -V | tail -n1)"
     if [ -n "${_initrd}" ]; then
         cp -v "${_initrd}" "${_iso_dir}/boot/initrd.img"
     else
@@ -17522,12 +18383,14 @@ __LFS_AIO_EOF__
 #
 # The Windows catalog is Microsoft's public winget index (the same one `winget` uses),
 # cached in ~/.cache/seal-store for a week. Nothing here needs an account or a token.
+import hashlib
 import json
 import os
 import re
 import sqlite3
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -17544,6 +18407,20 @@ def fetch(url, data=None, headers=None, timeout=30):
     req = urllib.request.Request(url, data=data, headers=h)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
+
+
+def download(url, dest, timeout=600):
+    """Streams url into dest (via dest.part); returns the SHA-256 of what was written."""
+    sha = hashlib.sha256()
+    req = urllib.request.Request(url, headers=UA)
+    with urllib.request.urlopen(req, timeout=timeout) as r, open(dest + ".part", "wb") as f:
+        while True:
+            chunk = r.read(1 << 20)
+            if not chunk:
+                break
+            sha.update(chunk)
+            f.write(chunk)
+    return sha.hexdigest()
 
 
 def flathub_search(query):
@@ -17629,25 +18506,46 @@ def winget_get(pkg_id, out_dir):
     real_id, (name, ver, pathpart) = next(iter(best.items()))
     rel = manifest_path(db, pathpart)
     text = fetch(f"{WINGET_CDN}/{rel}").decode("utf-8", "replace")
-    # Minimal YAML reading: each installer block has Architecture and InstallerUrl.
+    # Minimal YAML reading: each installer block lists Architecture, InstallerUrl and
+    # InstallerSha256 (in any order); a new "- " list item starts the next block.
     installers = []
-    arch = None
+    cur = {}
     for line in text.splitlines():
-        s = line.strip().lstrip("- ").strip()
-        if s.startswith("Architecture:"):
-            arch = s.split(":", 1)[1].strip()
-        elif s.startswith("InstallerUrl:"):
-            installers.append((arch, s.split(":", 1)[1].strip().strip("'\"")))
+        stripped = line.strip()
+        s = stripped.lstrip("- ").strip()
+        key, _, value = s.partition(":")
+        value = value.strip().strip("'\"")
+        if stripped.startswith("- ") and cur.get("url"):
+            installers.append(cur)
+            cur = {"arch": cur.get("arch")}  # an Architecture set above applies to later items
+        if key == "Architecture":
+            cur["arch"] = value
+        elif key == "InstallerUrl":
+            cur["url"] = value
+        elif key == "InstallerSha256":
+            cur["sha256"] = value.lower()
+    if cur.get("url"):
+        installers.append(cur)
     if not installers:
         sys.exit(f"{name} {ver}: the catalog lists no direct download")
-    pick = next((u for a, u in installers if a == "x64"), None) or \
-        next((u for a, u in installers if a in (None, "neutral")), None) or installers[0][1]
+    pick = next((i for i in installers if i.get("arch") == "x64"), None) or \
+        next((i for i in installers if i.get("arch") in (None, "neutral")), None) or installers[0]
+    url = pick["url"]
     os.makedirs(out_dir, exist_ok=True)
-    fname = os.path.basename(urllib.parse.urlparse(pick).path) or f"{real_id}-{ver}.exe"
+    fname = os.path.basename(urllib.parse.urlparse(url).path)
+    if fname in ("", ".", ".."):
+        fname = f"{real_id}-{ver}.exe"
     dest = os.path.join(out_dir, fname)
-    print(f"Downloading {name} {ver} from {urllib.parse.urlparse(pick).netloc} ...", file=sys.stderr)
-    with open(dest + ".part", "wb") as f:
-        f.write(fetch(pick, timeout=600))
+    print(f"Downloading {name} {ver} from {urllib.parse.urlparse(url).netloc} ...", file=sys.stderr)
+    got = download(url, dest)
+    want = pick.get("sha256")
+    if want and got != want:
+        os.remove(dest + ".part")
+        sys.exit(f"{name}: the download does not match the catalog's checksum (damaged or changed); "
+                 "nothing was saved. Try again later.")
+    if not want:
+        print("(the catalog lists no checksum for this download, so it could not be verified)",
+              file=sys.stderr)
     os.replace(dest + ".part", dest)
     print(dest)
 
@@ -17753,7 +18651,9 @@ fn cpu_name() -> String {
 fn registry() -> &'static Mutex<Registry> {
     static R: OnceLock<Mutex<Registry>> = OnceLock::new();
     R.get_or_init(|| {
-        let mut r = Registry { keys: BTreeMap::new() };
+        let mut r = Registry {
+            keys: BTreeMap::new(),
+        };
         let mut set = |key: &str, name: &str, ty: u32, data: Vec<u8>| {
             let mut path = String::new();
             for part in key.split('\\') {
@@ -17785,8 +18685,18 @@ fn registry() -> &'static Mutex<Registry> {
         ] {
             set(cv, n, REG_SZ, wide_bytes(v));
         }
-        set(cv, "CurrentMajorVersionNumber", REG_DWORD, 10u32.to_le_bytes().to_vec());
-        set(cv, "CurrentMinorVersionNumber", REG_DWORD, 0u32.to_le_bytes().to_vec());
+        set(
+            cv,
+            "CurrentMajorVersionNumber",
+            REG_DWORD,
+            10u32.to_le_bytes().to_vec(),
+        );
+        set(
+            cv,
+            "CurrentMinorVersionNumber",
+            REG_DWORD,
+            0u32.to_le_bytes().to_vec(),
+        );
         let cpu = "HKEY_LOCAL_MACHINE\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0";
         set(cpu, "ProcessorNameString", REG_SZ, wide_bytes(&cpu_name()));
         set(cpu, "~MHz", REG_DWORD, 3000u32.to_le_bytes().to_vec());
@@ -17874,11 +18784,23 @@ fn opt_w(p: *const u16) -> String {
     }
 }
 
-extern "win64" fn reg_open_key_ex_a(h: usize, sub: *const c_char, _opt: u32, _sam: u32, out: *mut usize) -> i32 {
+extern "win64" fn reg_open_key_ex_a(
+    h: usize,
+    sub: *const c_char,
+    _opt: u32,
+    _sam: u32,
+    out: *mut usize,
+) -> i32 {
     open_key(h, &opt_a(sub), false, out, core::ptr::null_mut())
 }
 
-extern "win64" fn reg_open_key_ex_w(h: usize, sub: *const u16, _opt: u32, _sam: u32, out: *mut usize) -> i32 {
+extern "win64" fn reg_open_key_ex_w(
+    h: usize,
+    sub: *const u16,
+    _opt: u32,
+    _sam: u32,
+    out: *mut usize,
+) -> i32 {
     open_key(h, &opt_w(sub), false, out, core::ptr::null_mut())
 }
 
@@ -17891,12 +18813,32 @@ extern "win64" fn reg_open_key_w(h: usize, sub: *const u16, out: *mut usize) -> 
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn reg_create_key_ex_a(h: usize, sub: *const c_char, _r: u32, _c: *const c_char, _o: u32, _s: u32, _sa: usize, out: *mut usize, disp: *mut u32) -> i32 {
+extern "win64" fn reg_create_key_ex_a(
+    h: usize,
+    sub: *const c_char,
+    _r: u32,
+    _c: *const c_char,
+    _o: u32,
+    _s: u32,
+    _sa: usize,
+    out: *mut usize,
+    disp: *mut u32,
+) -> i32 {
     open_key(h, &opt_a(sub), true, out, disp)
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn reg_create_key_ex_w(h: usize, sub: *const u16, _r: u32, _c: *const u16, _o: u32, _s: u32, _sa: usize, out: *mut usize, disp: *mut u32) -> i32 {
+extern "win64" fn reg_create_key_ex_w(
+    h: usize,
+    sub: *const u16,
+    _r: u32,
+    _c: *const u16,
+    _o: u32,
+    _s: u32,
+    _sa: usize,
+    out: *mut usize,
+    disp: *mut u32,
+) -> i32 {
     open_key(h, &opt_w(sub), true, out, disp)
 }
 
@@ -17926,7 +18868,10 @@ extern "win64" fn reg_close_key(h: usize) -> i32 {
 fn get_value(h: usize, name: &str) -> Result<(u32, Vec<u8>), i32> {
     let path = key_path(h).ok_or(ERROR_INVALID_HANDLE)?;
     let reg = registry().lock().unwrap();
-    let key = reg.keys.get(&path.to_lowercase()).ok_or(ERROR_FILE_NOT_FOUND)?;
+    let key = reg
+        .keys
+        .get(&path.to_lowercase())
+        .ok_or(ERROR_FILE_NOT_FOUND)?;
     key.values
         .get(&name.to_lowercase())
         .map(|(_, t, d)| (*t, d.clone()))
@@ -17936,14 +18881,23 @@ fn get_value(h: usize, name: &str) -> Result<(u32, Vec<u8>), i32> {
 /// REG_SZ data is stored as UTF-16; narrow APIs convert it.
 fn narrow_data(ty: u32, data: &[u8]) -> Vec<u8> {
     if matches!(ty, REG_SZ | REG_EXPAND_SZ | REG_MULTI_SZ) {
-        let units: Vec<u16> = data.chunks(2).map(|c| u16::from_le_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect();
+        let units: Vec<u16> = data
+            .chunks(2)
+            .map(|c| u16::from_le_bytes([c[0], *c.get(1).unwrap_or(&0)]))
+            .collect();
         String::from_utf16_lossy(&units).into_bytes()
     } else {
         data.to_vec()
     }
 }
 
-unsafe fn return_data(ty: u32, data: &[u8], type_out: *mut u32, buf: *mut u8, len: *mut u32) -> i32 {
+unsafe fn return_data(
+    ty: u32,
+    data: &[u8],
+    type_out: *mut u32,
+    buf: *mut u8,
+    len: *mut u32,
+) -> i32 {
     put(type_out, ty);
     if len.is_null() {
         return ERROR_SUCCESS;
@@ -17960,14 +18914,28 @@ unsafe fn return_data(ty: u32, data: &[u8], type_out: *mut u32, buf: *mut u8, le
     ERROR_SUCCESS
 }
 
-extern "win64" fn reg_query_value_ex_w(h: usize, name: *const u16, _r: *mut u32, ty: *mut u32, buf: *mut u8, len: *mut u32) -> i32 {
+extern "win64" fn reg_query_value_ex_w(
+    h: usize,
+    name: *const u16,
+    _r: *mut u32,
+    ty: *mut u32,
+    buf: *mut u8,
+    len: *mut u32,
+) -> i32 {
     match get_value(h, &opt_w(name)) {
         Ok((t, d)) => unsafe { return_data(t, &d, ty, buf, len) },
         Err(e) => e,
     }
 }
 
-extern "win64" fn reg_query_value_ex_a(h: usize, name: *const c_char, _r: *mut u32, ty: *mut u32, buf: *mut u8, len: *mut u32) -> i32 {
+extern "win64" fn reg_query_value_ex_a(
+    h: usize,
+    name: *const c_char,
+    _r: *mut u32,
+    ty: *mut u32,
+    buf: *mut u8,
+    len: *mut u32,
+) -> i32 {
     match get_value(h, &opt_a(name)) {
         Ok((t, d)) => unsafe { return_data(t, &narrow_data(t, &d), ty, buf, len) },
         Err(e) => e,
@@ -17975,7 +18943,15 @@ extern "win64" fn reg_query_value_ex_a(h: usize, name: *const c_char, _r: *mut u
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn reg_get_value_w(h: usize, sub: *const u16, value: *const u16, _flags: u32, ty: *mut u32, buf: *mut u8, len: *mut u32) -> i32 {
+extern "win64" fn reg_get_value_w(
+    h: usize,
+    sub: *const u16,
+    value: *const u16,
+    _flags: u32,
+    ty: *mut u32,
+    buf: *mut u8,
+    len: *mut u32,
+) -> i32 {
     let mut k = 0usize;
     let r = open_key(h, &opt_w(sub), false, &mut k, core::ptr::null_mut());
     if r != ERROR_SUCCESS {
@@ -17987,7 +18963,15 @@ extern "win64" fn reg_get_value_w(h: usize, sub: *const u16, value: *const u16, 
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn reg_get_value_a(h: usize, sub: *const c_char, value: *const c_char, _flags: u32, ty: *mut u32, buf: *mut u8, len: *mut u32) -> i32 {
+extern "win64" fn reg_get_value_a(
+    h: usize,
+    sub: *const c_char,
+    value: *const c_char,
+    _flags: u32,
+    ty: *mut u32,
+    buf: *mut u8,
+    len: *mut u32,
+) -> i32 {
     let mut k = 0usize;
     let r = open_key(h, &opt_a(sub), false, &mut k, core::ptr::null_mut());
     if r != ERROR_SUCCESS {
@@ -18011,15 +18995,39 @@ fn set_value(h: usize, name: String, ty: u32, data: Vec<u8>) -> i32 {
     ERROR_SUCCESS
 }
 
-extern "win64" fn reg_set_value_ex_w(h: usize, name: *const u16, _r: u32, ty: u32, data: *const u8, len: u32) -> i32 {
-    let d = if data.is_null() { Vec::new() } else { unsafe { core::slice::from_raw_parts(data, len as usize) }.to_vec() };
+extern "win64" fn reg_set_value_ex_w(
+    h: usize,
+    name: *const u16,
+    _r: u32,
+    ty: u32,
+    data: *const u8,
+    len: u32,
+) -> i32 {
+    let d = if data.is_null() {
+        Vec::new()
+    } else {
+        unsafe { core::slice::from_raw_parts(data, len as usize) }.to_vec()
+    };
     set_value(h, opt_w(name), ty, d)
 }
 
-extern "win64" fn reg_set_value_ex_a(h: usize, name: *const c_char, _r: u32, ty: u32, data: *const u8, len: u32) -> i32 {
-    let raw = if data.is_null() { Vec::new() } else { unsafe { core::slice::from_raw_parts(data, len as usize) }.to_vec() };
+extern "win64" fn reg_set_value_ex_a(
+    h: usize,
+    name: *const c_char,
+    _r: u32,
+    ty: u32,
+    data: *const u8,
+    len: u32,
+) -> i32 {
+    let raw = if data.is_null() {
+        Vec::new()
+    } else {
+        unsafe { core::slice::from_raw_parts(data, len as usize) }.to_vec()
+    };
     let d = if matches!(ty, REG_SZ | REG_EXPAND_SZ | REG_MULTI_SZ) {
-        let s = String::from_utf8_lossy(&raw).trim_end_matches('\0').to_string();
+        let s = String::from_utf8_lossy(&raw)
+            .trim_end_matches('\0')
+            .to_string();
         wide_bytes(&s)
     } else {
         raw
@@ -18032,7 +19040,11 @@ fn delete_value(h: usize, name: String) -> i32 {
         return ERROR_INVALID_HANDLE;
     };
     let mut reg = registry().lock().unwrap();
-    match reg.keys.get_mut(&path.to_lowercase()).and_then(|k| k.values.remove(&name.to_lowercase())) {
+    match reg
+        .keys
+        .get_mut(&path.to_lowercase())
+        .and_then(|k| k.values.remove(&name.to_lowercase()))
+    {
         Some(_) => ERROR_SUCCESS,
         None => ERROR_FILE_NOT_FOUND,
     }
@@ -18080,14 +19092,27 @@ fn subkeys(path: &str) -> Vec<String> {
     let mut names: Vec<String> = reg
         .keys
         .keys()
-        .filter_map(|k| k.strip_prefix(&prefix).filter(|rest| !rest.contains('\\')).map(|s| s.to_string()))
+        .filter_map(|k| {
+            k.strip_prefix(&prefix)
+                .filter(|rest| !rest.contains('\\'))
+                .map(|s| s.to_string())
+        })
         .collect();
     names.sort();
     names
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn reg_enum_key_ex_w(h: usize, idx: u32, name: *mut u16, len: *mut u32, _r: *mut u32, _c: *mut u16, _cl: *mut u32, _t: *mut u64) -> i32 {
+extern "win64" fn reg_enum_key_ex_w(
+    h: usize,
+    idx: u32,
+    name: *mut u16,
+    len: *mut u32,
+    _r: *mut u32,
+    _c: *mut u16,
+    _cl: *mut u32,
+    _t: *mut u64,
+) -> i32 {
     let Some(path) = key_path(h) else {
         return ERROR_INVALID_HANDLE;
     };
@@ -18106,7 +19131,16 @@ extern "win64" fn reg_enum_key_ex_w(h: usize, idx: u32, name: *mut u16, len: *mu
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn reg_enum_key_ex_a(h: usize, idx: u32, name: *mut c_char, len: *mut u32, _r: *mut u32, _c: *mut c_char, _cl: *mut u32, _t: *mut u64) -> i32 {
+extern "win64" fn reg_enum_key_ex_a(
+    h: usize,
+    idx: u32,
+    name: *mut c_char,
+    len: *mut u32,
+    _r: *mut u32,
+    _c: *mut c_char,
+    _cl: *mut u32,
+    _t: *mut u64,
+) -> i32 {
     let Some(path) = key_path(h) else {
         return ERROR_INVALID_HANDLE;
     };
@@ -18125,13 +19159,24 @@ extern "win64" fn reg_enum_key_ex_a(h: usize, idx: u32, name: *mut c_char, len: 
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn reg_enum_value_w(h: usize, idx: u32, name: *mut u16, nlen: *mut u32, _r: *mut u32, ty: *mut u32, buf: *mut u8, len: *mut u32) -> i32 {
+extern "win64" fn reg_enum_value_w(
+    h: usize,
+    idx: u32,
+    name: *mut u16,
+    nlen: *mut u32,
+    _r: *mut u32,
+    ty: *mut u32,
+    buf: *mut u8,
+    len: *mut u32,
+) -> i32 {
     let Some(path) = key_path(h) else {
         return ERROR_INVALID_HANDLE;
     };
     let entry = {
         let reg = registry().lock().unwrap();
-        reg.keys.get(&path.to_lowercase()).and_then(|k| k.values.values().nth(idx as usize).cloned())
+        reg.keys
+            .get(&path.to_lowercase())
+            .and_then(|k| k.values.values().nth(idx as usize).cloned())
     };
     match entry {
         Some((n, t, d)) => unsafe {
@@ -18166,14 +19211,27 @@ extern "win64" fn reg_query_info_key_w(
     };
     let keys = subkeys(&path);
     let reg = registry().lock().unwrap();
-    let values = reg.keys.get(&path.to_lowercase()).map(|k| k.values.values().cloned().collect::<Vec<_>>()).unwrap_or_default();
+    let values = reg
+        .keys
+        .get(&path.to_lowercase())
+        .map(|k| k.values.values().cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
     unsafe {
         put(nsub, keys.len() as u32);
-        put(maxsub, keys.iter().map(|k| k.len()).max().unwrap_or(0) as u32);
+        put(
+            maxsub,
+            keys.iter().map(|k| k.len()).max().unwrap_or(0) as u32,
+        );
         put(maxclass, 0);
         put(nvalues, values.len() as u32);
-        put(maxname, values.iter().map(|v| v.0.len()).max().unwrap_or(0) as u32);
-        put(maxval, values.iter().map(|v| v.2.len()).max().unwrap_or(0) as u32);
+        put(
+            maxname,
+            values.iter().map(|v| v.0.len()).max().unwrap_or(0) as u32,
+        );
+        put(
+            maxval,
+            values.iter().map(|v| v.2.len()).max().unwrap_or(0) as u32,
+        );
     }
     ERROR_SUCCESS
 }
@@ -18187,7 +19245,9 @@ extern "win64" fn reg_ok() -> i32 {
 // ---------------------------------------------------------------------------
 
 pub fn user_name() -> String {
-    std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).unwrap_or_else(|_| "seal".into())
+    std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .unwrap_or_else(|_| "seal".into())
 }
 
 extern "win64" fn get_user_name_a(buf: *mut c_char, size: *mut u32) -> i32 {
@@ -18231,7 +19291,13 @@ extern "win64" fn open_thread_token(_t: usize, _a: u32, _self: i32, _out: *mut u
     fail(1008, 0) // ERROR_NO_TOKEN
 }
 
-extern "win64" fn get_token_information(_tok: usize, class: u32, buf: *mut u8, len: u32, ret: *mut u32) -> i32 {
+extern "win64" fn get_token_information(
+    _tok: usize,
+    class: u32,
+    buf: *mut u8,
+    len: u32,
+    ret: *mut u32,
+) -> i32 {
     match class {
         18 | 20 => {
             // TokenElevationType (1 = default) / TokenElevation (0 = not elevated)
@@ -18246,7 +19312,19 @@ extern "win64" fn get_token_information(_tok: usize, class: u32, buf: *mut u8, l
     }
 }
 
-extern "win64" fn allocate_and_initialize_sid(_auth: *const u8, _count: u8, _a: u32, _b: u32, _c: u32, _d: u32, _e: u32, _f: u32, _g: u32, _h: u32, out: *mut usize) -> i32 {
+extern "win64" fn allocate_and_initialize_sid(
+    _auth: *const u8,
+    _count: u8,
+    _a: u32,
+    _b: u32,
+    _c: u32,
+    _d: u32,
+    _e: u32,
+    _f: u32,
+    _g: u32,
+    _h: u32,
+    out: *mut usize,
+) -> i32 {
     unsafe { put(out, heap_alloc(0, 8, 32) as usize) };
     1
 }
@@ -18273,7 +19351,13 @@ extern "win64" fn rtl_gen_random(buf: *mut u8, len: u32) -> u8 {
     ntdll::random_fill(buf, len as usize) as u8
 }
 
-extern "win64" fn crypt_acquire_context(out: *mut usize, _c: usize, _p: usize, _t: u32, _f: u32) -> i32 {
+extern "win64" fn crypt_acquire_context(
+    out: *mut usize,
+    _c: usize,
+    _p: usize,
+    _t: u32,
+    _f: u32,
+) -> i32 {
     unsafe { put(out, 1) };
     1
 }
@@ -18290,7 +19374,12 @@ extern "win64" fn bcrypt_gen_random(_alg: usize, buf: *mut u8, len: u32, _flags:
     }
 }
 
-extern "win64" fn bcrypt_open_algorithm_provider(out: *mut usize, _alg: *const u16, _impl: *const u16, _flags: u32) -> u32 {
+extern "win64" fn bcrypt_open_algorithm_provider(
+    out: *mut usize,
+    _alg: *const u16,
+    _impl: *const u16,
+    _flags: u32,
+) -> u32 {
     unsafe { put(out, 1) };
     0
 }
@@ -18343,7 +19432,13 @@ fn ensure_dir(win: &str) {
     let _ = std::fs::create_dir_all(winpath::win_to_unix(win));
 }
 
-extern "win64" fn sh_get_folder_path_w(_hwnd: usize, csidl: u32, _tok: usize, _flags: u32, out: *mut u16) -> u32 {
+extern "win64" fn sh_get_folder_path_w(
+    _hwnd: usize,
+    csidl: u32,
+    _tok: usize,
+    _flags: u32,
+    out: *mut u16,
+) -> u32 {
     match csidl_path(csidl) {
         Some(p) => {
             ensure_dir(&p);
@@ -18354,7 +19449,13 @@ extern "win64" fn sh_get_folder_path_w(_hwnd: usize, csidl: u32, _tok: usize, _f
     }
 }
 
-extern "win64" fn sh_get_folder_path_a(_hwnd: usize, csidl: u32, _tok: usize, _flags: u32, out: *mut c_char) -> u32 {
+extern "win64" fn sh_get_folder_path_a(
+    _hwnd: usize,
+    csidl: u32,
+    _tok: usize,
+    _flags: u32,
+    out: *mut c_char,
+) -> u32 {
     match csidl_path(csidl) {
         Some(p) => {
             ensure_dir(&p);
@@ -18365,11 +19466,21 @@ extern "win64" fn sh_get_folder_path_a(_hwnd: usize, csidl: u32, _tok: usize, _f
     }
 }
 
-extern "win64" fn sh_get_special_folder_path_w(_hwnd: usize, out: *mut u16, csidl: u32, _create: i32) -> i32 {
+extern "win64" fn sh_get_special_folder_path_w(
+    _hwnd: usize,
+    out: *mut u16,
+    csidl: u32,
+    _create: i32,
+) -> i32 {
     (sh_get_folder_path_w(0, csidl, 0, 0, out) == 0) as i32
 }
 
-extern "win64" fn sh_get_special_folder_path_a(_hwnd: usize, out: *mut c_char, csidl: u32, _create: i32) -> i32 {
+extern "win64" fn sh_get_special_folder_path_a(
+    _hwnd: usize,
+    out: *mut c_char,
+    csidl: u32,
+    _create: i32,
+) -> i32 {
     (sh_get_folder_path_a(0, csidl, 0, 0, out) == 0) as i32
 }
 
@@ -18391,7 +19502,12 @@ fn guid_string(g: *const u8) -> String {
     )
 }
 
-extern "win64" fn sh_get_known_folder_path(id: *const u8, _flags: u32, _tok: usize, out: *mut *mut u16) -> u32 {
+extern "win64" fn sh_get_known_folder_path(
+    id: *const u8,
+    _flags: u32,
+    _tok: usize,
+    out: *mut *mut u16,
+) -> u32 {
     let csidl = match guid_string(id).as_str() {
         "3EB685DB-65F9-4CF6-A03A-E3EF65729F3D" => 0x1A,
         "F1B32785-6FBA-4FCF-9D55-7B8E7F157091" => 0x1C,
@@ -18472,10 +19588,16 @@ extern "win64" fn command_line_to_argv_w(cmd: *const u16, argc: *mut i32) -> *mu
 }
 
 fn shell_execute(file: String, params: String) -> usize {
-    let target = if file.contains("://") { file.clone() } else { winpath::win_to_unix(&file).to_string_lossy().into_owned() };
+    let target = if file.contains("://") {
+        file.clone()
+    } else {
+        winpath::win_to_unix(&file).to_string_lossy().into_owned()
+    };
     let is_exe = file.to_lowercase().ends_with(".exe");
     let result = if is_exe {
-        let mut c = std::process::Command::new(std::env::current_exe().unwrap_or_else(|_| "peloader".into()));
+        let mut c = std::process::Command::new(
+            std::env::current_exe().unwrap_or_else(|_| "peloader".into()),
+        );
         c.arg("--").arg(&target);
         c.args(winpath::split_command_line(&params));
         c.spawn()
@@ -18488,11 +19610,25 @@ fn shell_execute(file: String, params: String) -> usize {
     }
 }
 
-extern "win64" fn shell_execute_w(_hwnd: usize, _op: *const u16, file: *const u16, params: *const u16, _dir: *const u16, _show: i32) -> usize {
+extern "win64" fn shell_execute_w(
+    _hwnd: usize,
+    _op: *const u16,
+    file: *const u16,
+    params: *const u16,
+    _dir: *const u16,
+    _show: i32,
+) -> usize {
     shell_execute(opt_w(file), opt_w(params))
 }
 
-extern "win64" fn shell_execute_a(_hwnd: usize, _op: *const c_char, file: *const c_char, params: *const c_char, _dir: *const c_char, _show: i32) -> usize {
+extern "win64" fn shell_execute_a(
+    _hwnd: usize,
+    _op: *const c_char,
+    file: *const c_char,
+    params: *const c_char,
+    _dir: *const c_char,
+    _show: i32,
+) -> usize {
     shell_execute(opt_a(file), opt_a(params))
 }
 
@@ -18533,9 +19669,18 @@ pub fn resolve(name: &str) -> Option<usize> {
         "AllocateAndInitializeSid" => a!(allocate_and_initialize_sid),
         "FreeSid" => a!(free_sid),
         "CheckTokenMembership" => a!(check_token_membership),
-        "InitializeSecurityDescriptor" | "SetSecurityDescriptorDacl" | "IsValidSid" | "LookupPrivilegeValueA"
-        | "LookupPrivilegeValueW" | "AdjustTokenPrivileges" | "DeregisterEventSource" | "ReportEventA" | "ReportEventW"
-        | "CryptReleaseContext" | "ImpersonateSelf" | "RevertToSelf" => a!(ok_true),
+        "InitializeSecurityDescriptor"
+        | "SetSecurityDescriptorDacl"
+        | "IsValidSid"
+        | "LookupPrivilegeValueA"
+        | "LookupPrivilegeValueW"
+        | "AdjustTokenPrivileges"
+        | "DeregisterEventSource"
+        | "ReportEventA"
+        | "ReportEventW"
+        | "CryptReleaseContext"
+        | "ImpersonateSelf"
+        | "RevertToSelf" => a!(ok_true),
         "EqualSid" => a!(ok_false),
         "SystemFunction036" | "RtlGenRandom" => a!(rtl_gen_random),
         "CryptAcquireContextA" | "CryptAcquireContextW" => a!(crypt_acquire_context),
@@ -18544,8 +19689,15 @@ pub fn resolve(name: &str) -> Option<usize> {
         "BCryptOpenAlgorithmProvider" => a!(bcrypt_open_algorithm_provider),
         "BCryptCloseAlgorithmProvider" => a!(bcrypt_status_ok),
         "EventRegister" => a!(event_register),
-        "EventUnregister" | "EventWrite" | "EventWriteTransfer" | "EventWriteString" | "EventSetInformation"
-        | "EventActivityIdControl" | "RegisterTraceGuidsW" | "UnregisterTraceGuids" | "TraceEvent" => a!(status_zero),
+        "EventUnregister"
+        | "EventWrite"
+        | "EventWriteTransfer"
+        | "EventWriteString"
+        | "EventSetInformation"
+        | "EventActivityIdControl"
+        | "RegisterTraceGuidsW"
+        | "UnregisterTraceGuids"
+        | "TraceEvent" => a!(status_zero),
         "EventEnabled" | "EventProviderEnabled" => a!(ok_false),
         "RegisterEventSourceA" | "RegisterEventSourceW" => a!(register_event_source),
         "SHGetFolderPathW" => a!(sh_get_folder_path_w),
@@ -18559,7 +19711,8 @@ pub fn resolve(name: &str) -> Option<usize> {
         "CoTaskMemAlloc" => a!(co_task_mem_alloc),
         "CoTaskMemFree" => a!(co_task_mem_free),
         "CoTaskMemRealloc" => a!(co_task_mem_realloc),
-        "CoInitialize" | "CoInitializeEx" | "OleInitialize" | "CoUninitialize" | "OleUninitialize" => a!(co_initialize),
+        "CoInitialize" | "CoInitializeEx" | "OleInitialize" | "CoUninitialize"
+        | "OleUninitialize" => a!(co_initialize),
         _ => return None,
     };
     Some(r)
@@ -18572,17 +19725,43 @@ mod tests {
     #[test]
     fn registry_round_trip() {
         let mut k = 0usize;
-        assert_eq!(open_key(0x8000_0001, "Software\\SealTest", true, &mut k, core::ptr::null_mut()), 0);
-        assert_eq!(set_value(k, "Answer".into(), REG_DWORD, 42u32.to_le_bytes().to_vec()), 0);
-        assert_eq!(get_value(k, "answer").unwrap(), (REG_DWORD, 42u32.to_le_bytes().to_vec()));
+        assert_eq!(
+            open_key(
+                0x8000_0001,
+                "Software\\SealTest",
+                true,
+                &mut k,
+                core::ptr::null_mut()
+            ),
+            0
+        );
+        assert_eq!(
+            set_value(k, "Answer".into(), REG_DWORD, 42u32.to_le_bytes().to_vec()),
+            0
+        );
+        assert_eq!(
+            get_value(k, "answer").unwrap(),
+            (REG_DWORD, 42u32.to_le_bytes().to_vec())
+        );
         let mut cv = 0usize;
         assert_eq!(
-            open_key(0x8000_0002, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", false, &mut cv, core::ptr::null_mut()),
+            open_key(
+                0x8000_0002,
+                "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
+                false,
+                &mut cv,
+                core::ptr::null_mut()
+            ),
             0
         );
         let (t, d) = get_value(cv, "ProductName").unwrap();
         assert_eq!(t, REG_SZ);
-        assert_eq!(String::from_utf8(narrow_data(t, &d)).unwrap().trim_end_matches('\0'), "Windows 10 Pro");
+        assert_eq!(
+            String::from_utf8(narrow_data(t, &d))
+                .unwrap()
+                .trim_end_matches('\0'),
+            "Windows 10 Pro"
+        );
     }
 }
 __LFS_AIO_EOF__
@@ -18688,7 +19867,9 @@ unsafe impl Send for Args {}
 unsafe impl Sync for Args {}
 
 fn leak_c(s: &str) -> *mut c_char {
-    CString::new(s.replace('\0', " ")).unwrap_or_default().into_raw()
+    CString::new(s.replace('\0', " "))
+        .unwrap_or_default()
+        .into_raw()
 }
 
 fn leak_w(s: &str) -> *mut u16 {
@@ -18706,7 +19887,9 @@ fn args() -> &'static Args {
         let mut wargv: Vec<*mut u16> = list.iter().map(|a| leak_w(a)).collect();
         argv.push(core::ptr::null_mut());
         wargv.push(core::ptr::null_mut());
-        let mut vars: Vec<String> = std::env::vars().map(|(k, v)| format!("{}={}", k, v)).collect();
+        let mut vars: Vec<String> = std::env::vars()
+            .map(|(k, v)| format!("{}={}", k, v))
+            .collect();
         vars.sort_by_key(|v| v.to_uppercase());
         let mut envp: Vec<*mut c_char> = vars.iter().map(|v| leak_c(v)).collect();
         let mut wenvp: Vec<*mut u16> = vars.iter().map(|v| leak_w(v)).collect();
@@ -19011,7 +20194,13 @@ extern "win64" fn crt_towlower(c: u32) -> u32 {
 static ATEXIT: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-extern "win64" fn crt_getmainargs(argc: *mut i32, argv: *mut usize, envp: *mut usize, _wild: i32, _si: *mut c_void) -> i32 {
+extern "win64" fn crt_getmainargs(
+    argc: *mut i32,
+    argv: *mut usize,
+    envp: *mut usize,
+    _wild: i32,
+    _si: *mut c_void,
+) -> i32 {
     let d = data();
     unsafe {
         if !argc.is_null() {
@@ -19027,7 +20216,13 @@ extern "win64" fn crt_getmainargs(argc: *mut i32, argv: *mut usize, envp: *mut u
     0
 }
 
-extern "win64" fn crt_wgetmainargs(argc: *mut i32, argv: *mut usize, envp: *mut usize, _wild: i32, _si: *mut c_void) -> i32 {
+extern "win64" fn crt_wgetmainargs(
+    argc: *mut i32,
+    argv: *mut usize,
+    envp: *mut usize,
+    _wild: i32,
+    _si: *mut c_void,
+) -> i32 {
     let d = data();
     unsafe {
         if !argc.is_null() {
@@ -19187,7 +20382,9 @@ impl SigMap for Option<HashMap<i32, usize>> {
 
 extern "win64" fn crt_signal(sig: i32, handler: usize) -> usize {
     let mut g = SIGNALS.lock().unwrap();
-    g.get_or_insert_with(HashMap::new).insert(sig, handler).unwrap_or(0)
+    g.get_or_insert_with(HashMap::new)
+        .insert(sig, handler)
+        .unwrap_or(0)
 }
 
 extern "win64" fn crt_raise(sig: i32) -> i32 {
@@ -19262,7 +20459,11 @@ extern "win64" fn crt_msize(p: *mut c_void) -> usize {
 
 extern "win64" fn crt_recalloc(p: *mut c_void, n: usize, size: usize) -> *mut c_void {
     let total = n.saturating_mul(size);
-    let old = if p.is_null() { 0 } else { unsafe { sys::malloc_usable_size(p) } };
+    let old = if p.is_null() {
+        0
+    } else {
+        unsafe { sys::malloc_usable_size(p) }
+    };
     let q = crt_realloc(p, total);
     if !q.is_null() && total > old {
         unsafe { core::ptr::write_bytes((q as *mut u8).add(old), 0, total - old) };
@@ -19357,7 +20558,10 @@ extern "win64" fn crt_strnicmp(a: *const u8, b: *const u8, n: usize) -> i32 {
     let mut i = 0;
     unsafe {
         while i < n {
-            let (x, y) = ((*a.add(i)).to_ascii_lowercase(), (*b.add(i)).to_ascii_lowercase());
+            let (x, y) = (
+                (*a.add(i)).to_ascii_lowercase(),
+                (*b.add(i)).to_ascii_lowercase(),
+            );
             if x != y {
                 return x as i32 - y as i32;
             }
@@ -19492,14 +20696,22 @@ extern "win64" fn crt_strstr(h: *const u8, n: *const u8) -> *const u8 {
 extern "win64" fn crt_strspn(s: *const u8, set: *const u8) -> usize {
     unsafe {
         let st = CStr::from_ptr(set as *const c_char).to_bytes();
-        CStr::from_ptr(s as *const c_char).to_bytes().iter().take_while(|c| st.contains(c)).count()
+        CStr::from_ptr(s as *const c_char)
+            .to_bytes()
+            .iter()
+            .take_while(|c| st.contains(c))
+            .count()
     }
 }
 
 extern "win64" fn crt_strcspn(s: *const u8, set: *const u8) -> usize {
     unsafe {
         let st = CStr::from_ptr(set as *const c_char).to_bytes();
-        CStr::from_ptr(s as *const c_char).to_bytes().iter().take_while(|c| !st.contains(c)).count()
+        CStr::from_ptr(s as *const c_char)
+            .to_bytes()
+            .iter()
+            .take_while(|c| !st.contains(c))
+            .count()
     }
 }
 
@@ -19662,7 +20874,12 @@ extern "win64" fn crt_memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
 
 extern "win64" fn crt_memicmp(a: *const u8, b: *const u8, n: usize) -> i32 {
     for i in 0..n {
-        let (x, y) = unsafe { ((*a.add(i)).to_ascii_lowercase(), (*b.add(i)).to_ascii_lowercase()) };
+        let (x, y) = unsafe {
+            (
+                (*a.add(i)).to_ascii_lowercase(),
+                (*b.add(i)).to_ascii_lowercase(),
+            )
+        };
         if x != y {
             return x as i32 - y as i32;
         }
@@ -19730,7 +20947,10 @@ extern "win64" fn crt_wcsicmp(a: *const u16, b: *const u16) -> i32 {
     let mut i = 0;
     unsafe {
         loop {
-            let (x, y) = (crt_towlower(*a.add(i) as u32), crt_towlower(*b.add(i) as u32));
+            let (x, y) = (
+                crt_towlower(*a.add(i) as u32),
+                crt_towlower(*b.add(i) as u32),
+            );
             if x != y {
                 return x as i32 - y as i32;
             }
@@ -19876,10 +21096,19 @@ extern "win64" fn crt_mbtowc(d: *mut u16, s: *const u8, n: usize) -> i32 {
         return -1;
     }
     let bytes = unsafe { core::slice::from_raw_parts(s, need) };
-    match std::str::from_utf8(bytes).ok().and_then(|t| t.chars().next()) {
+    match std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|t| t.chars().next())
+    {
         Some(c) => {
             if !d.is_null() {
-                unsafe { *d = if (c as u32) < 0x10000 { c as u16 } else { 0xFFFD } };
+                unsafe {
+                    *d = if (c as u32) < 0x10000 {
+                        c as u16
+                    } else {
+                        0xFFFD
+                    }
+                };
             }
             need as i32
         }
@@ -19923,7 +21152,11 @@ unsafe fn parse_int(s: *const u8, end: *mut *const u8, base: i32, unsigned: bool
         p = p.add(1);
     }
     let mut b = base as u32;
-    if (b == 0 || b == 16) && *p == b'0' && (*p.add(1) == b'x' || *p.add(1) == b'X') && (*p.add(2) as char).is_ascii_hexdigit() {
+    if (b == 0 || b == 16)
+        && *p == b'0'
+        && (*p.add(1) == b'x' || *p.add(1) == b'X')
+        && (*p.add(2) as char).is_ascii_hexdigit()
+    {
         p = p.add(2);
         b = 16;
     } else if b == 0 && *p == b'0' {
@@ -20013,13 +21246,21 @@ unsafe fn parse_float(s: *const u8, end: *mut *const u8) -> f64 {
         p = p.add(1);
     }
     let rest = CStr::from_ptr(p as *const c_char).to_bytes();
-    let lower: Vec<u8> = rest.iter().take(8).map(|c| c.to_ascii_lowercase()).collect();
+    let lower: Vec<u8> = rest
+        .iter()
+        .take(8)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
     if lower.starts_with(b"inf") || lower.starts_with(b"nan") {
         let n = if lower.starts_with(b"infinity") { 8 } else { 3 };
         if !end.is_null() {
             *end = p.add(n);
         }
-        let v = if lower.starts_with(b"nan") { f64::NAN } else { f64::INFINITY };
+        let v = if lower.starts_with(b"nan") {
+            f64::NAN
+        } else {
+            f64::INFINITY
+        };
         return if text == "-" { -v } else { v };
     }
     let mut seen_digit = false;
@@ -20084,7 +21325,9 @@ extern "win64" fn crt_wcstol(s: *const u16, end: *mut *const u16, base: i32) -> 
     let v = crt_strtol(c.as_ptr() as *const u8, &mut e, base);
     if !end.is_null() {
         let consumed = e as usize - c.as_ptr() as usize;
-        let prefix = String::from_utf8_lossy(&c.as_bytes()[..consumed]).encode_utf16().count();
+        let prefix = String::from_utf8_lossy(&c.as_bytes()[..consumed])
+            .encode_utf16()
+            .count();
         unsafe { *end = s.add(prefix) };
     }
     v
@@ -20097,7 +21340,9 @@ extern "win64" fn crt_wcstod(s: *const u16, end: *mut *const u16) -> f64 {
     let v = crt_strtod(c.as_ptr() as *const u8, &mut e);
     if !end.is_null() {
         let consumed = e as usize - c.as_ptr() as usize;
-        let prefix = String::from_utf8_lossy(&c.as_bytes()[..consumed]).encode_utf16().count();
+        let prefix = String::from_utf8_lossy(&c.as_bytes()[..consumed])
+            .encode_utf16()
+            .count();
         unsafe { *end = s.add(prefix) };
     }
     v
@@ -20130,7 +21375,11 @@ unsafe fn write_c(buf: *mut u8, s: &str) -> *mut u8 {
 
 extern "win64" fn crt_itoa(v: i32, buf: *mut u8, radix: i32) -> *mut u8 {
     let neg = v < 0 && radix == 10;
-    let mag = if neg { (v as i64).unsigned_abs() } else { v as u32 as u64 };
+    let mag = if neg {
+        (v as i64).unsigned_abs()
+    } else {
+        v as u32 as u64
+    };
     unsafe { write_c(buf, &int_to_radix(mag, radix as u32, neg)) }
 }
 
@@ -20319,7 +21568,11 @@ extern "win64" fn crt_lseek(fd: i32, off: i32, whence: i32) -> i32 {
 
 extern "win64" fn crt_isatty(fd: i32) -> i32 {
     match fd_handle(fd) {
-        Some(h) => handles::with(h, |o| matches!(o, Obj::Std(f) if unsafe { sys::isatty(*f) } == 1)).unwrap_or(false) as i32,
+        Some(h) => handles::with(
+            h,
+            |o| matches!(o, Obj::Std(f) if unsafe { sys::isatty(*f) } == 1),
+        )
+        .unwrap_or(false) as i32,
         None => 0,
     }
 }
@@ -20363,7 +21616,9 @@ fn handle_metadata(h: usize) -> Option<std::fs::Metadata> {
     handles::with(h, |o| match o {
         Obj::File(f) => f.metadata().ok(),
         Obj::Std(fd) => {
-            let file = core::mem::ManuallyDrop::new(unsafe { <std::fs::File as std::os::unix::io::FromRawFd>::from_raw_fd(*fd) });
+            let file = core::mem::ManuallyDrop::new(unsafe {
+                <std::fs::File as std::os::unix::io::FromRawFd>::from_raw_fd(*fd)
+            });
             file.metadata().ok()
         }
         _ => None,
@@ -20372,7 +21627,10 @@ fn handle_metadata(h: usize) -> Option<std::fs::Metadata> {
 }
 
 extern "win64" fn crt_filelengthi64(fd: i32) -> i64 {
-    fd_handle(fd).and_then(handle_metadata).map(|m| m.len() as i64).unwrap_or(-1)
+    fd_handle(fd)
+        .and_then(handle_metadata)
+        .map(|m| m.len() as i64)
+        .unwrap_or(-1)
 }
 
 extern "win64" fn crt_filelength(fd: i32) -> i32 {
@@ -20382,7 +21640,13 @@ extern "win64" fn crt_filelength(fd: i32) -> i32 {
 unsafe fn fill_stat64(st: *mut u8, m: &std::fs::Metadata) {
     use std::os::unix::fs::MetadataExt;
     core::ptr::write_bytes(st, 0, 56);
-    let mut mode: u16 = if m.is_dir() { 0x4000 } else if m.file_type().is_file() { 0x8000 } else { 0x2000 };
+    let mut mode: u16 = if m.is_dir() {
+        0x4000
+    } else if m.file_type().is_file() {
+        0x8000
+    } else {
+        0x2000
+    };
     mode |= 0o444;
     if m.mode() & 0o200 != 0 {
         mode |= 0o222;
@@ -20460,11 +21724,15 @@ fn io_result(r: std::io::Result<()>) -> i32 {
 }
 
 extern "win64" fn crt_unlink(path: *const c_char) -> i32 {
-    io_result(std::fs::remove_file(win_to_unix(&unsafe { ansi_ptr_to_string(path) })))
+    io_result(std::fs::remove_file(win_to_unix(&unsafe {
+        ansi_ptr_to_string(path)
+    })))
 }
 
 extern "win64" fn crt_wunlink(path: *const u16) -> i32 {
-    io_result(std::fs::remove_file(win_to_unix(&unsafe { wide_ptr_to_string(path) })))
+    io_result(std::fs::remove_file(win_to_unix(&unsafe {
+        wide_ptr_to_string(path)
+    })))
 }
 
 extern "win64" fn crt_rename(a: *const c_char, b: *const c_char) -> i32 {
@@ -20475,15 +21743,21 @@ extern "win64" fn crt_rename(a: *const c_char, b: *const c_char) -> i32 {
 }
 
 extern "win64" fn crt_mkdir(path: *const c_char) -> i32 {
-    io_result(std::fs::create_dir(win_to_unix(&unsafe { ansi_ptr_to_string(path) })))
+    io_result(std::fs::create_dir(win_to_unix(&unsafe {
+        ansi_ptr_to_string(path)
+    })))
 }
 
 extern "win64" fn crt_rmdir(path: *const c_char) -> i32 {
-    io_result(std::fs::remove_dir(win_to_unix(&unsafe { ansi_ptr_to_string(path) })))
+    io_result(std::fs::remove_dir(win_to_unix(&unsafe {
+        ansi_ptr_to_string(path)
+    })))
 }
 
 extern "win64" fn crt_chdir(path: *const c_char) -> i32 {
-    io_result(std::env::set_current_dir(win_to_unix(&unsafe { ansi_ptr_to_string(path) })))
+    io_result(std::env::set_current_dir(win_to_unix(&unsafe {
+        ansi_ptr_to_string(path)
+    })))
 }
 
 extern "win64" fn crt_getcwd(buf: *mut u8, size: i32) -> *mut u8 {
@@ -20631,7 +21905,9 @@ fn stream_fill(fp: usize) -> bool {
     let mut buf = vec![0u8; 4096];
     let r = kernel32_io::read_handle(h, &mut buf);
     let mut g = streams().lock().unwrap();
-    let Some(s) = g.get_mut(&fp) else { return false };
+    let Some(s) = g.get_mut(&fp) else {
+        return false;
+    };
     match r {
         Ok(0) => {
             s.eof = true;
@@ -20700,7 +21976,11 @@ fn parse_mode(mode: &str) -> Option<i32> {
         'a' => (if plus { O_RDWR } else { O_WRONLY }) | O_CREAT | O_APPEND,
         _ => return None,
     };
-    Some(if mode.contains('x') { base | O_EXCL } else { base })
+    Some(if mode.contains('x') {
+        base | O_EXCL
+    } else {
+        base
+    })
 }
 
 fn fopen_impl(path: String, mode: String) -> usize {
@@ -20722,11 +22002,15 @@ extern "win64" fn crt_fopen(path: *const c_char, mode: *const c_char) -> usize {
         set_errno(EINVAL);
         return 0;
     }
-    fopen_impl(unsafe { ansi_ptr_to_string(path) }, unsafe { ansi_ptr_to_string(mode) })
+    fopen_impl(unsafe { ansi_ptr_to_string(path) }, unsafe {
+        ansi_ptr_to_string(mode)
+    })
 }
 
 extern "win64" fn crt_wfopen(path: *const u16, mode: *const u16) -> usize {
-    fopen_impl(unsafe { wide_ptr_to_string(path) }, unsafe { wide_ptr_to_string(mode) })
+    fopen_impl(unsafe { wide_ptr_to_string(path) }, unsafe {
+        wide_ptr_to_string(mode)
+    })
 }
 
 extern "win64" fn crt_fopen_s(out: *mut usize, path: *const c_char, mode: *const c_char) -> i32 {
@@ -20821,11 +22105,7 @@ extern "win64" fn crt_fread(buf: *mut u8, size: usize, n: usize, fp: usize) -> u
         s.rpos += k;
         got += k;
     }
-    if size == 0 {
-        0
-    } else {
-        got / size
-    }
+    got.checked_div(size).unwrap_or(0)
 }
 
 extern "win64" fn crt_fputc(c: i32, fp: usize) -> i32 {
@@ -20849,7 +22129,9 @@ extern "win64" fn crt_fputs(s: *const u8, fp: usize) -> i32 {
 }
 
 extern "win64" fn crt_puts(s: *const u8) -> i32 {
-    let mut b = unsafe { CStr::from_ptr(s as *const c_char) }.to_bytes().to_vec();
+    let mut b = unsafe { CStr::from_ptr(s as *const c_char) }
+        .to_bytes()
+        .to_vec();
     b.push(b'\n');
     if stream_write(iob_base() + FILE_SIZE, &b).is_ok() {
         0
@@ -20902,7 +22184,10 @@ extern "win64" fn crt_fgetwc(fp: usize) -> u16 {
         }
         bytes.push(c as u8);
     }
-    String::from_utf8_lossy(&bytes).encode_utf16().next().unwrap_or(0xFFFD)
+    String::from_utf8_lossy(&bytes)
+        .encode_utf16()
+        .next()
+        .unwrap_or(0xFFFD)
 }
 
 extern "win64" fn crt_ungetc(c: i32, fp: usize) -> i32 {
@@ -20987,11 +22272,21 @@ extern "win64" fn crt_gets(buf: *mut u8) -> *mut u8 {
 }
 
 extern "win64" fn crt_feof(fp: usize) -> i32 {
-    streams().lock().unwrap().get(&fp).map(|s| s.eof && s.rpos >= s.rbuf.len()).unwrap_or(false) as i32
+    streams()
+        .lock()
+        .unwrap()
+        .get(&fp)
+        .map(|s| s.eof && s.rpos >= s.rbuf.len())
+        .unwrap_or(false) as i32
 }
 
 extern "win64" fn crt_ferror(fp: usize) -> i32 {
-    streams().lock().unwrap().get(&fp).map(|s| s.err).unwrap_or(false) as i32
+    streams()
+        .lock()
+        .unwrap()
+        .get(&fp)
+        .map(|s| s.err)
+        .unwrap_or(false) as i32
 }
 
 extern "win64" fn crt_clearerr(fp: usize) {
@@ -21038,7 +22333,9 @@ extern "win64" fn crt_ftelli64(fp: usize) -> i64 {
             None => return -1,
         }
     };
-    handle_seek(h, SeekFrom::Current(0)).map(|p| p as i64 - ahead).unwrap_or(-1)
+    handle_seek(h, SeekFrom::Current(0))
+        .map(|p| p as i64 - ahead)
+        .unwrap_or(-1)
 }
 
 extern "win64" fn crt_ftell(fp: usize) -> i32 {
@@ -21091,7 +22388,12 @@ extern "win64" fn crt_tmpfile() -> usize {
     let dir = std::env::temp_dir();
     for i in 0..1000u32 {
         let p = dir.join(format!("peloader-tmp-{}-{}", std::process::id(), i));
-        if let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&p) {
+        if let Ok(f) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&p)
+        {
             let h = handles::insert(Obj::File(std::sync::Arc::new(f)));
             let fp = new_stream(h);
             if let Some(s) = streams().lock().unwrap().get_mut(&fp) {
@@ -21127,7 +22429,9 @@ extern "win64" fn crt_lock_file(_fp: usize) {}
 
 extern "win64" fn crt_perror(msg: *const c_char) {
     let e = unsafe { *errno_ptr() };
-    let text = unsafe { CStr::from_ptr(crt_strerror(e)) }.to_string_lossy().into_owned();
+    let text = unsafe { CStr::from_ptr(crt_strerror(e)) }
+        .to_string_lossy()
+        .into_owned();
     let line = if msg.is_null() || unsafe { *msg } == 0 {
         format!("{}\n", text)
     } else {
@@ -21372,7 +22676,9 @@ extern "win64" fn va_fscanf(args: *const u64) -> u64 {
 
 extern "win64" fn crt_vprintf(f: *const u8, va: *const u64) -> i32 {
     let mut v = VaList::new(va);
-    emit_fp(stdout_fp(), &unsafe { fmt::format_c(f, &mut v, Flavor::Msvcrt) }) as i32
+    emit_fp(stdout_fp(), &unsafe {
+        fmt::format_c(f, &mut v, Flavor::Msvcrt)
+    }) as i32
 }
 
 extern "win64" fn crt_vfprintf(fp: usize, f: *const u8, va: *const u64) -> i32 {
@@ -21429,17 +22735,36 @@ extern "win64" fn crt_vsscanf(s: *const u8, f: *const u8, va: *const u64) -> i32
 const UCRT_LEGACY_VSPRINTF_NULL_TERMINATION: u64 = 0x1;
 const UCRT_STANDARD_SNPRINTF_BEHAVIOR: u64 = 0x2;
 
-extern "win64" fn ucrt_vfprintf(_opts: u64, fp: usize, f: *const u8, _loc: usize, va: *const u64) -> i32 {
+extern "win64" fn ucrt_vfprintf(
+    _opts: u64,
+    fp: usize,
+    f: *const u8,
+    _loc: usize,
+    va: *const u64,
+) -> i32 {
     let mut v = VaList::new(va);
     emit_fp(fp, &unsafe { fmt::format_c(f, &mut v, Flavor::Ucrt) }) as i32
 }
 
-extern "win64" fn ucrt_vfwprintf(_opts: u64, fp: usize, f: *const u16, _loc: usize, va: *const u64) -> i32 {
+extern "win64" fn ucrt_vfwprintf(
+    _opts: u64,
+    fp: usize,
+    f: *const u16,
+    _loc: usize,
+    va: *const u64,
+) -> i32 {
     let mut v = VaList::new(va);
     emit_fp(fp, &unsafe { fmt::format_w(f, &mut v, Flavor::Ucrt) }) as i32
 }
 
-extern "win64" fn ucrt_vsprintf(opts: u64, buf: *mut u8, n: usize, f: *const u8, _loc: usize, va: *const u64) -> i32 {
+extern "win64" fn ucrt_vsprintf(
+    opts: u64,
+    buf: *mut u8,
+    n: usize,
+    f: *const u8,
+    _loc: usize,
+    va: *const u64,
+) -> i32 {
     let mut v = VaList::new(va);
     let out = unsafe { fmt::format_c(f, &mut v, Flavor::Ucrt) };
     if buf.is_null() && n == 0 {
@@ -21464,7 +22789,14 @@ extern "win64" fn ucrt_vsprintf(opts: u64, buf: *mut u8, n: usize, f: *const u8,
     out.len() as i32
 }
 
-extern "win64" fn ucrt_vsprintf_s(_opts: u64, buf: *mut u8, n: usize, f: *const u8, _loc: usize, va: *const u64) -> i32 {
+extern "win64" fn ucrt_vsprintf_s(
+    _opts: u64,
+    buf: *mut u8,
+    n: usize,
+    f: *const u8,
+    _loc: usize,
+    va: *const u64,
+) -> i32 {
     let mut v = VaList::new(va);
     let out = unsafe { fmt::format_c(f, &mut v, Flavor::Ucrt) };
     if out.len() >= n {
@@ -21481,7 +22813,15 @@ extern "win64" fn ucrt_vsprintf_s(_opts: u64, buf: *mut u8, n: usize, f: *const 
     out.len() as i32
 }
 
-extern "win64" fn ucrt_vsnprintf_s(_opts: u64, buf: *mut u8, n: usize, count: usize, f: *const u8, _loc: usize, va: *const u64) -> i32 {
+extern "win64" fn ucrt_vsnprintf_s(
+    _opts: u64,
+    buf: *mut u8,
+    n: usize,
+    count: usize,
+    f: *const u8,
+    _loc: usize,
+    va: *const u64,
+) -> i32 {
     let mut v = VaList::new(va);
     let out = unsafe { fmt::format_c(f, &mut v, Flavor::Ucrt) };
     let limit = count.min(n.saturating_sub(1));
@@ -21499,7 +22839,14 @@ extern "win64" fn ucrt_vsnprintf_s(_opts: u64, buf: *mut u8, n: usize, count: us
     }
 }
 
-extern "win64" fn ucrt_vswprintf(opts: u64, buf: *mut u16, n: usize, f: *const u16, _loc: usize, va: *const u64) -> i32 {
+extern "win64" fn ucrt_vswprintf(
+    opts: u64,
+    buf: *mut u16,
+    n: usize,
+    f: *const u16,
+    _loc: usize,
+    va: *const u64,
+) -> i32 {
     let mut v = VaList::new(va);
     let out = unsafe { fmt::format_w(f, &mut v, Flavor::Ucrt) };
     let w: Vec<u16> = String::from_utf8_lossy(&out).encode_utf16().collect();
@@ -21521,7 +22868,14 @@ extern "win64" fn ucrt_vswprintf(opts: u64, buf: *mut u16, n: usize, f: *const u
     w.len() as i32
 }
 
-extern "win64" fn ucrt_vsscanf(_opts: u64, s: *const u8, len: usize, f: *const u8, _loc: usize, va: *const u64) -> i32 {
+extern "win64" fn ucrt_vsscanf(
+    _opts: u64,
+    s: *const u8,
+    len: usize,
+    f: *const u8,
+    _loc: usize,
+    va: *const u64,
+) -> i32 {
     unsafe {
         let data = if len == usize::MAX {
             CStr::from_ptr(s as *const c_char).to_bytes()
@@ -21536,7 +22890,13 @@ extern "win64" fn ucrt_vsscanf(_opts: u64, s: *const u8, len: usize, f: *const u
     }
 }
 
-extern "win64" fn ucrt_vfscanf(_opts: u64, fp: usize, f: *const u8, _loc: usize, va: *const u64) -> i32 {
+extern "win64" fn ucrt_vfscanf(
+    _opts: u64,
+    fp: usize,
+    f: *const u8,
+    _loc: usize,
+    va: *const u64,
+) -> i32 {
     unsafe {
         let fmtb = CStr::from_ptr(f as *const c_char).to_bytes();
         let mut v = VaList::new(va);
@@ -21611,7 +22971,9 @@ extern "win64" fn crt_getenv(name: *const c_char) -> *const c_char {
     let n = unsafe { ansi_ptr_to_string(name) };
     let v = std::env::var(&n).ok().or_else(|| {
         let up = n.to_uppercase();
-        std::env::vars().find(|(k, _)| k.to_uppercase() == up).map(|(_, v)| v)
+        std::env::vars()
+            .find(|(k, _)| k.to_uppercase() == up)
+            .map(|(_, v)| v)
     });
     match v {
         Some(v) => {
@@ -21655,7 +23017,11 @@ extern "win64" fn crt_system(cmd: *const c_char) -> i32 {
     }
     flush_all();
     let c = unsafe { ansi_ptr_to_string(cmd) };
-    match std::process::Command::new("/bin/sh").arg("-c").arg(&c).status() {
+    match std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(&c)
+        .status()
+    {
         Ok(s) => s.code().unwrap_or(1),
         Err(_) => -1,
     }
@@ -21692,12 +23058,15 @@ unsafe fn sort_elements(base: *mut u8, n: usize, size: usize, cmp: usize, ctx: O
                 f(a.as_ptr(), b.as_ptr())
             }
             Some(c) => {
-                let f: extern "win64" fn(usize, *const u8, *const u8) -> i32 = core::mem::transmute(cmp);
+                let f: extern "win64" fn(usize, *const u8, *const u8) -> i32 =
+                    core::mem::transmute(cmp);
                 f(c, a.as_ptr(), b.as_ptr())
             }
         }
     };
-    let mut items: Vec<Vec<u8>> = (0..n).map(|i| core::slice::from_raw_parts(base.add(i * size), size).to_vec()).collect();
+    let mut items: Vec<Vec<u8>> = (0..n)
+        .map(|i| core::slice::from_raw_parts(base.add(i * size), size).to_vec())
+        .collect();
     // Bottom-up merge sort: never panics on inconsistent comparators.
     let mut width = 1;
     while width < n {
@@ -21742,7 +23111,13 @@ extern "win64" fn crt_qsort_s(base: *mut u8, n: usize, size: usize, cmp: usize, 
     unsafe { sort_elements(base, n, size, cmp, Some(ctx)) }
 }
 
-extern "win64" fn crt_bsearch(key: *const u8, base: *const u8, n: usize, size: usize, cmp: usize) -> *const u8 {
+extern "win64" fn crt_bsearch(
+    key: *const u8,
+    base: *const u8,
+    n: usize,
+    size: usize,
+    cmp: usize,
+) -> *const u8 {
     let f: extern "win64" fn(*const u8, *const u8) -> i32 = unsafe { core::mem::transmute(cmp) };
     let (mut lo, mut hi) = (0usize, n);
     while lo < hi {
@@ -21757,9 +23132,17 @@ extern "win64" fn crt_bsearch(key: *const u8, base: *const u8, n: usize, size: u
     core::ptr::null()
 }
 
-extern "win64" fn crt_beginthreadex(_sec: usize, stack: u32, start: usize, arg: usize, flags: u32, tid: *mut u32) -> usize {
+extern "win64" fn crt_beginthreadex(
+    _sec: usize,
+    stack: u32,
+    start: usize,
+    arg: usize,
+    flags: u32,
+    tid: *mut u32,
+) -> usize {
     let f = kernel32::resolve("CreateThread").unwrap();
-    let create: extern "win64" fn(usize, usize, usize, usize, u32, *mut u32) -> usize = unsafe { core::mem::transmute(f) };
+    let create: extern "win64" fn(usize, usize, usize, usize, u32, *mut u32) -> usize =
+        unsafe { core::mem::transmute(f) };
     create(0, stack as usize, start, arg, flags, tid)
 }
 
@@ -21781,7 +23164,18 @@ fn lconv() -> usize {
         let block = Box::leak(Box::new([0u8; 256]));
         let p = block.as_mut_ptr() as usize;
         let s = |t: &str| leak_c(t) as usize;
-        let ptrs = [s("."), s(""), s(""), s(""), s(""), s(""), s(""), s(""), s(""), s("")];
+        let ptrs = [
+            s("."),
+            s(""),
+            s(""),
+            s(""),
+            s(""),
+            s(""),
+            s(""),
+            s(""),
+            s(""),
+            s(""),
+        ];
         for (i, v) in ptrs.iter().enumerate() {
             unsafe { core::ptr::write_unaligned((p + i * 8) as *mut usize, *v) };
         }
@@ -21864,7 +23258,11 @@ fn tm_from_secs(t: i64) -> Tm {
 fn secs_from_tm(tm: &Tm) -> i64 {
     let y = tm.year as i64 + 1900 + (tm.mon as i64).div_euclid(12);
     let m = (tm.mon as i64).rem_euclid(12) as u32 + 1;
-    days_from_civil(y, m, 1) * 86_400 + (tm.mday as i64 - 1) * 86_400 + tm.hour as i64 * 3600 + tm.min as i64 * 60 + tm.sec as i64
+    days_from_civil(y, m, 1) * 86_400
+        + (tm.mday as i64 - 1) * 86_400
+        + tm.hour as i64 * 3600
+        + tm.min as i64 * 60
+        + tm.sec as i64
 }
 
 thread_local! {
@@ -21898,7 +23296,10 @@ extern "win64" fn crt_time32(out: *mut i32) -> i32 {
 
 extern "win64" fn crt_clock() -> i32 {
     static START: OnceLock<std::time::Instant> = OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as i32
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as i32
 }
 
 extern "win64" fn crt_difftime(a: i64, b: i64) -> f64 {
@@ -21947,9 +23348,28 @@ extern "win64" fn crt_mkgmtime64(tm: *mut Tm) -> i64 {
     s
 }
 
-const WDAY: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const WDAY: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
 const MON: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 
 fn strftime_impl(fmt: &[u8], tm: &Tm) -> Vec<u8> {
@@ -21968,7 +23388,13 @@ fn strftime_impl(fmt: &[u8], tm: &Tm) -> Vec<u8> {
             i += 1;
             c = fmt[i];
         }
-        let num = |v: i32, w: usize| if alt { v.to_string() } else { format!("{:0w$}", v, w = w) };
+        let num = |v: i32, w: usize| {
+            if alt {
+                v.to_string()
+            } else {
+                format!("{:0w$}", v, w = w)
+            }
+        };
         let s: String = match c {
             b'a' => WDAY[tm.wday.rem_euclid(7) as usize][..3].into(),
             b'A' => WDAY[tm.wday.rem_euclid(7) as usize].into(),
@@ -21985,7 +23411,12 @@ fn strftime_impl(fmt: &[u8], tm: &Tm) -> Vec<u8> {
             ),
             b'd' => num(tm.mday, 2),
             b'e' => format!("{:2}", tm.mday),
-            b'D' | b'x' => format!("{:02}/{:02}/{:02}", tm.mon + 1, tm.mday, (tm.year + 1900) % 100),
+            b'D' | b'x' => format!(
+                "{:02}/{:02}/{:02}",
+                tm.mon + 1,
+                tm.mday,
+                (tm.year + 1900) % 100
+            ),
             b'F' => format!("{}-{:02}-{:02}", tm.year + 1900, tm.mon + 1, tm.mday),
             b'H' => num(tm.hour, 2),
             b'I' => num(if tm.hour % 12 == 0 { 12 } else { tm.hour % 12 }, 2),
@@ -22003,7 +23434,12 @@ fn strftime_impl(fmt: &[u8], tm: &Tm) -> Vec<u8> {
             b'Y' => (tm.year + 1900).to_string(),
             b'z' => {
                 let off = local_offset_secs(now_secs()) / 60;
-                format!("{}{:02}{:02}", if off < 0 { '-' } else { '+' }, off.abs() / 60, off.abs() % 60)
+                format!(
+                    "{}{:02}{:02}",
+                    if off < 0 { '-' } else { '+' },
+                    off.abs() / 60,
+                    off.abs() % 60
+                )
             }
             b'Z' => "UTC".into(),
             b'%' => "%".into(),
@@ -22015,7 +23451,12 @@ fn strftime_impl(fmt: &[u8], tm: &Tm) -> Vec<u8> {
     out
 }
 
-extern "win64" fn crt_strftime(buf: *mut u8, max: usize, fmt: *const c_char, tm: *const Tm) -> usize {
+extern "win64" fn crt_strftime(
+    buf: *mut u8,
+    max: usize,
+    fmt: *const c_char,
+    tm: *const Tm,
+) -> usize {
     let f = unsafe { CStr::from_ptr(fmt) }.to_bytes();
     let out = strftime_impl(f, unsafe { &*tm });
     if out.len() + 1 > max {
@@ -22219,8 +23660,12 @@ extern "C" {
 /// Variadic functions get a register-spilling thunk (created once per name).
 fn va(name: &str, implementation: usize) -> usize {
     static CACHE: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
-    let mut c = CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
-    *c.entry(name.to_string()).or_insert_with(|| make_va_thunk(implementation))
+    let mut c = CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap();
+    *c.entry(name.to_string())
+        .or_insert_with(|| make_va_thunk(implementation))
 }
 
 pub fn resolve(name: &str) -> Option<usize> {
@@ -22252,7 +23697,11 @@ pub fn resolve(name: &str) -> Option<usize> {
         // startup / exit
         "__getmainargs" => a!(crt_getmainargs),
         "__wgetmainargs" => a!(crt_wgetmainargs),
-        "__set_app_type" | "_set_app_type" | "__setusermatherr" | "_set_error_mode" | "_set_abort_behavior" => {
+        "__set_app_type"
+        | "_set_app_type"
+        | "__setusermatherr"
+        | "_set_error_mode"
+        | "_set_abort_behavior" => {
             a!(crt_set_app_type)
         }
         "_initterm" => a!(crt_initterm),
@@ -22261,8 +23710,14 @@ pub fn resolve(name: &str) -> Option<usize> {
         "_onexit" => a!(crt_onexit),
         "__dllonexit" => a!(crt_dllonexit),
         "_register_onexit_function" => a!(crt_register_onexit_function),
-        "_initialize_onexit_table" | "_execute_onexit_table" | "_configure_narrow_argv" | "_configure_wide_argv"
-        | "_initialize_narrow_environment" | "_initialize_wide_environment" | "_seh_filter_exe" | "_seh_filter_dll" => {
+        "_initialize_onexit_table"
+        | "_execute_onexit_table"
+        | "_configure_narrow_argv"
+        | "_configure_wide_argv"
+        | "_initialize_narrow_environment"
+        | "_initialize_wide_environment"
+        | "_seh_filter_exe"
+        | "_seh_filter_dll" => {
             a!(crt_zero_status)
         }
         "exit" => a!(crt_exit),
@@ -22274,11 +23729,17 @@ pub fn resolve(name: &str) -> Option<usize> {
         "_purecall" => a!(crt_purecall),
         "_invalid_parameter_noinfo" | "_invalid_parameter" => a!(crt_invalid_parameter_noinfo),
         "_invalid_parameter_noinfo_noreturn" => a!(crt_invalid_parameter_noinfo_noreturn),
-        "_set_invalid_parameter_handler" | "_get_invalid_parameter_handler" | "_set_purecall_handler"
-        | "_set_new_handler" | "?set_terminate@@YAP6AXXZP6AXXZ@Z" | "_set_thread_local_invalid_parameter_handler" => {
+        "_set_invalid_parameter_handler"
+        | "_get_invalid_parameter_handler"
+        | "_set_purecall_handler"
+        | "_set_new_handler"
+        | "?set_terminate@@YAP6AXXZP6AXXZ@Z"
+        | "_set_thread_local_invalid_parameter_handler" => {
             a!(crt_noop_ptr)
         }
-        "_set_new_mode" | "_query_new_mode" | "_crt_debugger_hook" | "__crtGetShowWindowMode" => a!(crt_zero),
+        "_set_new_mode" | "_query_new_mode" | "_crt_debugger_hook" | "__crtGetShowWindowMode" => {
+            a!(crt_zero)
+        }
         "_configthreadlocale" => a!(crt_configthreadlocale),
         "signal" => a!(crt_signal),
         "raise" => a!(crt_raise),
@@ -22287,7 +23748,8 @@ pub fn resolve(name: &str) -> Option<usize> {
         "_controlfp" | "_control87" | "__control87_2" => a!(crt_controlfp),
         "_controlfp_s" => a!(crt_controlfp_s),
         "_clearfp" | "_statusfp" => a!(crt_zero),
-        "_fpreset" | "_tzset" | "_lock" | "_unlock" | "_lock_file" | "_unlock_file" | "_mlock" | "_munlock" => a!(crt_noop),
+        "_fpreset" | "_tzset" | "_lock" | "_unlock" | "_lock_file" | "_unlock_file" | "_mlock"
+        | "_munlock" => a!(crt_noop),
         "_errno" => a!(crt_errno),
         "__doserrno" => a!(crt_doserrno),
         "__p___argc" => a!(ucrt_p_argc),
@@ -22307,7 +23769,8 @@ pub fn resolve(name: &str) -> Option<usize> {
         "malloc" | "??2@YAPEAX_K@Z" | "??_U@YAPEAX_K@Z" | "_malloc_base" => a!(crt_malloc),
         "calloc" | "_calloc_base" => a!(crt_calloc),
         "realloc" | "_realloc_base" => a!(crt_realloc),
-        "free" | "??3@YAXPEAX@Z" | "??_V@YAXPEAX@Z" | "??3@YAXPEAX_K@Z" | "??_V@YAXPEAX_K@Z" | "_free_base" => a!(crt_free),
+        "free" | "??3@YAXPEAX@Z" | "??_V@YAXPEAX@Z" | "??3@YAXPEAX_K@Z" | "??_V@YAXPEAX_K@Z"
+        | "_free_base" => a!(crt_free),
         "_msize" => a!(crt_msize),
         "_recalloc" => a!(crt_recalloc),
         "_aligned_malloc" => a!(crt_aligned_malloc),
@@ -22439,7 +23902,9 @@ pub fn resolve(name: &str) -> Option<usize> {
         "vfwprintf" => a!(crt_vfwprintf),
         "_vsnwprintf" => a!(crt_vsnwprintf),
         "vsscanf" => a!(crt_vsscanf),
-        "__stdio_common_vfprintf" | "__stdio_common_vfprintf_s" | "__stdio_common_vfprintf_p" => a!(ucrt_vfprintf),
+        "__stdio_common_vfprintf" | "__stdio_common_vfprintf_s" | "__stdio_common_vfprintf_p" => {
+            a!(ucrt_vfprintf)
+        }
         "__stdio_common_vfwprintf" | "__stdio_common_vfwprintf_s" => a!(ucrt_vfwprintf),
         "__stdio_common_vsprintf" | "__stdio_common_vsprintf_p" => a!(ucrt_vsprintf),
         "__stdio_common_vsprintf_s" => a!(ucrt_vsprintf_s),
@@ -22602,7 +24067,9 @@ pub fn resolve(name: &str) -> Option<usize> {
         "powf" => a!(m_powf),
         "lround" => a!(m_lround),
         // setjmp
-        "_setjmp" | "setjmp" | "_setjmpex" | "_setjmp3" => peloader_crt_setjmp as *const () as usize,
+        "_setjmp" | "setjmp" | "_setjmpex" | "_setjmp3" => {
+            peloader_crt_setjmp as *const () as usize
+        }
         "longjmp" => peloader_crt_longjmp as *const () as usize,
         _ => return None,
     })
@@ -22625,7 +24092,10 @@ mod tests {
             yday: 329,
             isdst: 0,
         };
-        assert_eq!(String::from_utf8(strftime_impl(b"%Y-%m-%d %H:%M:%S %a %b %p", &tm)).unwrap(), "2026-11-26 13:04:05 Thu Nov PM");
+        assert_eq!(
+            String::from_utf8(strftime_impl(b"%Y-%m-%d %H:%M:%S %a %b %p", &tm)).unwrap(),
+            "2026-11-26 13:04:05 Thu Nov PM"
+        );
     }
 
     #[test]
@@ -22645,11 +24115,11 @@ mod tests {
     #[test]
     fn integer_parsing() {
         let mut end: *const u8 = core::ptr::null();
-        let s = b"  0x1Fz\0";
-        assert_eq!(crt_strtol(s.as_ptr(), &mut end, 0), 31);
+        let s = c"  0x1Fz";
+        assert_eq!(crt_strtol(s.as_ptr().cast(), &mut end, 0), 31);
         assert_eq!(unsafe { *end }, b'z');
-        assert_eq!(crt_atoi(b"-42\0".as_ptr()), -42);
-        assert_eq!(crt_strtod(b"3.25e2x\0".as_ptr(), &mut end), 325.0);
+        assert_eq!(crt_atoi(c"-42".as_ptr().cast()), -42);
+        assert_eq!(crt_strtod(c"3.25e2x".as_ptr().cast(), &mut end), 325.0);
     }
 }
 __LFS_AIO_EOF__
@@ -22720,13 +24190,13 @@ fn pad(out: &mut Vec<u8>, body: &[u8], prefix: &[u8], spec: &Spec, numeric: bool
     if spec.left {
         out.extend_from_slice(prefix);
         out.extend_from_slice(body);
-        out.extend(std::iter::repeat(b' ').take(fill));
+        out.extend(std::iter::repeat_n(b' ', fill));
     } else if spec.zero && numeric {
         out.extend_from_slice(prefix);
-        out.extend(std::iter::repeat(b'0').take(fill));
+        out.extend(std::iter::repeat_n(b'0', fill));
         out.extend_from_slice(body);
     } else {
-        out.extend(std::iter::repeat(b' ').take(fill));
+        out.extend(std::iter::repeat_n(b' ', fill));
         out.extend_from_slice(prefix);
         out.extend_from_slice(body);
     }
@@ -22739,7 +24209,9 @@ fn int_arg(raw: u64, len: Len, signed: bool) -> (bool, u64) {
         (Len::HH, false) => (false, v as u8 as u64),
         (Len::H, true) => ((v as i16) < 0, (v as i16).unsigned_abs() as u64),
         (Len::H, false) => (false, v as u16 as u64),
-        (Len::Default | Len::L | Len::I32 | Len::Wide, true) => ((v as i32) < 0, (v as i32).unsigned_abs() as u64),
+        (Len::Default | Len::L | Len::I32 | Len::Wide, true) => {
+            ((v as i32) < 0, (v as i32).unsigned_abs() as u64)
+        }
         (Len::Default | Len::L | Len::I32 | Len::Wide, false) => (false, v as u32 as u64),
         (_, true) => ((v as i64) < 0, (v as i64).unsigned_abs()),
         (_, false) => (false, v),
@@ -22794,7 +24266,13 @@ fn exp_form(v: f64, prec: usize, upper: bool, flavor: Flavor) -> String {
     let (mant, exp) = s.split_once('e').unwrap_or((&s, "0"));
     let e: i32 = exp.parse().unwrap_or(0);
     let digits = if flavor == Flavor::Msvcrt { 3 } else { 2 };
-    let es = format!("{}{}{:0width$}", if upper { 'E' } else { 'e' }, if e < 0 { '-' } else { '+' }, e.abs(), width = digits);
+    let es = format!(
+        "{}{}{:0width$}",
+        if upper { 'E' } else { 'e' },
+        if e < 0 { '-' } else { '+' },
+        e.abs(),
+        width = digits
+    );
     format!("{}{}", mant, es)
 }
 
@@ -22803,7 +24281,11 @@ fn strip_zeros(s: &str) -> String {
         Some(i) => (&s[..i], &s[i..]),
         None => (s, ""),
     };
-    let num = if num.contains('.') { num.trim_end_matches('0').trim_end_matches('.') } else { num };
+    let num = if num.contains('.') {
+        num.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        num
+    };
     format!("{}{}", num, exp)
 }
 
@@ -22812,9 +24294,17 @@ fn format_float(out: &mut Vec<u8>, conv: u8, v: f64, spec: &Spec, flavor: Flavor
     let neg = v.is_sign_negative() && !(v == 0.0 && !v.is_sign_negative());
     let a = v.abs();
     let body = if a.is_infinite() {
-        if upper { "INF".to_string() } else { "inf".to_string() }
+        if upper {
+            "INF".to_string()
+        } else {
+            "inf".to_string()
+        }
     } else if a.is_nan() {
-        if upper { "NAN".to_string() } else { "nan".to_string() }
+        if upper {
+            "NAN".to_string()
+        } else {
+            "nan".to_string()
+        }
     } else {
         let p = spec.prec.unwrap_or(6);
         match conv {
@@ -22829,7 +24319,10 @@ fn format_float(out: &mut Vec<u8>, conv: u8, v: f64, spec: &Spec, flavor: Flavor
             b'g' | b'G' => {
                 let p = if p == 0 { 1 } else { p };
                 let probe = format!("{:.*e}", p - 1, a);
-                let x: i32 = probe.split_once('e').map(|(_, e)| e.parse().unwrap_or(0)).unwrap_or(0);
+                let x: i32 = probe
+                    .split_once('e')
+                    .map(|(_, e)| e.parse().unwrap_or(0))
+                    .unwrap_or(0);
                 let s = if a == 0.0 || (x >= -4 && (x as i64) < p as i64) {
                     let fp = (p as i64 - 1 - x as i64).max(0) as usize;
                     format!("{:.*}", fp, a)
@@ -22847,7 +24340,11 @@ fn format_float(out: &mut Vec<u8>, conv: u8, v: f64, spec: &Spec, flavor: Flavor
                 let bits = a.to_bits();
                 let exp = ((bits >> 52) & 0x7FF) as i64;
                 let mant = bits & ((1u64 << 52) - 1);
-                let (lead, e) = if exp == 0 { (0, if mant == 0 { 0 } else { -1022 }) } else { (1, exp - 1023) };
+                let (lead, e) = if exp == 0 {
+                    (0, if mant == 0 { 0 } else { -1022 })
+                } else {
+                    (1, exp - 1023)
+                };
                 let mut hex = format!("{:013x}", mant);
                 match spec.prec {
                     Some(p) => hex.truncate(p),
@@ -22857,7 +24354,13 @@ fn format_float(out: &mut Vec<u8>, conv: u8, v: f64, spec: &Spec, flavor: Flavor
                         }
                     }
                 }
-                let s = format!("0x{}{}{}p{:+}", lead, if hex.is_empty() { "" } else { "." }, hex, e);
+                let s = format!(
+                    "0x{}{}{}p{:+}",
+                    lead,
+                    if hex.is_empty() { "" } else { "." },
+                    hex,
+                    e
+                );
                 if upper {
                     s.to_uppercase()
                 } else {
@@ -22883,7 +24386,9 @@ unsafe fn narrow_str(p: *const u8) -> Vec<u8> {
     if p.is_null() {
         return b"(null)".to_vec();
     }
-    std::ffi::CStr::from_ptr(p as *const c_char).to_bytes().to_vec()
+    std::ffi::CStr::from_ptr(p as *const c_char)
+        .to_bytes()
+        .to_vec()
 }
 
 unsafe fn wide_str(p: *const u16, max_units: Option<usize>) -> Vec<u8> {
@@ -22891,14 +24396,19 @@ unsafe fn wide_str(p: *const u16, max_units: Option<usize>) -> Vec<u8> {
         return b"(null)".to_vec();
     }
     let mut n = 0;
-    while *p.add(n) != 0 && max_units.map_or(true, |m| n < m) {
+    while *p.add(n) != 0 && max_units.is_none_or(|m| n < m) {
         n += 1;
     }
     String::from_utf16_lossy(core::slice::from_raw_parts(p, n)).into_bytes()
 }
 
 /// Core formatter. `wide_fn` selects what plain `%s`/`%c` mean (wide in wprintf).
-pub unsafe fn format_bytes(fmt: &[u8], args: &mut VaList, wide_fn: bool, flavor: Flavor) -> Vec<u8> {
+pub unsafe fn format_bytes(
+    fmt: &[u8],
+    args: &mut VaList,
+    wide_fn: bool,
+    flavor: Flavor,
+) -> Vec<u8> {
     let mut out = Vec::with_capacity(fmt.len() + 16);
     let mut i = 0;
     while i < fmt.len() {
@@ -22967,7 +24477,11 @@ pub unsafe fn format_bytes(fmt: &[u8], args: &mut VaList, wide_fn: bool, flavor:
             (Len::LL, 3)
         } else if rest.starts_with(b"I32") {
             (Len::I32, 3)
-        } else if rest.starts_with(b"I") || rest.starts_with(b"z") || rest.starts_with(b"j") || rest.starts_with(b"t") {
+        } else if rest.starts_with(b"I")
+            || rest.starts_with(b"z")
+            || rest.starts_with(b"j")
+            || rest.starts_with(b"t")
+        {
             (Len::Size, 1)
         } else if rest.starts_with(b"L") {
             (Len::LongDouble, 1)
@@ -23008,7 +24522,10 @@ pub unsafe fn format_bytes(fmt: &[u8], args: &mut VaList, wide_fn: bool, flavor:
                     _ => (conv == b'c') == wide_fn,
                 };
                 let body = if wide {
-                    char::from_u32(v as u16 as u32).unwrap_or('?').to_string().into_bytes()
+                    char::from_u32(v as u16 as u32)
+                        .unwrap_or('?')
+                        .to_string()
+                        .into_bytes()
                 } else {
                     vec![v as u8]
                 };
@@ -23095,7 +24612,11 @@ fn skip_ws(src: &mut dyn ByteSource) {
     }
 }
 
-fn take_while(src: &mut dyn ByteSource, max: usize, mut ok: impl FnMut(u8, &[u8]) -> bool) -> Vec<u8> {
+fn take_while(
+    src: &mut dyn ByteSource,
+    max: usize,
+    mut ok: impl FnMut(u8, &[u8]) -> bool,
+) -> Vec<u8> {
     let mut v = Vec::new();
     while v.len() < max {
         match src.peek() {
@@ -23190,7 +24711,8 @@ pub unsafe fn scan(src: &mut dyn ByteSource, fmt: &[u8], args: &mut VaList) -> i
                     _ => 10,
                 };
                 let text = take_while(src, max, |ch, sofar| {
-                    let first = sofar.is_empty() || (sofar.len() == 1 && (sofar[0] == b'-' || sofar[0] == b'+'));
+                    let first = sofar.is_empty()
+                        || (sofar.len() == 1 && (sofar[0] == b'-' || sofar[0] == b'+'));
                     (first && (ch == b'-' || ch == b'+') && sofar.is_empty())
                         || ch.is_ascii_hexdigit()
                         || ((ch == b'x' || ch == b'X') && sofar.ends_with(b"0"))
@@ -23216,12 +24738,21 @@ pub unsafe fn scan(src: &mut dyn ByteSource, fmt: &[u8], args: &mut VaList) -> i
                         (10, body.clone())
                     }
                 } else if radix == 16 {
-                    (16, body.trim_start_matches("0x").trim_start_matches("0X").to_string())
+                    (
+                        16,
+                        body.trim_start_matches("0x")
+                            .trim_start_matches("0X")
+                            .to_string(),
+                    )
                 } else {
                     (radix, body.clone())
                 };
                 let mag = u64::from_str_radix(&digits, r).unwrap_or(0);
-                let v = if neg { (mag as i64).wrapping_neg() } else { mag as i64 };
+                let v = if neg {
+                    (mag as i64).wrapping_neg()
+                } else {
+                    mag as i64
+                };
                 if !suppress {
                     let p = args.next();
                     if conv == b'p' {
@@ -23237,7 +24768,8 @@ pub unsafe fn scan(src: &mut dyn ByteSource, fmt: &[u8], args: &mut VaList) -> i
                 let text = take_while(src, max, |ch, sofar| {
                     ch.is_ascii_digit()
                         || ch == b'.'
-                        || ((ch == b'-' || ch == b'+') && (sofar.is_empty() || sofar.ends_with(b"e") || sofar.ends_with(b"E")))
+                        || ((ch == b'-' || ch == b'+')
+                            && (sofar.is_empty() || sofar.ends_with(b"e") || sofar.ends_with(b"E")))
                         || ((ch == b'e' || ch == b'E') && !sofar.is_empty())
                 });
                 if text.is_empty() {
@@ -23358,28 +24890,53 @@ mod tests {
 
     fn f(fmt: &str, args: &[u64]) -> String {
         let mut va = VaList::new(args.as_ptr());
-        String::from_utf8(unsafe { format_bytes(fmt.as_bytes(), &mut va, false, Flavor::Ucrt) }).unwrap()
+        String::from_utf8(unsafe { format_bytes(fmt.as_bytes(), &mut va, false, Flavor::Ucrt) })
+            .unwrap()
     }
 
     #[test]
     fn integers() {
-        assert_eq!(f("%d|%5d|%-5d|%05d", &[42, 42, 42, (-42i64) as u64]), "42|   42|42   |-0042");
+        assert_eq!(
+            f("%d|%5d|%-5d|%05d", &[42, 42, 42, (-42i64) as u64]),
+            "42|   42|42   |-0042"
+        );
         assert_eq!(f("%x %X %#x %o", &[255, 255, 255, 8]), "ff FF 0xff 10");
-        assert_eq!(f("%ld %lld %I64u", &[u32::MAX as u64, u64::MAX, u64::MAX]), "-1 -1 18446744073709551615");
+        assert_eq!(
+            f("%ld %lld %I64u", &[u32::MAX as u64, u64::MAX, u64::MAX]),
+            "-1 -1 18446744073709551615"
+        );
         assert_eq!(f("%.3d %u", &[7, (-1i32) as u32 as u64]), "007 4294967295");
     }
 
     #[test]
     fn floats() {
         let b = |v: f64| v.to_bits();
-        assert_eq!(f("%f %.2f %8.3f", &[b(3.5), b(2.375), b(-1.0)]), "3.500000 2.38   -1.000");
-        assert_eq!(f("%e %G %g %g", &[b(1500.0), b(0.0001), b(100000.0), b(1e-5)]), "1.500000e+03 0.0001 100000 1e-05");
+        assert_eq!(
+            f("%f %.2f %8.3f", &[b(3.5), b(2.375), b(-1.0)]),
+            "3.500000 2.38   -1.000"
+        );
+        assert_eq!(
+            f("%e %G %g %g", &[b(1500.0), b(0.0001), b(100000.0), b(1e-5)]),
+            "1.500000e+03 0.0001 100000 1e-05"
+        );
     }
 
     #[test]
     fn strings() {
         let s = b"hi\0";
-        assert_eq!(f("[%s] [%5s] [%-4s] [%.1s] [%c]", &[s.as_ptr() as u64, s.as_ptr() as u64, s.as_ptr() as u64, s.as_ptr() as u64, b'z' as u64]), "[hi] [   hi] [hi  ] [h] [z]");
+        assert_eq!(
+            f(
+                "[%s] [%5s] [%-4s] [%.1s] [%c]",
+                &[
+                    s.as_ptr() as u64,
+                    s.as_ptr() as u64,
+                    s.as_ptr() as u64,
+                    s.as_ptr() as u64,
+                    b'z' as u64
+                ]
+            ),
+            "[hi] [   hi] [hi  ] [h] [z]"
+        );
     }
 
     #[test]
@@ -23387,9 +24944,16 @@ mod tests {
         let mut a: i32 = 0;
         let mut d: f64 = 0.0;
         let mut word = [0u8; 16];
-        let args = [&mut a as *mut i32 as u64, &mut d as *mut f64 as u64, word.as_mut_ptr() as u64];
+        let args = [
+            &mut a as *mut i32 as u64,
+            &mut d as *mut f64 as u64,
+            word.as_mut_ptr() as u64,
+        ];
         let mut va = VaList::new(args.as_ptr());
-        let mut src = StrSource { data: b"  -12 3.5 seal", pos: 0 };
+        let mut src = StrSource {
+            data: b"  -12 3.5 seal",
+            pos: 0,
+        };
         let n = unsafe { scan(&mut src, b"%d %lf %s", &mut va) };
         assert_eq!((n, a, d), (3, -12, 3.5));
         assert_eq!(&word[..5], b"seal\0");
@@ -23658,7 +25222,9 @@ fn start_instant() -> Instant {
 }
 
 pub fn filetime_now() -> u64 {
-    let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let d = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
     FILETIME_UNIX_EPOCH + d.as_secs() * 10_000_000 + (d.subsec_nanos() / 100) as u64
 }
 
@@ -23727,12 +25293,16 @@ extern "win64" fn debug_break() {
 }
 
 extern "win64" fn fatal_app_exit_a(_action: u32, msg: *const c_char) {
-    eprintln!("peloader: FatalAppExit: {}", unsafe { ansi_ptr_to_string(msg) });
+    eprintln!("peloader: FatalAppExit: {}", unsafe {
+        ansi_ptr_to_string(msg)
+    });
     exit_process(255);
 }
 
 extern "win64" fn fatal_app_exit_w(_action: u32, msg: *const u16) {
-    eprintln!("peloader: FatalAppExit: {}", unsafe { wide_ptr_to_string(msg) });
+    eprintln!("peloader: FatalAppExit: {}", unsafe {
+        wide_ptr_to_string(msg)
+    });
     exit_process(255);
 }
 
@@ -23888,7 +25458,12 @@ extern "win64" fn create_thread(
     let tid = rx.recv().unwrap_or(0);
     THREAD_IDS.lock().unwrap().get_map().insert(h, tid);
     unsafe { put(tid_out, tid) };
-    trace(|| format!("CreateThread(start=0x{:x}) -> handle 0x{:x} tid {}", start, h, tid));
+    trace(|| {
+        format!(
+            "CreateThread(start=0x{:x}) -> handle 0x{:x} tid {}",
+            start, h, tid
+        )
+    });
     h
 }
 
@@ -24007,8 +25582,17 @@ fn wait_signal(kind: WaitKind, sig: &Arc<Signal>, ms: u32) -> u32 {
     }
 }
 
-fn wait_process(sig: &Arc<Signal>, child: &Arc<Mutex<Option<std::process::Child>>>, ms: u32) -> u32 {
-    let deadline = Instant::now() + Duration::from_millis(if ms == INFINITE { u64::MAX / 4 } else { ms as u64 });
+fn wait_process(
+    sig: &Arc<Signal>,
+    child: &Arc<Mutex<Option<std::process::Child>>>,
+    ms: u32,
+) -> u32 {
+    let deadline = Instant::now()
+        + Duration::from_millis(if ms == INFINITE {
+            u64::MAX / 4
+        } else {
+            ms as u64
+        });
     loop {
         {
             let mut c = child.lock().unwrap();
@@ -24073,7 +25657,12 @@ extern "win64" fn wait_for_single_object_ex(h: usize, ms: u32, _alertable: i32) 
     wait_one(h, ms)
 }
 
-extern "win64" fn wait_for_multiple_objects(count: u32, hs: *const usize, wait_all: i32, ms: u32) -> u32 {
+extern "win64" fn wait_for_multiple_objects(
+    count: u32,
+    hs: *const usize,
+    wait_all: i32,
+    ms: u32,
+) -> u32 {
     if hs.is_null() || count == 0 || count > 64 {
         return fail(ERROR_INVALID_PARAMETER, WAIT_FAILED);
     }
@@ -24105,7 +25694,13 @@ extern "win64" fn wait_for_multiple_objects(count: u32, hs: *const usize, wait_a
     }
 }
 
-extern "win64" fn wait_for_multiple_objects_ex(count: u32, hs: *const usize, wait_all: i32, ms: u32, _alertable: i32) -> u32 {
+extern "win64" fn wait_for_multiple_objects_ex(
+    count: u32,
+    hs: *const usize,
+    wait_all: i32,
+    ms: u32,
+    _alertable: i32,
+) -> u32 {
     wait_for_multiple_objects(count, hs, wait_all, ms)
 }
 
@@ -24134,9 +25729,17 @@ extern "win64" fn get_thread_priority(_h: usize) -> i32 {
     0
 }
 
-extern "win64" fn get_process_affinity_mask(_h: usize, proc_mask: *mut usize, sys_mask: *mut usize) -> i32 {
+extern "win64" fn get_process_affinity_mask(
+    _h: usize,
+    proc_mask: *mut usize,
+    sys_mask: *mut usize,
+) -> i32 {
     let n = unsafe { sys::sysconf(sys::SC_NPROCESSORS_ONLN) }.clamp(1, 64) as u32;
-    let mask = if n >= 64 { usize::MAX } else { (1usize << n) - 1 };
+    let mask = if n >= 64 {
+        usize::MAX
+    } else {
+        (1usize << n) - 1
+    };
     unsafe {
         put(proc_mask, mask);
         put(sys_mask, mask);
@@ -24144,7 +25747,13 @@ extern "win64" fn get_process_affinity_mask(_h: usize, proc_mask: *mut usize, sy
     1
 }
 
-extern "win64" fn get_process_times(_h: usize, c: *mut u64, e: *mut u64, k: *mut u64, u: *mut u64) -> i32 {
+extern "win64" fn get_process_times(
+    _h: usize,
+    c: *mut u64,
+    e: *mut u64,
+    k: *mut u64,
+    u: *mut u64,
+) -> i32 {
     unsafe {
         put(c, filetime_now());
         put(e, 0);
@@ -24232,7 +25841,11 @@ extern "win64" fn get_system_info(si: *mut u8) {
         put(si.add(16) as *mut usize, 0x7FFF_FFFE_FFFF);
         put(
             si.add(24) as *mut usize,
-            if cpus >= 64 { usize::MAX } else { (1usize << cpus) - 1 },
+            if cpus >= 64 {
+                usize::MAX
+            } else {
+                (1usize << cpus) - 1
+            },
         );
         put(si.add(32) as *mut u32, cpus);
         put(si.add(36) as *mut u32, 8664); // PROCESSOR_AMD_X8664
@@ -24328,7 +25941,11 @@ pub unsafe fn version_matches(info: *const u8, type_mask: u32, cond: u64, wide: 
     if type_mask & 0x40 != 0 {
         let ours = 0x0100u16; // VER_SUITE_SINGLEUSERTS
         let want = rd16(tail + 4);
-        let ok = if cond_of(0x40) == 7 { ours & want != 0 } else { ours & want == want };
+        let ok = if cond_of(0x40) == 7 {
+            ours & want != 0
+        } else {
+            ours & want == want
+        };
         if !ok {
             return false;
         }
@@ -24361,7 +25978,14 @@ extern "win64" fn verify_version_info_a(info: *const u8, type_mask: u32, cond: u
 }
 
 /// FindStringOrdinal: ordinal (binary) search, optionally case-insensitive.
-extern "win64" fn find_string_ordinal(flags: u32, src: *const u16, src_len: i32, val: *const u16, val_len: i32, ignore_case: i32) -> i32 {
+extern "win64" fn find_string_ordinal(
+    flags: u32,
+    src: *const u16,
+    src_len: i32,
+    val: *const u16,
+    val_len: i32,
+    ignore_case: i32,
+) -> i32 {
     if src.is_null() || val.is_null() {
         return fail(ERROR_INVALID_PARAMETER, -1);
     }
@@ -24388,17 +26012,21 @@ extern "win64" fn find_string_ordinal(flags: u32, src: *const u16, src_len: i32,
             c
         }
     };
-    let eq_at = |i: usize| v.iter().enumerate().all(|(k, c)| fold(s[i + k]) == fold(*c));
+    let eq_at = |i: usize| {
+        v.iter()
+            .enumerate()
+            .all(|(k, c)| fold(s[i + k]) == fold(*c))
+    };
     nt::set_last_error(0);
     if v.len() > s.len() {
         return -1;
     }
     let last = s.len() - v.len();
     let found = match flags {
-        0x0010_0000 => eq_at(0).then_some(0),                                 // FIND_STARTSWITH
-        0x0020_0000 => eq_at(last).then_some(last),                           // FIND_ENDSWITH
-        0x0080_0000 => (0..=last).rev().find(|i| eq_at(*i)),                   // FIND_FROMEND
-        _ => (0..=last).find(|i| eq_at(*i)),                                  // FIND_FROMSTART
+        0x0010_0000 => eq_at(0).then_some(0),       // FIND_STARTSWITH
+        0x0020_0000 => eq_at(last).then_some(last), // FIND_ENDSWITH
+        0x0080_0000 => (0..=last).rev().find(|i| eq_at(*i)), // FIND_FROMEND
+        _ => (0..=last).find(|i| eq_at(*i)),        // FIND_FROMSTART
     };
     found.map_or(-1, |i| i as i32)
 }
@@ -24412,7 +26040,11 @@ extern "win64" fn is_text_unicode(buf: *const u8, size: i32, result: *mut i32) -
     const REVERSE_SIGNATURE: i32 = 0x80;
     const ODD_LENGTH: i32 = 0x200;
     const NULL_BYTES: i32 = 0x1000;
-    let want = if result.is_null() { -1 } else { unsafe { *result } };
+    let want = if result.is_null() {
+        -1
+    } else {
+        unsafe { *result }
+    };
     if buf.is_null() || size < 2 {
         if !result.is_null() {
             unsafe { *result = 0 };
@@ -24430,8 +26062,18 @@ extern "win64" fn is_text_unicode(buf: *const u8, size: i32, result: *mut i32) -
         out |= REVERSE_SIGNATURE;
     }
     let units = b.len() / 2;
-    let zero_hi = b.chunks_exact(2).filter(|c| c[1] == 0 && c[0] != 0).count();
-    let zero_lo = b.chunks_exact(2).filter(|c| c[0] == 0 && c[1] != 0).count();
+    let zero_hi = b
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter(|c| c[1] == 0 && c[0] != 0)
+        .count();
+    let zero_lo = b
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter(|c| c[0] == 0 && c[1] != 0)
+        .count();
     if b.contains(&0) {
         out |= NULL_BYTES;
     }
@@ -24448,18 +26090,32 @@ extern "win64" fn is_text_unicode(buf: *const u8, size: i32, result: *mut i32) -
     if !result.is_null() {
         unsafe { *result = out };
     }
-    (out & (SIGNATURE | STATISTICS | ASCII16) != 0 && out & (ODD_LENGTH | REVERSE_SIGNATURE) == 0) as i32
+    (out & (SIGNATURE | STATISTICS | ASCII16) != 0 && out & (ODD_LENGTH | REVERSE_SIGNATURE) == 0)
+        as i32
 }
 
 /// Get{Thread,User,System,Process}PreferredUILanguages: one language, en-US.
-extern "win64" fn get_preferred_ui_languages(flags: u32, num: *mut u32, buf: *mut u16, cch: *mut u32) -> i32 {
+extern "win64" fn get_preferred_ui_languages(
+    flags: u32,
+    num: *mut u32,
+    buf: *mut u16,
+    cch: *mut u32,
+) -> i32 {
     if cch.is_null() {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
     let lang: &[u16] = if flags & 0x4 != 0 {
         &[b'0' as u16, b'4' as u16, b'0' as u16, b'9' as u16, 0, 0] // MUI_LANGUAGE_ID
     } else {
-        &[b'e' as u16, b'n' as u16, b'-' as u16, b'U' as u16, b'S' as u16, 0, 0]
+        &[
+            b'e' as u16,
+            b'n' as u16,
+            b'-' as u16,
+            b'U' as u16,
+            b'S' as u16,
+            0,
+            0,
+        ]
     };
     unsafe {
         if !num.is_null() {
@@ -24477,7 +26133,11 @@ extern "win64" fn get_preferred_ui_languages(flags: u32, num: *mut u32, buf: *mu
     1
 }
 
-extern "win64" fn set_thread_preferred_ui_languages(_flags: u32, _langs: *const u16, num: *mut u32) -> i32 {
+extern "win64" fn set_thread_preferred_ui_languages(
+    _flags: u32,
+    _langs: *const u16,
+    num: *mut u32,
+) -> i32 {
     if !num.is_null() {
         unsafe { *num = 1 };
     }
@@ -24492,7 +26152,11 @@ extern "win64" fn api_set_query_api_set_presence(name: *const u8, present: *mut 
     unsafe {
         let len = core::ptr::read_unaligned(name as *const u16) as usize / 2;
         let buf = core::ptr::read_unaligned(name.add(8) as *const *const u16);
-        let s = if buf.is_null() { String::new() } else { String::from_utf16_lossy(core::slice::from_raw_parts(buf, len)) };
+        let s = if buf.is_null() {
+            String::new()
+        } else {
+            String::from_utf16_lossy(core::slice::from_raw_parts(buf, len))
+        };
         *present = (crate::win32::dll_kind(&s) != crate::win32::DllKind::None) as u8;
     }
     0
@@ -24571,7 +26235,14 @@ pub fn filetime_to_systemtime(ft: u64) -> [u16; 8] {
 }
 
 pub fn systemtime_to_filetime(st: &[u16; 8]) -> Option<u64> {
-    if st[1] == 0 || st[1] > 12 || st[3] == 0 || st[3] > 31 || st[4] > 23 || st[5] > 59 || st[6] > 59 {
+    if st[1] == 0
+        || st[1] > 12
+        || st[3] == 0
+        || st[3] > 31
+        || st[4] > 23
+        || st[5] > 59
+        || st[6] > 59
+    {
         return None;
     }
     let days = days_from_civil(st[0] as i64, st[1] as u32, st[3] as u32);
@@ -24592,7 +26263,7 @@ pub fn local_offset_secs(unix_secs: i64) -> i64 {
             return 0;
         }
     }
-    tm.tm_gmtoff as i64
+    tm.tm_gmtoff
 }
 
 unsafe fn write_systemtime(out: *mut u16, st: [u16; 8]) {
@@ -24663,7 +26334,11 @@ extern "win64" fn local_file_time_to_file_time(local: *const u64, ft: *mut u64) 
     1
 }
 
-extern "win64" fn system_time_to_tz_local(_tz: *const c_void, utc: *const u16, local: *mut u16) -> i32 {
+extern "win64" fn system_time_to_tz_local(
+    _tz: *const c_void,
+    utc: *const u16,
+    local: *mut u16,
+) -> i32 {
     if utc.is_null() || local.is_null() {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
@@ -24676,7 +26351,11 @@ extern "win64" fn system_time_to_tz_local(_tz: *const c_void, utc: *const u16, l
     }
 }
 
-extern "win64" fn tz_local_to_system_time(_tz: *const c_void, local: *const u16, utc: *mut u16) -> i32 {
+extern "win64" fn tz_local_to_system_time(
+    _tz: *const c_void,
+    local: *const u16,
+    utc: *mut u16,
+) -> i32 {
     if utc.is_null() || local.is_null() {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
@@ -24695,7 +26374,10 @@ extern "win64" fn get_time_zone_information(tzi: *mut u8) -> u32 {
     if tzi.is_null() {
         return fail(ERROR_INVALID_PARAMETER, 0xFFFF_FFFF);
     }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
     let bias = -(local_offset_secs(now) / 60) as i32;
     unsafe {
         core::ptr::write_bytes(tzi, 0, 172);
@@ -24798,7 +26480,10 @@ extern "win64" fn global_memory_status_ex(p: *mut u8) -> i32 {
     let total = pages * 4096;
     let free = avail * 4096;
     unsafe {
-        put(p.add(4) as *mut u32, (100 - free * 100 / total.max(1)) as u32);
+        put(
+            p.add(4) as *mut u32,
+            (100 - free * 100 / total.max(1)) as u32,
+        );
         put(p.add(8) as *mut u64, total);
         put(p.add(16) as *mut u64, free);
         put(p.add(24) as *mut u64, total);
@@ -24818,7 +26503,10 @@ extern "win64" fn global_memory_status(p: *mut u8) {
     ex[0] = 64;
     global_memory_status_ex(ex.as_mut_ptr());
     unsafe {
-        put(p.add(4) as *mut u32, u32::from_le_bytes(ex[4..8].try_into().unwrap()));
+        put(
+            p.add(4) as *mut u32,
+            u32::from_le_bytes(ex[4..8].try_into().unwrap()),
+        );
         for (i, off) in [8usize, 16, 24, 32, 40, 48].iter().enumerate() {
             let v = u64::from_le_bytes(ex[*off..*off + 8].try_into().unwrap());
             put(p.add(8 + i * 8) as *mut usize, v as usize);
@@ -24835,7 +26523,10 @@ extern "win64" fn get_current_package_id(_len: *mut u32, _buf: *mut u8) -> u32 {
     APPMODEL_ERROR_NO_PACKAGE
 }
 
-extern "win64" fn app_policy_get_process_termination_method(_token: usize, policy: *mut u32) -> u32 {
+extern "win64" fn app_policy_get_process_termination_method(
+    _token: usize,
+    policy: *mut u32,
+) -> u32 {
     unsafe { put(policy, 0) }; // AppPolicyProcessTerminationMethod_ExitProcess
     0
 }
@@ -24881,7 +26572,9 @@ pub fn win_prot_to_unix(protect: u32) -> i32 {
         PAGE_READWRITE | PAGE_WRITECOPY => sys::PROT_READ | sys::PROT_WRITE,
         PAGE_EXECUTE => sys::PROT_EXEC | sys::PROT_READ,
         PAGE_EXECUTE_READ => sys::PROT_READ | sys::PROT_EXEC,
-        PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY => sys::PROT_READ | sys::PROT_WRITE | sys::PROT_EXEC,
+        PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY => {
+            sys::PROT_READ | sys::PROT_WRITE | sys::PROT_EXEC
+        }
         _ => sys::PROT_READ | sys::PROT_WRITE,
     }
 }
@@ -24907,7 +26600,12 @@ fn region_containing(addr: usize) -> Option<(usize, usize)> {
         .map(|(b, s)| (*b, *s))
 }
 
-extern "win64" fn virtual_alloc(addr: *mut c_void, size: usize, alloc_type: u32, protect: u32) -> *mut c_void {
+extern "win64" fn virtual_alloc(
+    addr: *mut c_void,
+    size: usize,
+    alloc_type: u32,
+    protect: u32,
+) -> *mut c_void {
     if size == 0 {
         return fail(ERROR_INVALID_PARAMETER, core::ptr::null_mut());
     }
@@ -24927,7 +26625,11 @@ extern "win64" fn virtual_alloc(addr: *mut c_void, size: usize, alloc_type: u32,
         }
     }
     let len = (size + 0xFFF) & !0xFFF;
-    let map_prot = if alloc_type & MEM_COMMIT != 0 { prot } else { sys::PROT_NONE };
+    let map_prot = if alloc_type & MEM_COMMIT != 0 {
+        prot
+    } else {
+        sys::PROT_NONE
+    };
     let mut flags = sys::MAP_PRIVATE | sys::MAP_ANONYMOUS | sys::MAP_NORESERVE;
     if a != 0 {
         flags |= sys::MAP_FIXED_NOREPLACE;
@@ -24943,7 +26645,12 @@ extern "win64" fn virtual_alloc(addr: *mut c_void, size: usize, alloc_type: u32,
         return fail(ERROR_NOT_ENOUGH_MEMORY, core::ptr::null_mut());
     }
     REGIONS.lock().unwrap().get_map().insert(p as usize, len);
-    trace(|| format!("VirtualAlloc(0x{:x}, {}, 0x{:x}, 0x{:x}) -> {:p}", a, size, alloc_type, protect, p));
+    trace(|| {
+        format!(
+            "VirtualAlloc(0x{:x}, {}, 0x{:x}, 0x{:x}) -> {:p}",
+            a, size, alloc_type, protect, p
+        )
+    });
     p
 }
 
@@ -24994,14 +26701,25 @@ fn find_mapping(addr: usize) -> Option<(usize, usize, bool, bool, bool, bool)> {
     None
 }
 
-extern "win64" fn virtual_protect(addr: *mut c_void, size: usize, new_prot: u32, old: *mut u32) -> i32 {
+extern "win64" fn virtual_protect(
+    addr: *mut c_void,
+    size: usize,
+    new_prot: u32,
+    old: *mut u32,
+) -> i32 {
     let a = addr as usize;
     let start = a & !0xFFF;
     let end = (a + size.max(1) + 0xFFF) & !0xFFF;
     let prev = find_mapping(a)
         .map(|(_, _, r, w, x, _)| unix_prot_to_win(r, w, x))
         .unwrap_or(PAGE_READWRITE);
-    let rc = unsafe { sys::mprotect(start as *mut c_void, end - start, win_prot_to_unix(new_prot)) };
+    let rc = unsafe {
+        sys::mprotect(
+            start as *mut c_void,
+            end - start,
+            win_prot_to_unix(new_prot),
+        )
+    };
     if rc != 0 {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
@@ -25028,11 +26746,24 @@ extern "win64" fn virtual_query(addr: *const c_void, mbi: *mut u8, len: usize) -
                 put(mbi.add(8) as *mut usize, alloc_base);
                 put(mbi.add(16) as *mut u32, PAGE_EXECUTE_READWRITE);
                 put(mbi.add(24) as *mut usize, e - page);
-                put(mbi.add(32) as *mut u32, if prot == PAGE_NOACCESS && !is_image { MEM_RESERVE } else { MEM_COMMIT });
+                put(
+                    mbi.add(32) as *mut u32,
+                    if prot == PAGE_NOACCESS && !is_image {
+                        MEM_RESERVE
+                    } else {
+                        MEM_COMMIT
+                    },
+                );
                 put(mbi.add(36) as *mut u32, prot);
                 put(
                     mbi.add(40) as *mut u32,
-                    if is_image { MEM_IMAGE } else if file { MEM_MAPPED } else { MEM_PRIVATE },
+                    if is_image {
+                        MEM_IMAGE
+                    } else if file {
+                        MEM_MAPPED
+                    } else {
+                        MEM_PRIVATE
+                    },
                 );
             }
         }
@@ -25086,13 +26817,22 @@ pub extern "win64" fn heap_alloc(_heap: usize, flags: u32, bytes: usize) -> *mut
     p
 }
 
-pub extern "win64" fn heap_re_alloc(heap: usize, flags: u32, mem: *mut c_void, bytes: usize) -> *mut c_void {
+pub extern "win64" fn heap_re_alloc(
+    heap: usize,
+    flags: u32,
+    mem: *mut c_void,
+    bytes: usize,
+) -> *mut c_void {
     if mem.is_null() {
         return heap_alloc(heap, flags, bytes);
     }
     if flags & HEAP_REALLOC_IN_PLACE_ONLY != 0 {
         let cur = unsafe { sys::malloc_usable_size(mem) };
-        return if bytes <= cur { mem } else { fail(ERROR_NOT_ENOUGH_MEMORY, core::ptr::null_mut()) };
+        return if bytes <= cur {
+            mem
+        } else {
+            fail(ERROR_NOT_ENOUGH_MEMORY, core::ptr::null_mut())
+        };
     }
     let old = unsafe { sys::malloc_usable_size(mem) };
     let p = unsafe { sys::realloc(mem, bytes.max(1)) };
@@ -25127,7 +26867,13 @@ extern "win64" fn heap_walk(_heap: usize, _entry: *mut c_void) -> i32 {
     fail(ERROR_NO_MORE_ITEMS, 0)
 }
 
-extern "win64" fn heap_query_information(_heap: usize, class: u32, info: *mut u32, len: usize, ret_len: *mut usize) -> i32 {
+extern "win64" fn heap_query_information(
+    _heap: usize,
+    class: u32,
+    info: *mut u32,
+    len: usize,
+    ret_len: *mut usize,
+) -> i32 {
     if class == 0 && len >= 4 {
         unsafe {
             put(info, 2); // low-fragmentation heap
@@ -25141,11 +26887,28 @@ extern "win64" fn heap_query_information(_heap: usize, class: u32, info: *mut u3
 const LMEM_ZEROINIT: u32 = 0x40;
 
 extern "win64" fn local_alloc(flags: u32, bytes: usize) -> *mut c_void {
-    heap_alloc(0, if flags & LMEM_ZEROINIT != 0 { HEAP_ZERO_MEMORY } else { 0 }, bytes)
+    heap_alloc(
+        0,
+        if flags & LMEM_ZEROINIT != 0 {
+            HEAP_ZERO_MEMORY
+        } else {
+            0
+        },
+        bytes,
+    )
 }
 
 extern "win64" fn local_re_alloc(mem: *mut c_void, bytes: usize, flags: u32) -> *mut c_void {
-    heap_re_alloc(0, if flags & LMEM_ZEROINIT != 0 { HEAP_ZERO_MEMORY } else { 0 }, mem, bytes)
+    heap_re_alloc(
+        0,
+        if flags & LMEM_ZEROINIT != 0 {
+            HEAP_ZERO_MEMORY
+        } else {
+            0
+        },
+        mem,
+        bytes,
+    )
 }
 
 extern "win64" fn local_free(mem: *mut c_void) -> *mut c_void {
@@ -25301,12 +27064,19 @@ extern "win64" fn set_critical_section_spin_count(_cs: *mut u8, _spin: u32) -> u
 
 // --- Events, mutexes, semaphores ---------------------------------------------
 
-fn named_objects() -> &'static Mutex<HashMap<String, (WaitKind, Arc<Signal>)>> {
-    static M: OnceLock<Mutex<HashMap<String, (WaitKind, Arc<Signal>)>>> = OnceLock::new();
+/// Named events, mutexes and semaphores, shared by every handle opened with that name.
+type NamedObjects = HashMap<String, (WaitKind, Arc<Signal>)>;
+
+fn named_objects() -> &'static Mutex<NamedObjects> {
+    static M: OnceLock<Mutex<NamedObjects>> = OnceLock::new();
     M.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn create_waitable(kind: WaitKind, name: Option<String>, make: impl FnOnce() -> Arc<Signal>) -> usize {
+fn create_waitable(
+    kind: WaitKind,
+    name: Option<String>,
+    make: impl FnOnce() -> Arc<Signal>,
+) -> usize {
     if let Some(n) = name.filter(|n| !n.is_empty()) {
         let mut objs = named_objects().lock().unwrap();
         if let Some((k, s)) = objs.get(&n) {
@@ -25338,21 +27108,49 @@ fn opt_name_w(p: *const u16) -> Option<String> {
     }
 }
 
-extern "win64" fn create_event_a(_sa: *mut c_void, manual: i32, initial: i32, name: *const c_char) -> usize {
-    create_waitable(WaitKind::Event, opt_name_a(name), || Signal::new(initial != 0, manual != 0))
+extern "win64" fn create_event_a(
+    _sa: *mut c_void,
+    manual: i32,
+    initial: i32,
+    name: *const c_char,
+) -> usize {
+    create_waitable(WaitKind::Event, opt_name_a(name), || {
+        Signal::new(initial != 0, manual != 0)
+    })
 }
 
-extern "win64" fn create_event_w(_sa: *mut c_void, manual: i32, initial: i32, name: *const u16) -> usize {
-    create_waitable(WaitKind::Event, opt_name_w(name), || Signal::new(initial != 0, manual != 0))
+extern "win64" fn create_event_w(
+    _sa: *mut c_void,
+    manual: i32,
+    initial: i32,
+    name: *const u16,
+) -> usize {
+    create_waitable(WaitKind::Event, opt_name_w(name), || {
+        Signal::new(initial != 0, manual != 0)
+    })
 }
 
-extern "win64" fn create_event_ex_w(_sa: *mut c_void, name: *const u16, flags: u32, _access: u32) -> usize {
+extern "win64" fn create_event_ex_w(
+    _sa: *mut c_void,
+    name: *const u16,
+    flags: u32,
+    _access: u32,
+) -> usize {
     // CREATE_EVENT_MANUAL_RESET = 1, CREATE_EVENT_INITIAL_SET = 2
-    create_waitable(WaitKind::Event, opt_name_w(name), || Signal::new(flags & 2 != 0, flags & 1 != 0))
+    create_waitable(WaitKind::Event, opt_name_w(name), || {
+        Signal::new(flags & 2 != 0, flags & 1 != 0)
+    })
 }
 
-extern "win64" fn create_event_ex_a(_sa: *mut c_void, name: *const c_char, flags: u32, _access: u32) -> usize {
-    create_waitable(WaitKind::Event, opt_name_a(name), || Signal::new(flags & 2 != 0, flags & 1 != 0))
+extern "win64" fn create_event_ex_a(
+    _sa: *mut c_void,
+    name: *const c_char,
+    flags: u32,
+    _access: u32,
+) -> usize {
+    create_waitable(WaitKind::Event, opt_name_a(name), || {
+        Signal::new(flags & 2 != 0, flags & 1 != 0)
+    })
 }
 
 fn open_named(name: Option<String>) -> usize {
@@ -25427,8 +27225,15 @@ extern "win64" fn create_mutex_w(_sa: *mut c_void, owned: i32, name: *const u16)
     create_waitable(WaitKind::Mutex, opt_name_w(name), || new_mutex(owned != 0))
 }
 
-extern "win64" fn create_mutex_ex_w(_sa: *mut c_void, name: *const u16, flags: u32, _access: u32) -> usize {
-    create_waitable(WaitKind::Mutex, opt_name_w(name), || new_mutex(flags & 1 != 0))
+extern "win64" fn create_mutex_ex_w(
+    _sa: *mut c_void,
+    name: *const u16,
+    flags: u32,
+    _access: u32,
+) -> usize {
+    create_waitable(WaitKind::Mutex, opt_name_w(name), || {
+        new_mutex(flags & 1 != 0)
+    })
 }
 
 extern "win64" fn open_mutex_w(_access: u32, _inherit: i32, name: *const u16) -> usize {
@@ -25463,16 +27268,39 @@ fn new_semaphore(initial: i32, max: i32) -> Arc<Signal> {
     s
 }
 
-extern "win64" fn create_semaphore_a(_sa: *mut c_void, initial: i32, max: i32, name: *const c_char) -> usize {
-    create_waitable(WaitKind::Semaphore, opt_name_a(name), || new_semaphore(initial, max))
+extern "win64" fn create_semaphore_a(
+    _sa: *mut c_void,
+    initial: i32,
+    max: i32,
+    name: *const c_char,
+) -> usize {
+    create_waitable(WaitKind::Semaphore, opt_name_a(name), || {
+        new_semaphore(initial, max)
+    })
 }
 
-extern "win64" fn create_semaphore_w(_sa: *mut c_void, initial: i32, max: i32, name: *const u16) -> usize {
-    create_waitable(WaitKind::Semaphore, opt_name_w(name), || new_semaphore(initial, max))
+extern "win64" fn create_semaphore_w(
+    _sa: *mut c_void,
+    initial: i32,
+    max: i32,
+    name: *const u16,
+) -> usize {
+    create_waitable(WaitKind::Semaphore, opt_name_w(name), || {
+        new_semaphore(initial, max)
+    })
 }
 
-extern "win64" fn create_semaphore_ex_w(_sa: *mut c_void, initial: i32, max: i32, name: *const u16, _f: u32, _a: u32) -> usize {
-    create_waitable(WaitKind::Semaphore, opt_name_w(name), || new_semaphore(initial, max))
+extern "win64" fn create_semaphore_ex_w(
+    _sa: *mut c_void,
+    initial: i32,
+    max: i32,
+    name: *const u16,
+    _f: u32,
+    _a: u32,
+) -> usize {
+    create_waitable(WaitKind::Semaphore, opt_name_w(name), || {
+        new_semaphore(initial, max)
+    })
 }
 
 extern "win64" fn release_semaphore(h: usize, n: i32, prev: *mut i32) -> i32 {
@@ -25643,7 +27471,12 @@ extern "win64" fn sleep_condition_variable_cs(cv: *mut usize, cs: *mut u8, ms: u
     }
 }
 
-extern "win64" fn sleep_condition_variable_srw(cv: *mut usize, lock: *mut usize, ms: u32, flags: u32) -> i32 {
+extern "win64" fn sleep_condition_variable_srw(
+    cv: *mut usize,
+    lock: *mut usize,
+    ms: u32,
+    flags: u32,
+) -> i32 {
     let shared = flags & 1 != 0; // CONDITION_VARIABLE_LOCKMODE_SHARED
     let l = lock as usize;
     let ok = cv_wait(
@@ -25682,8 +27515,17 @@ extern "win64" fn wake_all_condition_variable(cv: *mut usize) {
 
 // --- WaitOnAddress -------------------------------------------------------------
 
-extern "win64" fn wait_on_address(addr: *const u8, compare: *const u8, size: usize, ms: u32) -> i32 {
-    let deadline = if ms == INFINITE { None } else { Some(Instant::now() + Duration::from_millis(ms as u64)) };
+extern "win64" fn wait_on_address(
+    addr: *const u8,
+    compare: *const u8,
+    size: usize,
+    ms: u32,
+) -> i32 {
+    let deadline = if ms == INFINITE {
+        None
+    } else {
+        Some(Instant::now() + Duration::from_millis(ms as u64))
+    };
     loop {
         let same = unsafe {
             core::slice::from_raw_parts(addr, size) == core::slice::from_raw_parts(compare, size)
@@ -25706,7 +27548,12 @@ extern "win64" fn wake_by_address(_addr: *const u8) {}
 
 static INIT_ONCE_LOCK: Mutex<()> = Mutex::new(());
 
-extern "win64" fn init_once_execute_once(once: *mut usize, func: usize, param: usize, ctx: *mut usize) -> i32 {
+extern "win64" fn init_once_execute_once(
+    once: *mut usize,
+    func: usize,
+    param: usize,
+    ctx: *mut usize,
+) -> i32 {
     if once.is_null() {
         return 0;
     }
@@ -25727,7 +27574,12 @@ extern "win64" fn init_once_execute_once(once: *mut usize, func: usize, param: u
     }
 }
 
-extern "win64" fn init_once_begin_initialize(once: *mut usize, _flags: u32, pending: *mut i32, ctx: *mut usize) -> i32 {
+extern "win64" fn init_once_begin_initialize(
+    once: *mut usize,
+    _flags: u32,
+    pending: *mut i32,
+    ctx: *mut usize,
+) -> i32 {
     unsafe {
         if *once & 3 == 2 {
             put(pending, 0);
@@ -25803,7 +27655,7 @@ fn env_block_wide() -> &'static Mutex<Vec<u16>> {
 
 pub fn build_env_block_wide() -> Vec<u16> {
     let mut vars: Vec<(String, String)> = std::env::vars().collect();
-    vars.sort_by(|a, b| a.0.to_uppercase().cmp(&b.0.to_uppercase()));
+    vars.sort_by_key(|a| a.0.to_uppercase());
     let mut block = Vec::new();
     for (k, v) in vars {
         block.extend(format!("{}={}", k, v).encode_utf16());
@@ -25830,7 +27682,7 @@ extern "win64" fn get_environment_strings_w() -> *mut u16 {
 extern "win64" fn get_environment_strings_a() -> *mut c_char {
     let mut block = Vec::new();
     let mut vars: Vec<(String, String)> = std::env::vars().collect();
-    vars.sort_by(|a, b| a.0.to_uppercase().cmp(&b.0.to_uppercase()));
+    vars.sort_by_key(|a| a.0.to_uppercase());
     for (k, v) in vars {
         block.extend_from_slice(format!("{}={}", k, v).as_bytes());
         block.push(0);
@@ -25850,11 +27702,17 @@ extern "win64" fn free_environment_strings(p: *mut c_void) -> i32 {
 fn env_lookup(name: &str) -> Option<String> {
     std::env::var(name).ok().or_else(|| {
         let up = name.to_uppercase();
-        std::env::vars().find(|(k, _)| k.to_uppercase() == up).map(|(_, v)| v)
+        std::env::vars()
+            .find(|(k, _)| k.to_uppercase() == up)
+            .map(|(_, v)| v)
     })
 }
 
-extern "win64" fn get_environment_variable_a(name: *const c_char, buf: *mut c_char, size: u32) -> u32 {
+extern "win64" fn get_environment_variable_a(
+    name: *const c_char,
+    buf: *mut c_char,
+    size: u32,
+) -> u32 {
     let n = unsafe { ansi_ptr_to_string(name) };
     match env_lookup(&n) {
         Some(v) => unsafe { copy_out_ansi(&v, buf, size) },
@@ -25919,7 +27777,11 @@ pub fn expand_env(src: &str) -> String {
     out
 }
 
-extern "win64" fn expand_environment_strings_a(src: *const c_char, dst: *mut c_char, size: u32) -> u32 {
+extern "win64" fn expand_environment_strings_a(
+    src: *const c_char,
+    dst: *mut c_char,
+    size: u32,
+) -> u32 {
     let s = expand_env(&unsafe { ansi_ptr_to_string(src) });
     let need = s.len() as u32 + 1;
     if !dst.is_null() && need <= size {
@@ -25952,7 +27814,10 @@ pub fn set_command_line(line: &str) {
 }
 
 pub fn command_line() -> String {
-    CMDLINE.get().map(|c| c.a.to_string_lossy().into_owned()).unwrap_or_default()
+    CMDLINE
+        .get()
+        .map(|c| c.a.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 extern "win64" fn get_command_line_a() -> *const c_char {
@@ -25961,7 +27826,10 @@ extern "win64" fn get_command_line_a() -> *const c_char {
 
 extern "win64" fn get_command_line_w() -> *const u16 {
     static EMPTY: [u16; 1] = [0];
-    CMDLINE.get().map(|c| c.w.as_ptr()).unwrap_or(EMPTY.as_ptr())
+    CMDLINE
+        .get()
+        .map(|c| c.w.as_ptr())
+        .unwrap_or(EMPTY.as_ptr())
 }
 
 unsafe fn fill_startup_info(p: *mut u8, wide: bool) {
@@ -26015,12 +27883,20 @@ fn module_handle_ex(flags: u32, name: Option<String>, raw: usize, out: *mut usiz
 }
 
 extern "win64" fn get_module_handle_ex_a(flags: u32, name: *const c_char, out: *mut usize) -> i32 {
-    let n = if flags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS != 0 { None } else { opt_name_a(name) };
+    let n = if flags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS != 0 {
+        None
+    } else {
+        opt_name_a(name)
+    };
     module_handle_ex(flags, n, name as usize, out)
 }
 
 extern "win64" fn get_module_handle_ex_w(flags: u32, name: *const u16, out: *mut usize) -> i32 {
-    let n = if flags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS != 0 { None } else { opt_name_w(name) };
+    let n = if flags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS != 0 {
+        None
+    } else {
+        opt_name_w(name)
+    };
     module_handle_ex(flags, n, name as usize, out)
 }
 
@@ -26033,7 +27909,11 @@ extern "win64" fn get_module_file_name_a(module: usize, buf: *mut c_char, size: 
                     let b = p.as_bytes();
                     let m = (size - 1) as usize;
                     unsafe {
-                        core::ptr::copy_nonoverlapping(b.as_ptr() as *const c_char, buf, m.min(b.len()));
+                        core::ptr::copy_nonoverlapping(
+                            b.as_ptr() as *const c_char,
+                            buf,
+                            m.min(b.len()),
+                        );
                         *buf.add(m.min(b.len())) = 0;
                     }
                 }
@@ -26109,7 +27989,14 @@ extern "win64" fn get_proc_address(module: usize, name: *const c_char) -> usize 
     } else {
         let n = unsafe { ansi_ptr_to_string(name) };
         let a = loader::get_proc_address(module, &n);
-        trace(|| format!("GetProcAddress(0x{:x}, {:?}) -> 0x{:x}", module, n, a.unwrap_or(0)));
+        trace(|| {
+            format!(
+                "GetProcAddress(0x{:x}, {:?}) -> 0x{:x}",
+                module,
+                n,
+                a.unwrap_or(0)
+            )
+        });
         a
     };
     match addr {
@@ -26276,7 +28163,13 @@ const FORMAT_MESSAGE_FROM_STRING: u32 = 0x400;
 const FORMAT_MESSAGE_FROM_SYSTEM: u32 = 0x1000;
 const FORMAT_MESSAGE_ARGUMENT_ARRAY: u32 = 0x2000;
 
-fn format_message(flags: u32, src: Option<String>, id: u32, args: *const usize, wide_args: bool) -> Option<String> {
+fn format_message(
+    flags: u32,
+    src: Option<String>,
+    id: u32,
+    args: *const usize,
+    wide_args: bool,
+) -> Option<String> {
     let template = if flags & FORMAT_MESSAGE_FROM_STRING != 0 {
         src?
     } else if flags & FORMAT_MESSAGE_FROM_SYSTEM != 0 {
@@ -26462,15 +28355,40 @@ pub fn resolve(name: &str) -> Option<usize> {
         "WaitForMultipleObjectsEx" => a!(wait_for_multiple_objects_ex),
         "IsWow64Process" => a!(is_wow64_process),
         "GetPriorityClass" => a!(get_priority_class),
-        "SetPriorityClass" | "SetThreadPriority" | "SetThreadPriorityBoost" | "SetProcessPriorityBoost"
-        | "SetThreadStackGuarantee" | "SetProcessAffinityMask" | "SetProcessDEPPolicy"
-        | "SetThreadAffinityMask" | "SetProcessWorkingSetSize" | "SetThreadIdealProcessor"
-        | "SetProcessShutdownParameters" | "SetHandleInformation" | "VirtualLock" | "VirtualUnlock"
-        | "HeapValidate" | "HeapLock" | "HeapUnlock" | "HeapSetInformation" | "HeapDestroy"
-        | "SetConsoleCtrlHandler" | "SetFileApisToANSI" | "SetFileApisToOEM" | "DisableThreadLibraryCalls"
-        | "SetDllDirectoryA" | "SetDllDirectoryW" | "SetDefaultDllDirectories" | "SetSearchPathMode"
-        | "LocalUnlock2" | "GlobalUnlock" | "UnregisterWaitEx" | "SetProcessMitigationPolicy"
-        | "AreFileApisANSI" | "SetThreadDescription" | "CloseThreadpoolWork" => a!(return_true),
+        "SetPriorityClass"
+        | "SetThreadPriority"
+        | "SetThreadPriorityBoost"
+        | "SetProcessPriorityBoost"
+        | "SetThreadStackGuarantee"
+        | "SetProcessAffinityMask"
+        | "SetProcessDEPPolicy"
+        | "SetThreadAffinityMask"
+        | "SetProcessWorkingSetSize"
+        | "SetThreadIdealProcessor"
+        | "SetProcessShutdownParameters"
+        | "SetHandleInformation"
+        | "VirtualLock"
+        | "VirtualUnlock"
+        | "HeapValidate"
+        | "HeapLock"
+        | "HeapUnlock"
+        | "HeapSetInformation"
+        | "HeapDestroy"
+        | "SetConsoleCtrlHandler"
+        | "SetFileApisToANSI"
+        | "SetFileApisToOEM"
+        | "DisableThreadLibraryCalls"
+        | "SetDllDirectoryA"
+        | "SetDllDirectoryW"
+        | "SetDefaultDllDirectories"
+        | "SetSearchPathMode"
+        | "LocalUnlock2"
+        | "GlobalUnlock"
+        | "UnregisterWaitEx"
+        | "SetProcessMitigationPolicy"
+        | "AreFileApisANSI"
+        | "SetThreadDescription"
+        | "CloseThreadpoolWork" => a!(return_true),
         "GetThreadPriority" => a!(get_thread_priority),
         "GetProcessAffinityMask" => a!(get_process_affinity_mask),
         "GetProcessTimes" | "GetThreadTimes" => a!(get_process_times),
@@ -26493,9 +28411,13 @@ pub fn resolve(name: &str) -> Option<usize> {
         "VerifyVersionInfoA" => a!(verify_version_info_a),
         "FindStringOrdinal" => a!(find_string_ordinal),
         "IsTextUnicode" => a!(is_text_unicode),
-        "GetThreadPreferredUILanguages" | "GetUserPreferredUILanguages" | "GetSystemPreferredUILanguages"
+        "GetThreadPreferredUILanguages"
+        | "GetUserPreferredUILanguages"
+        | "GetSystemPreferredUILanguages"
         | "GetProcessPreferredUILanguages" => a!(get_preferred_ui_languages),
-        "SetThreadPreferredUILanguages" | "SetProcessPreferredUILanguages" => a!(set_thread_preferred_ui_languages),
+        "SetThreadPreferredUILanguages" | "SetProcessPreferredUILanguages" => {
+            a!(set_thread_preferred_ui_languages)
+        }
         "ApiSetQueryApiSetPresence" => a!(api_set_query_api_set_presence),
         "ResolveDelayLoadedAPI" => a!(crate::loader::resolve_delay_loaded_api),
         "GetTickCount" => a!(get_tick_count),
@@ -26503,7 +28425,9 @@ pub fn resolve(name: &str) -> Option<usize> {
         "QueryPerformanceCounter" => a!(query_performance_counter),
         "QueryPerformanceFrequency" => a!(query_performance_frequency),
         "QueryUnbiasedInterruptTime" | "QueryInterruptTime" => a!(query_unbiased_interrupt_time),
-        "GetSystemTimeAsFileTime" | "GetSystemTimePreciseAsFileTime" => a!(get_system_time_as_file_time),
+        "GetSystemTimeAsFileTime" | "GetSystemTimePreciseAsFileTime" => {
+            a!(get_system_time_as_file_time)
+        }
         "GetSystemTime" => a!(get_system_time),
         "GetLocalTime" => a!(get_local_time),
         "SetLocalTime" | "SetSystemTime" => a!(set_time_denied),
@@ -26511,8 +28435,12 @@ pub fn resolve(name: &str) -> Option<usize> {
         "SystemTimeToFileTime" => a!(system_time_to_file_time),
         "FileTimeToLocalFileTime" => a!(file_time_to_local_file_time),
         "LocalFileTimeToFileTime" => a!(local_file_time_to_file_time),
-        "SystemTimeToTzSpecificLocalTime" | "SystemTimeToTzSpecificLocalTimeEx" => a!(system_time_to_tz_local),
-        "TzSpecificLocalTimeToSystemTime" | "TzSpecificLocalTimeToSystemTimeEx" => a!(tz_local_to_system_time),
+        "SystemTimeToTzSpecificLocalTime" | "SystemTimeToTzSpecificLocalTimeEx" => {
+            a!(system_time_to_tz_local)
+        }
+        "TzSpecificLocalTimeToSystemTime" | "TzSpecificLocalTimeToSystemTimeEx" => {
+            a!(tz_local_to_system_time)
+        }
         "GetTimeZoneInformation" => a!(get_time_zone_information),
         "GetDynamicTimeZoneInformation" => a!(get_dynamic_time_zone_information),
         "CompareFileTime" => a!(compare_file_time),
@@ -26527,14 +28455,20 @@ pub fn resolve(name: &str) -> Option<usize> {
         "GlobalMemoryStatusEx" => a!(global_memory_status_ex),
         "GlobalMemoryStatus" => a!(global_memory_status),
         "Beep" => a!(beep),
-        "GetCurrentPackageId" | "GetCurrentPackageFullName" | "GetCurrentPackageFamilyName"
+        "GetCurrentPackageId"
+        | "GetCurrentPackageFullName"
+        | "GetCurrentPackageFamilyName"
         | "GetPackageFamilyName" => a!(get_current_package_id),
-        "AppPolicyGetProcessTerminationMethod" | "AppPolicyGetThreadInitializationType"
-        | "AppPolicyGetShowDeveloperDiagnostic" | "AppPolicyGetWindowingModel" => {
+        "AppPolicyGetProcessTerminationMethod"
+        | "AppPolicyGetThreadInitializationType"
+        | "AppPolicyGetShowDeveloperDiagnostic"
+        | "AppPolicyGetWindowingModel" => {
             a!(app_policy_get_process_termination_method)
         }
         "GetLargePageMinimum" => a!(get_large_page_minimum),
-        "EncodePointer" | "DecodePointer" | "EncodeSystemPointer" | "DecodeSystemPointer" => a!(identity_pointer),
+        "EncodePointer" | "DecodePointer" | "EncodeSystemPointer" | "DecodeSystemPointer" => {
+            a!(identity_pointer)
+        }
         "VirtualAlloc" => a!(virtual_alloc),
         "VirtualFree" => a!(virtual_free),
         "VirtualProtect" => a!(virtual_protect),
@@ -26556,7 +28490,8 @@ pub fn resolve(name: &str) -> Option<usize> {
         "LocalSize" | "GlobalSize" => a!(local_size),
         "LocalLock" | "GlobalLock" | "LocalHandle" | "GlobalHandle" => a!(local_lock),
         "LocalUnlock" => a!(local_unlock),
-        "IsBadReadPtr" | "IsBadWritePtr" | "IsBadCodePtr" | "IsBadStringPtrA" | "IsBadStringPtrW" => {
+        "IsBadReadPtr" | "IsBadWritePtr" | "IsBadCodePtr" | "IsBadStringPtrA"
+        | "IsBadStringPtrW" => {
             a!(return_false)
         }
         "InitializeCriticalSection" => a!(initialize_critical_section),
@@ -26677,8 +28612,8 @@ use crate::kernel32::{
     ERROR_PATH_NOT_FOUND,
 };
 use crate::winpath::{
-    self, ansi_ptr_to_string, copy_out_ansi, copy_out_wide, quote_arg, split_command_line, unix_to_win,
-    wide_ptr_to_string, win_to_unix,
+    self, ansi_ptr_to_string, copy_out_ansi, copy_out_wide, quote_arg, split_command_line,
+    unix_to_win, wide_ptr_to_string, win_to_unix,
 };
 use crate::{loader, nt, sys};
 
@@ -26778,7 +28713,9 @@ pub fn read_handle(h: usize, buf: &mut [u8]) -> Result<usize, u32> {
 
 fn seek_handle(h: usize, pos: SeekFrom) -> Result<u64, u32> {
     match io_target(h) {
-        Some(Target::Fd(fd)) => with_fd_file(fd, |mut f| f.seek(pos)).map_err(|e| io_error_code(&e)),
+        Some(Target::Fd(fd)) => {
+            with_fd_file(fd, |mut f| f.seek(pos)).map_err(|e| io_error_code(&e))
+        }
         Some(Target::File(f)) => (&*f).seek(pos).map_err(|e| io_error_code(&e)),
         Some(Target::Null) => Ok(0),
         None => Err(ERROR_INVALID_HANDLE),
@@ -26824,12 +28761,22 @@ extern "win64" fn set_std_handle(n: u32, h: usize) -> i32 {
     1
 }
 
-extern "win64" fn write_file(h: usize, buf: *const u8, len: u32, written: *mut u32, _ov: *mut c_void) -> i32 {
+extern "win64" fn write_file(
+    h: usize,
+    buf: *const u8,
+    len: u32,
+    written: *mut u32,
+    _ov: *mut c_void,
+) -> i32 {
     unsafe { put(written, 0) };
     if buf.is_null() && len > 0 {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
-    let data = if len == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(buf, len as usize) } };
+    let data = if len == 0 {
+        &[][..]
+    } else {
+        unsafe { core::slice::from_raw_parts(buf, len as usize) }
+    };
     match write_handle(h, data) {
         Ok(n) => {
             unsafe { put(written, n as u32) };
@@ -26839,7 +28786,13 @@ extern "win64" fn write_file(h: usize, buf: *const u8, len: u32, written: *mut u
     }
 }
 
-extern "win64" fn read_file(h: usize, buf: *mut u8, len: u32, read: *mut u32, _ov: *mut c_void) -> i32 {
+extern "win64" fn read_file(
+    h: usize,
+    buf: *mut u8,
+    len: u32,
+    read: *mut u32,
+    _ov: *mut c_void,
+) -> i32 {
     unsafe { put(read, 0) };
     if buf.is_null() && len > 0 {
         return fail(ERROR_INVALID_PARAMETER, 0);
@@ -26886,7 +28839,15 @@ extern "win64" fn close_handle(h: usize) -> i32 {
     }
 }
 
-extern "win64" fn duplicate_handle(_sp: usize, h: usize, _dp: usize, out: *mut usize, _access: u32, _inherit: i32, options: u32) -> i32 {
+extern "win64" fn duplicate_handle(
+    _sp: usize,
+    h: usize,
+    _dp: usize,
+    out: *mut usize,
+    _access: u32,
+    _inherit: i32,
+    options: u32,
+) -> i32 {
     let src = if h == handles::CURRENT_PROCESS || h == handles::CURRENT_THREAD {
         unsafe { put(out, h) };
         return 1;
@@ -27010,7 +28971,7 @@ fn create_file(path: String, access: u32, disposition: u32, flags: u32) -> usize
             let mut code = io_error_code(&e);
             if disposition == 1 && existed {
                 code = ERROR_FILE_EXISTS;
-            } else if code == ERROR_FILE_NOT_FOUND && !unix.parent().map_or(true, |p| p.exists()) {
+            } else if code == ERROR_FILE_NOT_FOUND && !unix.parent().is_none_or(|p| p.exists()) {
                 code = ERROR_PATH_NOT_FOUND;
             }
             trace(|| format!("CreateFile({:?}) failed: error {}", path, code));
@@ -27019,21 +28980,43 @@ fn create_file(path: String, access: u32, disposition: u32, flags: u32) -> usize
     }
 }
 
-extern "win64" fn create_file_a(name: *const c_char, access: u32, _share: u32, _sa: *mut c_void, disp: u32, flags: u32, _tmpl: usize) -> usize {
+extern "win64" fn create_file_a(
+    name: *const c_char,
+    access: u32,
+    _share: u32,
+    _sa: *mut c_void,
+    disp: u32,
+    flags: u32,
+    _tmpl: usize,
+) -> usize {
     if name.is_null() {
         return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE);
     }
     create_file(unsafe { ansi_ptr_to_string(name) }, access, disp, flags)
 }
 
-extern "win64" fn create_file_w(name: *const u16, access: u32, _share: u32, _sa: *mut c_void, disp: u32, flags: u32, _tmpl: usize) -> usize {
+extern "win64" fn create_file_w(
+    name: *const u16,
+    access: u32,
+    _share: u32,
+    _sa: *mut c_void,
+    disp: u32,
+    flags: u32,
+    _tmpl: usize,
+) -> usize {
     if name.is_null() {
         return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE);
     }
     create_file(unsafe { wide_ptr_to_string(name) }, access, disp, flags)
 }
 
-extern "win64" fn create_file2(name: *const u16, access: u32, _share: u32, disp: u32, _params: *mut c_void) -> usize {
+extern "win64" fn create_file2(
+    name: *const u16,
+    access: u32,
+    _share: u32,
+    disp: u32,
+    _params: *mut c_void,
+) -> usize {
     create_file_w(name, access, 0, core::ptr::null_mut(), disp, 0, 0)
 }
 
@@ -27126,11 +29109,18 @@ extern "win64" fn flush_file_buffers(h: usize) -> i32 {
 }
 
 fn attributes_of(path: &Path, m: &fs::Metadata) -> u32 {
-    let mut a = if m.is_dir() { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_ARCHIVE };
+    let mut a = if m.is_dir() {
+        FILE_ATTRIBUTE_DIRECTORY
+    } else {
+        FILE_ATTRIBUTE_ARCHIVE
+    };
     if m.permissions().mode() & 0o200 == 0 {
         a |= FILE_ATTRIBUTE_READONLY;
     }
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     if name.starts_with('.') && name != "." && name != ".." {
         a |= FILE_ATTRIBUTE_HIDDEN;
     }
@@ -27151,7 +29141,14 @@ extern "win64" fn get_file_information_by_handle(h: usize, info: *mut u8) -> i32
     };
     let (c, a, w) = times_of(&m);
     unsafe {
-        put(info as *mut u32, if m.is_dir() { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_ARCHIVE });
+        put(
+            info as *mut u32,
+            if m.is_dir() {
+                FILE_ATTRIBUTE_DIRECTORY
+            } else {
+                FILE_ATTRIBUTE_ARCHIVE
+            },
+        );
         put(info.add(4) as *mut u64, c);
         put(info.add(12) as *mut u64, a);
         put(info.add(20) as *mut u64, w);
@@ -27165,7 +29162,12 @@ extern "win64" fn get_file_information_by_handle(h: usize, info: *mut u8) -> i32
     1
 }
 
-extern "win64" fn get_file_information_by_handle_ex(h: usize, class: u32, buf: *mut u8, size: u32) -> i32 {
+extern "win64" fn get_file_information_by_handle_ex(
+    h: usize,
+    class: u32,
+    buf: *mut u8,
+    size: u32,
+) -> i32 {
     let m = match metadata_handle(h) {
         Ok(m) => m,
         Err(e) => return fail(e, 0),
@@ -27178,7 +29180,14 @@ extern "win64" fn get_file_information_by_handle_ex(h: usize, class: u32, buf: *
                 put(buf.add(8) as *mut u64, a);
                 put(buf.add(16) as *mut u64, w);
                 put(buf.add(24) as *mut u64, w);
-                put(buf.add(32) as *mut u32, if m.is_dir() { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_ARCHIVE });
+                put(
+                    buf.add(32) as *mut u32,
+                    if m.is_dir() {
+                        FILE_ATTRIBUTE_DIRECTORY
+                    } else {
+                        FILE_ATTRIBUTE_ARCHIVE
+                    },
+                );
                 1
             }
             1 if size >= 24 => {
@@ -27194,7 +29203,12 @@ extern "win64" fn get_file_information_by_handle_ex(h: usize, class: u32, buf: *
     }
 }
 
-extern "win64" fn set_file_information_by_handle(h: usize, class: u32, buf: *const u8, _size: u32) -> i32 {
+extern "win64" fn set_file_information_by_handle(
+    h: usize,
+    class: u32,
+    buf: *const u8,
+    _size: u32,
+) -> i32 {
     match class {
         4 => {
             // FileDispositionInfo: delete when closed
@@ -27295,7 +29309,11 @@ fn set_attributes(path: String, attrs: u32) -> i32 {
         Ok(m) => {
             let mut perm = m.permissions();
             let mode = perm.mode();
-            perm.set_mode(if attrs & FILE_ATTRIBUTE_READONLY != 0 { mode & !0o222 } else { mode | 0o200 });
+            perm.set_mode(if attrs & FILE_ATTRIBUTE_READONLY != 0 {
+                mode & !0o222
+            } else {
+                mode | 0o200
+            });
             let _ = fs::set_permissions(&unix, perm);
             1
         }
@@ -27319,11 +29337,15 @@ fn result_io(r: std::io::Result<()>) -> i32 {
 }
 
 extern "win64" fn delete_file_a(name: *const c_char) -> i32 {
-    result_io(fs::remove_file(win_to_unix(&unsafe { ansi_ptr_to_string(name) })))
+    result_io(fs::remove_file(win_to_unix(&unsafe {
+        ansi_ptr_to_string(name)
+    })))
 }
 
 extern "win64" fn delete_file_w(name: *const u16) -> i32 {
-    result_io(fs::remove_file(win_to_unix(&unsafe { wide_ptr_to_string(name) })))
+    result_io(fs::remove_file(win_to_unix(&unsafe {
+        wide_ptr_to_string(name)
+    })))
 }
 
 fn copy_file(src: String, dst: String, fail_if_exists: bool) -> i32 {
@@ -27335,14 +29357,29 @@ fn copy_file(src: String, dst: String, fail_if_exists: bool) -> i32 {
 }
 
 extern "win64" fn copy_file_a(src: *const c_char, dst: *const c_char, fail_if_exists: i32) -> i32 {
-    copy_file(unsafe { ansi_ptr_to_string(src) }, unsafe { ansi_ptr_to_string(dst) }, fail_if_exists != 0)
+    copy_file(
+        unsafe { ansi_ptr_to_string(src) },
+        unsafe { ansi_ptr_to_string(dst) },
+        fail_if_exists != 0,
+    )
 }
 
 extern "win64" fn copy_file_w(src: *const u16, dst: *const u16, fail_if_exists: i32) -> i32 {
-    copy_file(unsafe { wide_ptr_to_string(src) }, unsafe { wide_ptr_to_string(dst) }, fail_if_exists != 0)
+    copy_file(
+        unsafe { wide_ptr_to_string(src) },
+        unsafe { wide_ptr_to_string(dst) },
+        fail_if_exists != 0,
+    )
 }
 
-extern "win64" fn copy_file_ex_w(src: *const u16, dst: *const u16, _p: usize, _d: usize, _c: *mut i32, flags: u32) -> i32 {
+extern "win64" fn copy_file_ex_w(
+    src: *const u16,
+    dst: *const u16,
+    _p: usize,
+    _d: usize,
+    _c: *mut i32,
+    flags: u32,
+) -> i32 {
     copy_file_w(src, dst, (flags & 1) as i32)
 }
 
@@ -27400,11 +29437,15 @@ extern "win64" fn create_directory_w(name: *const u16, _sa: *mut c_void) -> i32 
 }
 
 extern "win64" fn remove_directory_a(name: *const c_char) -> i32 {
-    result_io(fs::remove_dir(win_to_unix(&unsafe { ansi_ptr_to_string(name) })))
+    result_io(fs::remove_dir(win_to_unix(&unsafe {
+        ansi_ptr_to_string(name)
+    })))
 }
 
 extern "win64" fn remove_directory_w(name: *const u16) -> i32 {
-    result_io(fs::remove_dir(win_to_unix(&unsafe { wide_ptr_to_string(name) })))
+    result_io(fs::remove_dir(win_to_unix(&unsafe {
+        wide_ptr_to_string(name)
+    })))
 }
 
 extern "win64" fn get_current_directory_a(len: u32, buf: *mut c_char) -> u32 {
@@ -27464,23 +29505,49 @@ pub fn full_path_name(name: &str) -> String {
     out
 }
 
-extern "win64" fn get_full_path_name_a(name: *const c_char, len: u32, buf: *mut c_char, file_part: *mut *mut c_char) -> u32 {
+extern "win64" fn get_full_path_name_a(
+    name: *const c_char,
+    len: u32,
+    buf: *mut c_char,
+    file_part: *mut *mut c_char,
+) -> u32 {
     let full = full_path_name(&unsafe { ansi_ptr_to_string(name) });
     let n = unsafe { copy_out_ansi(&full, buf, len) };
     if n < len && !file_part.is_null() {
         let idx = full.rfind('\\').map(|i| i + 1).unwrap_or(0);
-        unsafe { *file_part = if idx < full.len() { buf.add(idx) } else { core::ptr::null_mut() } };
+        unsafe {
+            *file_part = if idx < full.len() {
+                buf.add(idx)
+            } else {
+                core::ptr::null_mut()
+            }
+        };
     }
     n
 }
 
-extern "win64" fn get_full_path_name_w(name: *const u16, len: u32, buf: *mut u16, file_part: *mut *mut u16) -> u32 {
+extern "win64" fn get_full_path_name_w(
+    name: *const u16,
+    len: u32,
+    buf: *mut u16,
+    file_part: *mut *mut u16,
+) -> u32 {
     let full = full_path_name(&unsafe { wide_ptr_to_string(name) });
     let n = unsafe { copy_out_wide(&full, buf, len) };
     if n < len && !file_part.is_null() {
         let units: Vec<u16> = full.encode_utf16().collect();
-        let idx = units.iter().rposition(|c| *c == b'\\' as u16).map(|i| i + 1).unwrap_or(0);
-        unsafe { *file_part = if idx < units.len() { buf.add(idx) } else { core::ptr::null_mut() } };
+        let idx = units
+            .iter()
+            .rposition(|c| *c == b'\\' as u16)
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        unsafe {
+            *file_part = if idx < units.len() {
+                buf.add(idx)
+            } else {
+                core::ptr::null_mut()
+            }
+        };
     }
     n
 }
@@ -27524,7 +29591,12 @@ fn temp_file_name(dir: String, prefix: String, unique: u32) -> (String, u32) {
         }
         let name = format!("{}\\{}{:X}.tmp", dir, pre, n);
         let unix = win_to_unix(&name);
-        if OpenOptions::new().write(true).create_new(true).open(&unix).is_ok() {
+        if OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&unix)
+            .is_ok()
+        {
             return (name, n);
         }
     }
@@ -27537,14 +29609,32 @@ fn kernel_tick() -> u32 {
         .unwrap_or(0)
 }
 
-extern "win64" fn get_temp_file_name_a(dir: *const c_char, prefix: *const c_char, unique: u32, out: *mut c_char) -> u32 {
-    let (name, n) = temp_file_name(unsafe { ansi_ptr_to_string(dir) }, unsafe { ansi_ptr_to_string(prefix) }, unique);
+extern "win64" fn get_temp_file_name_a(
+    dir: *const c_char,
+    prefix: *const c_char,
+    unique: u32,
+    out: *mut c_char,
+) -> u32 {
+    let (name, n) = temp_file_name(
+        unsafe { ansi_ptr_to_string(dir) },
+        unsafe { ansi_ptr_to_string(prefix) },
+        unique,
+    );
     unsafe { copy_out_ansi(&name, out, 260) };
     n
 }
 
-extern "win64" fn get_temp_file_name_w(dir: *const u16, prefix: *const u16, unique: u32, out: *mut u16) -> u32 {
-    let (name, n) = temp_file_name(unsafe { wide_ptr_to_string(dir) }, unsafe { wide_ptr_to_string(prefix) }, unique);
+extern "win64" fn get_temp_file_name_w(
+    dir: *const u16,
+    prefix: *const u16,
+    unique: u32,
+    out: *mut u16,
+) -> u32 {
+    let (name, n) = temp_file_name(
+        unsafe { wide_ptr_to_string(dir) },
+        unsafe { wide_ptr_to_string(prefix) },
+        unique,
+    );
     unsafe { copy_out_wide(&name, out, 260) };
     n
 }
@@ -27556,7 +29646,9 @@ extern "win64" fn get_temp_file_name_w(dir: *const u16, prefix: *const u16, uniq
 fn wildcard_match(pat: &[char], name: &[char]) -> bool {
     match (pat.first(), name.first()) {
         (None, None) => true,
-        (Some('*'), _) => wildcard_match(&pat[1..], name) || (!name.is_empty() && wildcard_match(pat, &name[1..])),
+        (Some('*'), _) => {
+            wildcard_match(&pat[1..], name) || (!name.is_empty() && wildcard_match(pat, &name[1..]))
+        }
         (Some('?'), Some(_)) => wildcard_match(&pat[1..], &name[1..]),
         (Some(p), Some(n)) => p == n && wildcard_match(&pat[1..], &name[1..]),
         _ => false,
@@ -27574,7 +29666,11 @@ fn find_entries(pattern: &str) -> Vec<(String, PathBuf)> {
     } else {
         win_to_unix(dir)
     };
-    let pat = if file_pat == "*.*" { "*".to_string() } else { file_pat.to_lowercase() };
+    let pat = if file_pat == "*.*" {
+        "*".to_string()
+    } else {
+        file_pat.to_lowercase()
+    };
     let pat_chars: Vec<char> = pat.chars().collect();
     let mut out = Vec::new();
     for special in [".", ".."] {
@@ -27586,9 +29682,11 @@ fn find_entries(pattern: &str) -> Vec<(String, PathBuf)> {
         let mut names: Vec<(String, PathBuf)> = rd
             .flatten()
             .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
-            .filter(|(n, _)| wildcard_match(&pat_chars, &n.to_lowercase().chars().collect::<Vec<_>>()))
+            .filter(|(n, _)| {
+                wildcard_match(&pat_chars, &n.to_lowercase().chars().collect::<Vec<_>>())
+            })
             .collect();
-        names.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        names.sort_by_key(|a| a.0.to_lowercase());
         out.extend(names);
     }
     out
@@ -27603,7 +29701,14 @@ unsafe fn fill_find_data(p: *mut u8, name: &str, path: &Path, wide: bool) {
         if name == "." || name == ".." {
             attrs = FILE_ATTRIBUTE_DIRECTORY;
         }
-        put(p as *mut u32, if attrs == 0 { FILE_ATTRIBUTE_NORMAL } else { attrs });
+        put(
+            p as *mut u32,
+            if attrs == 0 {
+                FILE_ATTRIBUTE_NORMAL
+            } else {
+                attrs
+            },
+        );
         put(p.add(4) as *mut u64, c);
         put(p.add(12) as *mut u64, a);
         put(p.add(20) as *mut u64, w);
@@ -27656,11 +29761,25 @@ extern "win64" fn find_first_file_w(pattern: *const u16, data: *mut u8) -> usize
     find_first(unsafe { wide_ptr_to_string(pattern) }, data, true)
 }
 
-extern "win64" fn find_first_file_ex_a(pattern: *const c_char, _lvl: u32, data: *mut u8, _op: u32, _f: *mut c_void, _fl: u32) -> usize {
+extern "win64" fn find_first_file_ex_a(
+    pattern: *const c_char,
+    _lvl: u32,
+    data: *mut u8,
+    _op: u32,
+    _f: *mut c_void,
+    _fl: u32,
+) -> usize {
     find_first_file_a(pattern, data)
 }
 
-extern "win64" fn find_first_file_ex_w(pattern: *const u16, _lvl: u32, data: *mut u8, _op: u32, _f: *mut c_void, _fl: u32) -> usize {
+extern "win64" fn find_first_file_ex_w(
+    pattern: *const u16,
+    _lvl: u32,
+    data: *mut u8,
+    _op: u32,
+    _f: *mut c_void,
+    _fl: u32,
+) -> usize {
     find_first_file_w(pattern, data)
 }
 
@@ -27713,15 +29832,22 @@ extern "win64" fn get_drive_type_w(root: *const u16) -> u32 {
 }
 
 fn mapped_drives() -> Vec<char> {
-    ('A'..='Z').filter(|c| winpath::drive_root(*c).is_some()).collect()
+    ('A'..='Z')
+        .filter(|c| winpath::drive_root(*c).is_some())
+        .collect()
 }
 
 extern "win64" fn get_logical_drives() -> u32 {
-    mapped_drives().iter().fold(0, |m, c| m | 1 << (*c as u32 - 'A' as u32))
+    mapped_drives()
+        .iter()
+        .fold(0, |m, c| m | 1 << (*c as u32 - 'A' as u32))
 }
 
 fn drive_strings() -> String {
-    mapped_drives().iter().map(|c| format!("{}:\\\0", c)).collect()
+    mapped_drives()
+        .iter()
+        .map(|c| format!("{}:\\\0", c))
+        .collect()
 }
 
 extern "win64" fn get_logical_drive_strings_a(len: u32, buf: *mut c_char) -> u32 {
@@ -27749,7 +29875,9 @@ extern "win64" fn get_logical_drive_strings_w(len: u32, buf: *mut u16) -> u32 {
 }
 
 fn disk_space(root: Option<String>) -> (u64, u64, u64) {
-    let unix = root.map(|r| win_to_unix(&r)).unwrap_or_else(|| PathBuf::from("."));
+    let unix = root
+        .map(|r| win_to_unix(&r))
+        .unwrap_or_else(|| PathBuf::from("."));
     let c = std::ffi::CString::new(unix.to_string_lossy().as_bytes()).unwrap_or_default();
     let mut st: sys::Statvfs = unsafe { core::mem::zeroed() };
     if unsafe { sys::statvfs(c.as_ptr(), &mut st) } != 0 {
@@ -27759,7 +29887,13 @@ fn disk_space(root: Option<String>) -> (u64, u64, u64) {
     (st.f_bavail * bs, st.f_blocks * bs, st.f_bfree * bs)
 }
 
-fn disk_free(root: Option<String>, spc: *mut u32, bps: *mut u32, free: *mut u32, total: *mut u32) -> i32 {
+fn disk_free(
+    root: Option<String>,
+    spc: *mut u32,
+    bps: *mut u32,
+    free: *mut u32,
+    total: *mut u32,
+) -> i32 {
     let (avail, tot, _) = disk_space(root);
     let cluster = 4096u64;
     unsafe {
@@ -27771,11 +29905,23 @@ fn disk_free(root: Option<String>, spc: *mut u32, bps: *mut u32, free: *mut u32,
     1
 }
 
-extern "win64" fn get_disk_free_space_a(root: *const c_char, spc: *mut u32, bps: *mut u32, f: *mut u32, t: *mut u32) -> i32 {
+extern "win64" fn get_disk_free_space_a(
+    root: *const c_char,
+    spc: *mut u32,
+    bps: *mut u32,
+    f: *mut u32,
+    t: *mut u32,
+) -> i32 {
     disk_free(opt_a(root), spc, bps, f, t)
 }
 
-extern "win64" fn get_disk_free_space_w(root: *const u16, spc: *mut u32, bps: *mut u32, f: *mut u32, t: *mut u32) -> i32 {
+extern "win64" fn get_disk_free_space_w(
+    root: *const u16,
+    spc: *mut u32,
+    bps: *mut u32,
+    f: *mut u32,
+    t: *mut u32,
+) -> i32 {
     disk_free(opt_w(root), spc, bps, f, t)
 }
 
@@ -27789,11 +29935,21 @@ fn disk_free_ex(root: Option<String>, avail: *mut u64, total: *mut u64, free: *m
     1
 }
 
-extern "win64" fn get_disk_free_space_ex_a(root: *const c_char, a: *mut u64, t: *mut u64, f: *mut u64) -> i32 {
+extern "win64" fn get_disk_free_space_ex_a(
+    root: *const c_char,
+    a: *mut u64,
+    t: *mut u64,
+    f: *mut u64,
+) -> i32 {
     disk_free_ex(opt_a(root), a, t, f)
 }
 
-extern "win64" fn get_disk_free_space_ex_w(root: *const u16, a: *mut u64, t: *mut u64, f: *mut u64) -> i32 {
+extern "win64" fn get_disk_free_space_ex_w(
+    root: *const u16,
+    a: *mut u64,
+    t: *mut u64,
+    f: *mut u64,
+) -> i32 {
     disk_free_ex(opt_w(root), a, t, f)
 }
 
@@ -27849,7 +30005,14 @@ extern "win64" fn lock_file(_h: usize, _a: u32, _b: u32, _c: u32, _d: u32) -> i3
     1
 }
 
-extern "win64" fn lock_file_ex(_h: usize, _f: u32, _r: u32, _l: u32, _hi: u32, _ov: *mut c_void) -> i32 {
+extern "win64" fn lock_file_ex(
+    _h: usize,
+    _f: u32,
+    _r: u32,
+    _l: u32,
+    _hi: u32,
+    _ov: *mut c_void,
+) -> i32 {
     1
 }
 
@@ -27863,8 +30026,11 @@ fn views() -> &'static Mutex<HashMap<usize, usize>> {
     V.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn named_mappings() -> &'static Mutex<HashMap<String, (Arc<File>, u64, u32)>> {
-    static M: OnceLock<Mutex<HashMap<String, (Arc<File>, u64, u32)>>> = OnceLock::new();
+/// A named file mapping: backing file, size in bytes, page protection.
+type NamedMapping = (Arc<File>, u64, u32);
+
+fn named_mappings() -> &'static Mutex<HashMap<String, NamedMapping>> {
+    static M: OnceLock<Mutex<HashMap<String, NamedMapping>>> = OnceLock::new();
     M.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -27880,7 +30046,13 @@ fn memfd(size: u64) -> Option<File> {
     Some(f)
 }
 
-fn create_file_mapping(file: usize, protect: u32, size_high: u32, size_low: u32, name: Option<String>) -> usize {
+fn create_file_mapping(
+    file: usize,
+    protect: u32,
+    size_high: u32,
+    size_low: u32,
+    name: Option<String>,
+) -> usize {
     let size = ((size_high as u64) << 32) | size_low as u64;
     if let Some(n) = name.as_ref().filter(|n| !n.is_empty()) {
         if let Some((f, s, p)) = named_mappings().lock().unwrap().get(n).cloned() {
@@ -27906,24 +30078,45 @@ fn create_file_mapping(file: usize, protect: u32, size_high: u32, size_low: u32,
         if size > cur && writable {
             let _ = f.set_len(size);
         }
-        let len = if size == 0 { cur } else { size.max(if writable { size } else { cur }) };
+        let len = if size == 0 {
+            cur
+        } else {
+            size.max(if writable { size } else { cur })
+        };
         if len == 0 {
             return fail(1006, 0); // ERROR_FILE_INVALID: empty file
         }
         (f, len)
     };
     if let Some(n) = name.filter(|n| !n.is_empty()) {
-        named_mappings().lock().unwrap().insert(n, (backing.clone(), len, protect));
+        named_mappings()
+            .lock()
+            .unwrap()
+            .insert(n, (backing.clone(), len, protect));
     }
     nt::set_last_error(0);
     handles::insert(Obj::Mapping(Some(backing), len, protect))
 }
 
-extern "win64" fn create_file_mapping_a(file: usize, _sa: *mut c_void, protect: u32, hi: u32, lo: u32, name: *const c_char) -> usize {
+extern "win64" fn create_file_mapping_a(
+    file: usize,
+    _sa: *mut c_void,
+    protect: u32,
+    hi: u32,
+    lo: u32,
+    name: *const c_char,
+) -> usize {
     create_file_mapping(file, protect, hi, lo, opt_a(name))
 }
 
-extern "win64" fn create_file_mapping_w(file: usize, _sa: *mut c_void, protect: u32, hi: u32, lo: u32, name: *const u16) -> usize {
+extern "win64" fn create_file_mapping_w(
+    file: usize,
+    _sa: *mut c_void,
+    protect: u32,
+    hi: u32,
+    lo: u32,
+    name: *const u16,
+) -> usize {
     create_file_mapping(file, protect, hi, lo, opt_w(name))
 }
 
@@ -27947,7 +30140,14 @@ const FILE_MAP_COPY: u32 = 0x1;
 const FILE_MAP_WRITE: u32 = 0x2;
 const FILE_MAP_EXECUTE: u32 = 0x20;
 
-fn map_view(mapping: usize, access: u32, off_hi: u32, off_lo: u32, size: usize, want: usize) -> *mut c_void {
+fn map_view(
+    mapping: usize,
+    access: u32,
+    off_hi: u32,
+    off_lo: u32,
+    size: usize,
+    want: usize,
+) -> *mut c_void {
     let info = handles::with(mapping, |o| match o {
         Obj::Mapping(Some(f), len, prot) => Some((f.clone(), *len, *prot)),
         _ => None,
@@ -27960,7 +30160,11 @@ fn map_view(mapping: usize, access: u32, off_hi: u32, off_lo: u32, size: usize, 
     if offset >= len {
         return fail(ERROR_INVALID_PARAMETER, core::ptr::null_mut());
     }
-    let view_len = if size == 0 { (len - offset) as usize } else { size };
+    let view_len = if size == 0 {
+        (len - offset) as usize
+    } else {
+        size
+    };
     let mut prot = sys::PROT_READ;
     if access & (FILE_MAP_WRITE | FILE_MAP_COPY) != 0 {
         prot |= sys::PROT_WRITE;
@@ -27968,8 +30172,21 @@ fn map_view(mapping: usize, access: u32, off_hi: u32, off_lo: u32, size: usize, 
     if access & FILE_MAP_EXECUTE != 0 {
         prot |= sys::PROT_EXEC;
     }
-    let flags = if access & FILE_MAP_COPY != 0 { sys::MAP_PRIVATE } else { 0x01 }; // MAP_SHARED
-    let p = unsafe { sys::mmap(want as *mut c_void, view_len, prot, flags, file.as_raw_fd(), offset as isize) };
+    let flags = if access & FILE_MAP_COPY != 0 {
+        sys::MAP_PRIVATE
+    } else {
+        0x01
+    }; // MAP_SHARED
+    let p = unsafe {
+        sys::mmap(
+            want as *mut c_void,
+            view_len,
+            prot,
+            flags,
+            file.as_raw_fd(),
+            offset as isize,
+        )
+    };
     if p == sys::map_failed() {
         return fail(ERROR_ACCESS_DENIED_CODE, core::ptr::null_mut());
     }
@@ -27979,11 +30196,24 @@ fn map_view(mapping: usize, access: u32, off_hi: u32, off_lo: u32, size: usize, 
 
 const ERROR_ACCESS_DENIED_CODE: u32 = 5;
 
-extern "win64" fn map_view_of_file(mapping: usize, access: u32, hi: u32, lo: u32, size: usize) -> *mut c_void {
+extern "win64" fn map_view_of_file(
+    mapping: usize,
+    access: u32,
+    hi: u32,
+    lo: u32,
+    size: usize,
+) -> *mut c_void {
     map_view(mapping, access, hi, lo, size, 0)
 }
 
-extern "win64" fn map_view_of_file_ex(mapping: usize, access: u32, hi: u32, lo: u32, size: usize, base: usize) -> *mut c_void {
+extern "win64" fn map_view_of_file_ex(
+    mapping: usize,
+    access: u32,
+    hi: u32,
+    lo: u32,
+    size: usize,
+    base: usize,
+) -> *mut c_void {
     map_view(mapping, access, hi, lo, size, base)
 }
 
@@ -27995,7 +30225,16 @@ extern "win64" fn unmap_view_of_file(base: *const c_void) -> i32 {
 }
 
 extern "win64" fn flush_view_of_file(base: *const c_void, len: usize) -> i32 {
-    let l = if len == 0 { views().lock().unwrap().get(&(base as usize)).copied().unwrap_or(0) } else { len };
+    let l = if len == 0 {
+        views()
+            .lock()
+            .unwrap()
+            .get(&(base as usize))
+            .copied()
+            .unwrap_or(0)
+    } else {
+        len
+    };
     (unsafe { sys::msync(base as *mut c_void, l, 4) } == 0) as i32 // MS_SYNC
 }
 
@@ -28003,7 +30242,12 @@ extern "win64" fn flush_view_of_file(base: *const c_void, len: usize) -> i32 {
 // Pipes
 // ---------------------------------------------------------------------------
 
-extern "win64" fn create_pipe(read: *mut usize, write: *mut usize, _sa: *mut c_void, _size: u32) -> i32 {
+extern "win64" fn create_pipe(
+    read: *mut usize,
+    write: *mut usize,
+    _sa: *mut c_void,
+    _size: u32,
+) -> i32 {
     let mut fds: [c_int; 2] = [0; 2];
     if unsafe { sys::pipe(fds.as_mut_ptr()) } != 0 {
         return fail(crate::kernel32::ERROR_NOT_ENOUGH_MEMORY, 0);
@@ -28017,7 +30261,14 @@ extern "win64" fn create_pipe(read: *mut usize, write: *mut usize, _sa: *mut c_v
     1
 }
 
-extern "win64" fn peek_named_pipe(h: usize, _buf: *mut u8, _size: u32, read: *mut u32, avail: *mut u32, left: *mut u32) -> i32 {
+extern "win64" fn peek_named_pipe(
+    h: usize,
+    _buf: *mut u8,
+    _size: u32,
+    read: *mut u32,
+    avail: *mut u32,
+    left: *mut u32,
+) -> i32 {
     let fd = match io_target(h) {
         Some(Target::Fd(fd)) => fd,
         Some(Target::File(f)) => f.as_raw_fd(),
@@ -28063,11 +30314,23 @@ extern "win64" fn verify_console_io_handle(h: usize) -> i32 {
     is_console(h).is_some() as i32
 }
 
-extern "win64" fn write_console_a(h: usize, buf: *const u8, len: u32, written: *mut u32, _r: *mut c_void) -> i32 {
+extern "win64" fn write_console_a(
+    h: usize,
+    buf: *const u8,
+    len: u32,
+    written: *mut u32,
+    _r: *mut c_void,
+) -> i32 {
     write_file(h, buf, len, written, core::ptr::null_mut())
 }
 
-extern "win64" fn write_console_w(h: usize, buf: *const u16, len: u32, written: *mut u32, _r: *mut c_void) -> i32 {
+extern "win64" fn write_console_w(
+    h: usize,
+    buf: *const u16,
+    len: u32,
+    written: *mut u32,
+    _r: *mut c_void,
+) -> i32 {
     if buf.is_null() {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
@@ -28100,7 +30363,13 @@ fn read_console_line(h: usize, max: usize) -> Result<Vec<u8>, u32> {
     Ok(line)
 }
 
-extern "win64" fn read_console_a(h: usize, buf: *mut u8, len: u32, read: *mut u32, _ctl: *mut c_void) -> i32 {
+extern "win64" fn read_console_a(
+    h: usize,
+    buf: *mut u8,
+    len: u32,
+    read: *mut u32,
+    _ctl: *mut c_void,
+) -> i32 {
     match read_console_line(h, len as usize) {
         Ok(line) => {
             let n = line.len().min(len as usize);
@@ -28114,7 +30383,13 @@ extern "win64" fn read_console_a(h: usize, buf: *mut u8, len: u32, read: *mut u3
     }
 }
 
-extern "win64" fn read_console_w(h: usize, buf: *mut u16, len: u32, read: *mut u32, _ctl: *mut c_void) -> i32 {
+extern "win64" fn read_console_w(
+    h: usize,
+    buf: *mut u16,
+    len: u32,
+    read: *mut u32,
+    _ctl: *mut c_void,
+) -> i32 {
     match read_console_line(h, len as usize) {
         Ok(line) => {
             let w: Vec<u16> = String::from_utf8_lossy(&line).encode_utf16().collect();
@@ -28195,7 +30470,11 @@ fn console_escape(h: usize, seq: &str) {
 }
 
 extern "win64" fn set_console_text_attribute(h: usize, attr: u16) -> i32 {
-    let rgb = |b: u16| -> u16 { (if b & 4 != 0 { 1 } else { 0 }) | (if b & 2 != 0 { 2 } else { 0 }) | (if b & 1 != 0 { 4 } else { 0 }) };
+    let rgb = |b: u16| -> u16 {
+        (if b & 4 != 0 { 1 } else { 0 })
+            | (if b & 2 != 0 { 2 } else { 0 })
+            | (if b & 1 != 0 { 4 } else { 0 })
+    };
     let fg = rgb(attr & 7) + if attr & 8 != 0 { 90 } else { 30 };
     let bg = rgb((attr >> 4) & 7) + if attr & 0x80 != 0 { 100 } else { 40 };
     console_escape(h, &format!("\x1b[0;{};{}m", fg, bg));
@@ -28209,7 +30488,13 @@ extern "win64" fn set_console_cursor_position(h: usize, coord: u32) -> i32 {
     1
 }
 
-extern "win64" fn fill_console_output_character(h: usize, ch: u16, len: u32, coord: u32, written: *mut u32) -> i32 {
+extern "win64" fn fill_console_output_character(
+    h: usize,
+    ch: u16,
+    len: u32,
+    coord: u32,
+    written: *mut u32,
+) -> i32 {
     let (cols, rows) = console_size();
     if ch == b' ' as u16 && coord == 0 && len >= cols as u32 * rows as u32 {
         console_escape(h, "\x1b[2J\x1b[H");
@@ -28218,18 +30503,30 @@ extern "win64" fn fill_console_output_character(h: usize, ch: u16, len: u32, coo
     1
 }
 
-extern "win64" fn fill_console_output_attribute(_h: usize, _attr: u16, len: u32, _coord: u32, written: *mut u32) -> i32 {
+extern "win64" fn fill_console_output_attribute(
+    _h: usize,
+    _attr: u16,
+    len: u32,
+    _coord: u32,
+    written: *mut u32,
+) -> i32 {
     unsafe { put(written, len) };
     1
 }
 
 extern "win64" fn set_console_title_a(title: *const c_char) -> i32 {
-    console_escape(handles::std_handle(1), &format!("\x1b]0;{}\x07", unsafe { ansi_ptr_to_string(title) }));
+    console_escape(
+        handles::std_handle(1),
+        &format!("\x1b]0;{}\x07", unsafe { ansi_ptr_to_string(title) }),
+    );
     1
 }
 
 extern "win64" fn set_console_title_w(title: *const u16) -> i32 {
-    console_escape(handles::std_handle(1), &format!("\x1b]0;{}\x07", unsafe { wide_ptr_to_string(title) }));
+    console_escape(
+        handles::std_handle(1),
+        &format!("\x1b]0;{}\x07", unsafe { wide_ptr_to_string(title) }),
+    );
     1
 }
 
@@ -28360,14 +30657,27 @@ fn create_process(
     si: *const u8,
     pi: *mut u8,
 ) -> i32 {
-    let line = cmdline.clone().filter(|c| !c.trim().is_empty()).or_else(|| app.clone()).unwrap_or_default();
+    let line = cmdline
+        .clone()
+        .filter(|c| !c.trim().is_empty())
+        .or_else(|| app.clone())
+        .unwrap_or_default();
     let args = split_command_line(&line);
-    let program = app.clone().unwrap_or_else(|| args.first().cloned().unwrap_or_default());
+    let program = app
+        .clone()
+        .unwrap_or_else(|| args.first().cloned().unwrap_or_default());
     if program.is_empty() {
         return fail(ERROR_FILE_NOT_FOUND, 0);
     }
-    let base = program.rsplit(['\\', '/']).next().unwrap_or(&program).to_ascii_lowercase();
-    let mut cmd = if (base == "cmd" || base == "cmd.exe") && args.len() >= 2 && args[1].eq_ignore_ascii_case("/c") {
+    let base = program
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(&program)
+        .to_ascii_lowercase();
+    let mut cmd = if (base == "cmd" || base == "cmd.exe")
+        && args.len() >= 2
+        && args[1].eq_ignore_ascii_case("/c")
+    {
         // cmd.exe /c ... runs through the Linux shell.
         let mut c = Command::new("/bin/sh");
         c.arg("-c").arg(args[2..].join(" "));
@@ -28378,7 +30688,8 @@ fn create_process(
             return fail(ERROR_FILE_NOT_FOUND, 0);
         };
         let mut c = if is_pe_file(&exe) {
-            let mut c = Command::new(std::env::current_exe().unwrap_or_else(|_| PathBuf::from("peloader")));
+            let mut c =
+                Command::new(std::env::current_exe().unwrap_or_else(|_| PathBuf::from("peloader")));
             c.arg("--").arg(&exe);
             c
         } else {
@@ -28397,7 +30708,8 @@ fn create_process(
     if !si.is_null() {
         let si_flags = unsafe { core::ptr::read_unaligned(si.add(60) as *const u32) };
         if si_flags & 0x100 != 0 {
-            let get = |off: usize| unsafe { core::ptr::read_unaligned(si.add(off) as *const usize) };
+            let get =
+                |off: usize| unsafe { core::ptr::read_unaligned(si.add(off) as *const usize) };
             cmd.stdin(stdio_for(get(80)));
             cmd.stdout(stdio_for(get(88)));
             cmd.stderr(stdio_for(get(96)));
@@ -28557,7 +30869,9 @@ pub fn resolve(name: &str) -> Option<usize> {
         "GetConsoleScreenBufferInfo" => a!(get_console_screen_buffer_info),
         "SetConsoleTextAttribute" => a!(set_console_text_attribute),
         "SetConsoleCursorPosition" => a!(set_console_cursor_position),
-        "FillConsoleOutputCharacterA" | "FillConsoleOutputCharacterW" => a!(fill_console_output_character),
+        "FillConsoleOutputCharacterA" | "FillConsoleOutputCharacterW" => {
+            a!(fill_console_output_character)
+        }
         "FillConsoleOutputAttribute" => a!(fill_console_output_attribute),
         "SetConsoleTitleA" => a!(set_console_title_a),
         "SetConsoleTitleW" => a!(set_console_title_w),
@@ -28566,8 +30880,14 @@ pub fn resolve(name: &str) -> Option<usize> {
         "GetConsoleCursorInfo" => a!(get_console_cursor_info),
         "SetConsoleCursorInfo" => a!(set_console_cursor_info),
         "GetConsoleCP" | "GetConsoleOutputCP" => a!(get_console_cp),
-        "SetConsoleCP" | "SetConsoleOutputCP" | "AllocConsole" | "FreeConsole" | "AttachConsole"
-        | "FlushConsoleInputBuffer" | "SetConsoleScreenBufferSize" | "SetConsoleWindowInfo" => a!(ok_bool),
+        "SetConsoleCP"
+        | "SetConsoleOutputCP"
+        | "AllocConsole"
+        | "FreeConsole"
+        | "AttachConsole"
+        | "FlushConsoleInputBuffer"
+        | "SetConsoleScreenBufferSize"
+        | "SetConsoleWindowInfo" => a!(ok_bool),
         "CreateProcessA" => a!(create_process_a),
         "CreateProcessW" => a!(create_process_w),
         _ => return None,
@@ -28580,7 +30900,12 @@ mod tests {
 
     #[test]
     fn wildcards() {
-        let m = |p: &str, n: &str| wildcard_match(&p.chars().collect::<Vec<_>>(), &n.chars().collect::<Vec<_>>());
+        let m = |p: &str, n: &str| {
+            wildcard_match(
+                &p.chars().collect::<Vec<_>>(),
+                &n.chars().collect::<Vec<_>>(),
+            )
+        };
         assert!(m("*.txt", "a.txt"));
         assert!(!m("*.txt", "a.txt.bak"));
         assert!(m("a?c", "abc"));
@@ -28603,7 +30928,10 @@ __LFS_AIO_EOF__
 
 use std::os::raw::{c_char, c_void};
 
-use crate::kernel32::{fail, filetime_now, filetime_to_systemtime, local_offset_secs, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, FILETIME_UNIX_EPOCH};
+use crate::kernel32::{
+    fail, filetime_now, filetime_to_systemtime, local_offset_secs, ERROR_INSUFFICIENT_BUFFER,
+    ERROR_INVALID_PARAMETER, FILETIME_UNIX_EPOCH,
+};
 use crate::winpath::{ansi_ptr_to_string, copy_out_ansi, copy_out_wide, wide_ptr_to_string};
 
 macro_rules! a {
@@ -28632,9 +30960,9 @@ fn effective_cp(cp: u32) -> u32 {
 
 /// Windows-1252 characters for bytes 0x80..0x9F (others are identical to Latin-1).
 const CP1252_HIGH: [u16; 32] = [
-    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152,
-    0x008D, 0x017D, 0x008F, 0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122,
-    0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
+    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039,
+    0x0152, 0x008D, 0x017D, 0x008F, 0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
 ];
 
 fn decode(cp: u32, bytes: &[u8], strict: bool) -> Result<Vec<u16>, u32> {
@@ -28647,7 +30975,13 @@ fn decode(cp: u32, bytes: &[u8], strict: bool) -> Result<Vec<u16>, u32> {
         }
         1252 => Ok(bytes
             .iter()
-            .map(|b| if (0x80..0xA0).contains(b) { CP1252_HIGH[(*b - 0x80) as usize] } else { *b as u16 })
+            .map(|b| {
+                if (0x80..0xA0).contains(b) {
+                    CP1252_HIGH[(*b - 0x80) as usize]
+                } else {
+                    *b as u16
+                }
+            })
             .collect()),
         _ => Ok(bytes.iter().map(|b| *b as u16).collect()),
     }
@@ -28691,13 +31025,22 @@ fn encode(cp: u32, units: &[u16], default: u8) -> (Vec<u8>, bool) {
     }
 }
 
-extern "win64" fn multi_byte_to_wide_char(cp: u32, flags: u32, src: *const u8, src_len: i32, dst: *mut u16, dst_len: i32) -> i32 {
+extern "win64" fn multi_byte_to_wide_char(
+    cp: u32,
+    flags: u32,
+    src: *const u8,
+    src_len: i32,
+    dst: *mut u16,
+    dst_len: i32,
+) -> i32 {
     if src.is_null() || dst_len < 0 || src_len == 0 {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
     let bytes = unsafe {
         if src_len < 0 {
-            let n = std::ffi::CStr::from_ptr(src as *const c_char).to_bytes_with_nul().len();
+            let n = std::ffi::CStr::from_ptr(src as *const c_char)
+                .to_bytes_with_nul()
+                .len();
             core::slice::from_raw_parts(src, n)
         } else {
             core::slice::from_raw_parts(src, src_len as usize)
@@ -28741,7 +31084,11 @@ extern "win64" fn wide_char_to_multi_byte(
             core::slice::from_raw_parts(src, src_len as usize)
         }
     };
-    let def = if default_char.is_null() { b'?' } else { unsafe { *default_char as u8 } };
+    let def = if default_char.is_null() {
+        b'?'
+    } else {
+        unsafe { *default_char as u8 }
+    };
     let (bytes, used) = encode(cp, units, def);
     unsafe { put(used_default, used as i32) };
     if dst_len == 0 {
@@ -28759,7 +31106,10 @@ extern "win64" fn get_acp() -> u32 {
 }
 
 fn valid_cp(cp: u32) -> bool {
-    matches!(effective_cp(cp), CP_UTF8 | 1252 | 28591 | 20127 | 437 | 850 | 1200 | 1201 | 65000)
+    matches!(
+        effective_cp(cp),
+        CP_UTF8 | 1252 | 28591 | 20127 | 437 | 850 | 1200 | 1201 | 65000
+    )
 }
 
 extern "win64" fn is_valid_code_page(cp: u32) -> i32 {
@@ -28771,7 +31121,10 @@ unsafe fn fill_cpinfo(cp: u32, info: *mut u8) -> bool {
         return false;
     }
     core::ptr::write_bytes(info, 0, 20);
-    put(info as *mut u32, if effective_cp(cp) == CP_UTF8 { 4 } else { 1 });
+    put(
+        info as *mut u32,
+        if effective_cp(cp) == CP_UTF8 { 4 } else { 1 },
+    );
     put(info.add(4), b'?');
     true
 }
@@ -28788,7 +31141,11 @@ extern "win64" fn get_cp_info_ex_w(cp: u32, _flags: u32, info: *mut u8) -> i32 {
     if !unsafe { fill_cpinfo(cp, info) } {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
-    let name = if effective_cp(cp) == CP_UTF8 { "65001 (UTF-8)" } else { "1252 (ANSI - Latin I)" };
+    let name = if effective_cp(cp) == CP_UTF8 {
+        "65001 (UTF-8)"
+    } else {
+        "1252 (ANSI - Latin I)"
+    };
     unsafe {
         put(info.add(18) as *mut u16, b'?' as u16);
         put(info.add(20) as *mut u32, effective_cp(cp));
@@ -28834,7 +31191,9 @@ fn ctype1(c: u16) -> u16 {
     if ch.is_whitespace() {
         t |= 0x8;
     }
-    if ch.is_ascii_punctuation() || (!ch.is_alphanumeric() && !ch.is_whitespace() && !ch.is_control() && c > 0x7F) {
+    if ch.is_ascii_punctuation()
+        || (!ch.is_alphanumeric() && !ch.is_whitespace() && !ch.is_control() && c > 0x7F)
+    {
         t |= 0x10;
     }
     if ch.is_control() {
@@ -28903,19 +31262,45 @@ unsafe fn string_type_w(info_type: u32, src: *const u16, len: i32, out: *mut u16
     1
 }
 
-extern "win64" fn get_string_type_w(info_type: u32, src: *const u16, len: i32, out: *mut u16) -> i32 {
+extern "win64" fn get_string_type_w(
+    info_type: u32,
+    src: *const u16,
+    len: i32,
+    out: *mut u16,
+) -> i32 {
     unsafe { string_type_w(info_type, src, len, out) }
 }
 
-extern "win64" fn get_string_type_ex_w(_lcid: u32, info_type: u32, src: *const u16, len: i32, out: *mut u16) -> i32 {
+extern "win64" fn get_string_type_ex_w(
+    _lcid: u32,
+    info_type: u32,
+    src: *const u16,
+    len: i32,
+    out: *mut u16,
+) -> i32 {
     unsafe { string_type_w(info_type, src, len, out) }
 }
 
-extern "win64" fn get_string_type_a(_lcid: u32, info_type: u32, src: *const u8, len: i32, out: *mut u16) -> i32 {
+extern "win64" fn get_string_type_a(
+    _lcid: u32,
+    info_type: u32,
+    src: *const u8,
+    len: i32,
+    out: *mut u16,
+) -> i32 {
     if src.is_null() || out.is_null() {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
-    let n = if len < 0 { unsafe { std::ffi::CStr::from_ptr(src as *const c_char).to_bytes().len() + 1 } } else { len as usize };
+    let n = if len < 0 {
+        unsafe {
+            std::ffi::CStr::from_ptr(src as *const c_char)
+                .to_bytes()
+                .len()
+                + 1
+        }
+    } else {
+        len as usize
+    };
     for i in 0..n {
         unsafe { *out.add(i) = ctype_for(info_type, *src.add(i) as u16) };
     }
@@ -28962,7 +31347,11 @@ fn map_units(flags: u32, src: &[u16]) -> Vec<u16> {
             .iter()
             .map(|u| {
                 let c = char::from_u32(*u as u32).unwrap_or('?');
-                let m: Vec<char> = if flags & LCMAP_LOWERCASE != 0 { c.to_lowercase().collect() } else { c.to_uppercase().collect() };
+                let m: Vec<char> = if flags & LCMAP_LOWERCASE != 0 {
+                    c.to_lowercase().collect()
+                } else {
+                    c.to_uppercase().collect()
+                };
                 if m.len() == 1 && (m[0] as u32) < 0x10000 {
                     m[0] as u16
                 } else {
@@ -29007,7 +31396,14 @@ unsafe fn lc_map_w(flags: u32, src: *const u16, src_len: i32, dst: *mut u16, dst
     out.len() as i32
 }
 
-extern "win64" fn lc_map_string_w(_lcid: u32, flags: u32, src: *const u16, src_len: i32, dst: *mut u16, dst_len: i32) -> i32 {
+extern "win64" fn lc_map_string_w(
+    _lcid: u32,
+    flags: u32,
+    src: *const u16,
+    src_len: i32,
+    dst: *mut u16,
+    dst_len: i32,
+) -> i32 {
     unsafe { lc_map_w(flags, src, src_len, dst, dst_len) }
 }
 
@@ -29025,7 +31421,14 @@ extern "win64" fn lc_map_string_ex(
     unsafe { lc_map_w(flags, src, src_len, dst, dst_len) }
 }
 
-extern "win64" fn lc_map_string_a(_lcid: u32, flags: u32, src: *const u8, src_len: i32, dst: *mut u8, dst_len: i32) -> i32 {
+extern "win64" fn lc_map_string_a(
+    _lcid: u32,
+    flags: u32,
+    src: *const u8,
+    src_len: i32,
+    dst: *mut u8,
+    dst_len: i32,
+) -> i32 {
     let bytes = unsafe {
         if src_len < 0 {
             std::ffi::CStr::from_ptr(src as *const c_char).to_bytes_with_nul()
@@ -29072,8 +31475,20 @@ fn compare(flags: u32, a: &str, b: &str) -> i32 {
     }
 }
 
-extern "win64" fn compare_string_w(_lcid: u32, flags: u32, s1: *const u16, l1: i32, s2: *const u16, l2: i32) -> i32 {
-    let (a, b) = unsafe { (String::from_utf16_lossy(slice_w(s1, l1)), String::from_utf16_lossy(slice_w(s2, l2))) };
+extern "win64" fn compare_string_w(
+    _lcid: u32,
+    flags: u32,
+    s1: *const u16,
+    l1: i32,
+    s2: *const u16,
+    l2: i32,
+) -> i32 {
+    let (a, b) = unsafe {
+        (
+            String::from_utf16_lossy(slice_w(s1, l1)),
+            String::from_utf16_lossy(slice_w(s2, l2)),
+        )
+    };
     compare(flags, &a, &b)
 }
 
@@ -29091,7 +31506,14 @@ extern "win64" fn compare_string_ex(
     compare_string_w(0, flags, s1, l1, s2, l2)
 }
 
-extern "win64" fn compare_string_a(_lcid: u32, flags: u32, s1: *const u8, l1: i32, s2: *const u8, l2: i32) -> i32 {
+extern "win64" fn compare_string_a(
+    _lcid: u32,
+    flags: u32,
+    s1: *const u8,
+    l1: i32,
+    s2: *const u8,
+    l2: i32,
+) -> i32 {
     let get = |p: *const u8, l: i32| unsafe {
         if l < 0 {
             ansi_ptr_to_string(p as *const c_char)
@@ -29102,7 +31524,13 @@ extern "win64" fn compare_string_a(_lcid: u32, flags: u32, s1: *const u8, l1: i3
     compare(flags, &get(s1, l1), &get(s2, l2))
 }
 
-extern "win64" fn compare_string_ordinal(s1: *const u16, l1: i32, s2: *const u16, l2: i32, ignore_case: i32) -> i32 {
+extern "win64" fn compare_string_ordinal(
+    s1: *const u16,
+    l1: i32,
+    s2: *const u16,
+    l2: i32,
+    ignore_case: i32,
+) -> i32 {
     let (a, b) = unsafe { (slice_w(s1, l1), slice_w(s2, l2)) };
     let ord = if ignore_case != 0 {
         map_units(LCMAP_UPPERCASE, a).cmp(&map_units(LCMAP_UPPERCASE, b))
@@ -29118,9 +31546,28 @@ extern "win64" fn compare_string_ordinal(s1: *const u16, l1: i32, s2: *const u16
 
 // --- Locale information --------------------------------------------------------------
 
-const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const DAYS: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
 const MONTHS: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 
 fn locale_value(lctype: u32) -> Option<String> {
@@ -29212,7 +31659,12 @@ extern "win64" fn get_locale_info_w(_lcid: u32, lctype: u32, buf: *mut u16, len:
     unsafe { locale_info_w(lctype, buf, len) }
 }
 
-extern "win64" fn get_locale_info_ex(_name: *const u16, lctype: u32, buf: *mut u16, len: i32) -> i32 {
+extern "win64" fn get_locale_info_ex(
+    _name: *const u16,
+    lctype: u32,
+    buf: *mut u16,
+    len: i32,
+) -> i32 {
     unsafe { locale_info_w(lctype, buf, len) }
 }
 
@@ -29287,10 +31739,16 @@ extern "win64" fn enum_system_locales_w(proc_: usize, _flags: u32) -> i32 {
     1
 }
 
-extern "win64" fn enum_system_locales_ex(proc_: usize, flags: u32, lparam: usize, _res: *mut c_void) -> i32 {
+extern "win64" fn enum_system_locales_ex(
+    proc_: usize,
+    flags: u32,
+    lparam: usize,
+    _res: *mut c_void,
+) -> i32 {
     if proc_ != 0 {
         let name: Vec<u16> = "en-US\0".encode_utf16().collect();
-        let f: extern "win64" fn(*const u16, u32, usize) -> i32 = unsafe { core::mem::transmute(proc_) };
+        let f: extern "win64" fn(*const u16, u32, usize) -> i32 =
+            unsafe { core::mem::transmute(proc_) };
         f(name.as_ptr(), flags, lparam);
     }
     1
@@ -29345,12 +31803,32 @@ fn format_picture(pic: &str, st: &[u16; 8], date: bool) -> String {
             },
             ('g', true) => out.push_str("A.D."),
             ('h', false) => {
-                let h = if st[4] % 12 == 0 { 12 } else { st[4] % 12 };
-                out.push_str(&if n == 1 { h.to_string() } else { format!("{:02}", h) });
+                let h = if st[4].is_multiple_of(12) {
+                    12
+                } else {
+                    st[4] % 12
+                };
+                out.push_str(&if n == 1 {
+                    h.to_string()
+                } else {
+                    format!("{:02}", h)
+                });
             }
-            ('H', false) => out.push_str(&if n == 1 { st[4].to_string() } else { format!("{:02}", st[4]) }),
-            ('m', false) => out.push_str(&if n == 1 { st[5].to_string() } else { format!("{:02}", st[5]) }),
-            ('s', false) => out.push_str(&if n == 1 { st[6].to_string() } else { format!("{:02}", st[6]) }),
+            ('H', false) => out.push_str(&if n == 1 {
+                st[4].to_string()
+            } else {
+                format!("{:02}", st[4])
+            }),
+            ('m', false) => out.push_str(&if n == 1 {
+                st[5].to_string()
+            } else {
+                format!("{:02}", st[5])
+            }),
+            ('s', false) => out.push_str(&if n == 1 {
+                st[6].to_string()
+            } else {
+                format!("{:02}", st[6])
+            }),
             ('t', false) => {
                 let s = if st[4] < 12 { "AM" } else { "PM" };
                 out.push_str(if n == 1 { &s[..1] } else { s });
@@ -29376,7 +31854,12 @@ unsafe fn date_time_format(st: *const u16, fmt: Option<String>, flags: u32, date
     };
     let pic = fmt.unwrap_or_else(|| {
         if date {
-            if flags & 2 != 0 { "dddd, MMMM d, yyyy" } else { "M/d/yyyy" }.to_string()
+            if flags & 2 != 0 {
+                "dddd, MMMM d, yyyy"
+            } else {
+                "M/d/yyyy"
+            }
+            .to_string()
         } else if flags & 2 != 0 {
             "h:mm tt".to_string()
         } else {
@@ -29426,27 +31909,86 @@ fn opt_a(p: *const c_char) -> Option<String> {
     }
 }
 
-extern "win64" fn get_date_format_w(_lcid: u32, flags: u32, st: *const u16, fmt: *const u16, buf: *mut u16, len: i32) -> i32 {
-    out_w(&unsafe { date_time_format(st, opt_w(fmt), flags, true) }, buf, len)
+extern "win64" fn get_date_format_w(
+    _lcid: u32,
+    flags: u32,
+    st: *const u16,
+    fmt: *const u16,
+    buf: *mut u16,
+    len: i32,
+) -> i32 {
+    out_w(
+        &unsafe { date_time_format(st, opt_w(fmt), flags, true) },
+        buf,
+        len,
+    )
 }
 
-extern "win64" fn get_date_format_a(_lcid: u32, flags: u32, st: *const u16, fmt: *const c_char, buf: *mut c_char, len: i32) -> i32 {
-    out_a(&unsafe { date_time_format(st, opt_a(fmt), flags, true) }, buf, len)
+extern "win64" fn get_date_format_a(
+    _lcid: u32,
+    flags: u32,
+    st: *const u16,
+    fmt: *const c_char,
+    buf: *mut c_char,
+    len: i32,
+) -> i32 {
+    out_a(
+        &unsafe { date_time_format(st, opt_a(fmt), flags, true) },
+        buf,
+        len,
+    )
 }
 
-extern "win64" fn get_date_format_ex(_name: *const u16, flags: u32, st: *const u16, fmt: *const u16, buf: *mut u16, len: i32, _cal: *const u16) -> i32 {
+extern "win64" fn get_date_format_ex(
+    _name: *const u16,
+    flags: u32,
+    st: *const u16,
+    fmt: *const u16,
+    buf: *mut u16,
+    len: i32,
+    _cal: *const u16,
+) -> i32 {
     get_date_format_w(0, flags, st, fmt, buf, len)
 }
 
-extern "win64" fn get_time_format_w(_lcid: u32, flags: u32, st: *const u16, fmt: *const u16, buf: *mut u16, len: i32) -> i32 {
-    out_w(&unsafe { date_time_format(st, opt_w(fmt), flags, false) }, buf, len)
+extern "win64" fn get_time_format_w(
+    _lcid: u32,
+    flags: u32,
+    st: *const u16,
+    fmt: *const u16,
+    buf: *mut u16,
+    len: i32,
+) -> i32 {
+    out_w(
+        &unsafe { date_time_format(st, opt_w(fmt), flags, false) },
+        buf,
+        len,
+    )
 }
 
-extern "win64" fn get_time_format_a(_lcid: u32, flags: u32, st: *const u16, fmt: *const c_char, buf: *mut c_char, len: i32) -> i32 {
-    out_a(&unsafe { date_time_format(st, opt_a(fmt), flags, false) }, buf, len)
+extern "win64" fn get_time_format_a(
+    _lcid: u32,
+    flags: u32,
+    st: *const u16,
+    fmt: *const c_char,
+    buf: *mut c_char,
+    len: i32,
+) -> i32 {
+    out_a(
+        &unsafe { date_time_format(st, opt_a(fmt), flags, false) },
+        buf,
+        len,
+    )
 }
 
-extern "win64" fn get_time_format_ex(_name: *const u16, flags: u32, st: *const u16, fmt: *const u16, buf: *mut u16, len: i32) -> i32 {
+extern "win64" fn get_time_format_ex(
+    _name: *const u16,
+    flags: u32,
+    st: *const u16,
+    fmt: *const u16,
+    buf: *mut u16,
+    len: i32,
+) -> i32 {
     get_time_format_w(0, flags, st, fmt, buf, len)
 }
 
@@ -29475,9 +32017,14 @@ pub fn resolve(name: &str) -> Option<usize> {
         "GetLocaleInfoEx" => a!(get_locale_info_ex),
         "GetLocaleInfoA" => a!(get_locale_info_a),
         "GetUserDefaultLCID" | "GetSystemDefaultLCID" => a!(get_user_default_lcid),
-        "GetUserDefaultLangID" | "GetSystemDefaultLangID" | "GetUserDefaultUILanguage"
-        | "GetSystemDefaultUILanguage" | "GetThreadUILanguage" => a!(get_user_default_lang_id),
-        "GetUserDefaultLocaleName" | "GetSystemDefaultLocaleName" => a!(get_user_default_locale_name),
+        "GetUserDefaultLangID"
+        | "GetSystemDefaultLangID"
+        | "GetUserDefaultUILanguage"
+        | "GetSystemDefaultUILanguage"
+        | "GetThreadUILanguage" => a!(get_user_default_lang_id),
+        "GetUserDefaultLocaleName" | "GetSystemDefaultLocaleName" => {
+            a!(get_user_default_locale_name)
+        }
         "LocaleNameToLCID" => a!(locale_name_to_lcid),
         "LCIDToLocaleName" => a!(lcid_to_locale_name),
         "IsValidLocale" => a!(is_valid_locale),
@@ -29505,7 +32052,10 @@ mod tests {
         // 2026-11-26 is a Thursday (wDayOfWeek = 4)
         let st = [2026u16, 11, 4, 26, 15, 7, 9, 0];
         assert_eq!(format_picture("M/d/yyyy", &st, true), "11/26/2026");
-        assert_eq!(format_picture("dddd, MMMM d, yyyy", &st, true), "Thursday, November 26, 2026");
+        assert_eq!(
+            format_picture("dddd, MMMM d, yyyy", &st, true),
+            "Thursday, November 26, 2026"
+        );
         assert_eq!(format_picture("h:mm:ss tt", &st, false), "3:07:09 PM");
     }
 
@@ -29542,9 +32092,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use crate::pe::{
-    PeFile, IMAGE_DIRECTORY_ENTRY_BASERELOC, IMAGE_DIRECTORY_ENTRY_EXCEPTION, IMAGE_DIRECTORY_ENTRY_EXPORT,
-    IMAGE_DIRECTORY_ENTRY_IMPORT, IMAGE_DIRECTORY_ENTRY_TLS, IMAGE_REL_BASED_ABSOLUTE, IMAGE_REL_BASED_DIR64,
-    IMAGE_REL_BASED_HIGHLOW, IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE,
+    PeFile, IMAGE_DIRECTORY_ENTRY_BASERELOC, IMAGE_DIRECTORY_ENTRY_EXCEPTION,
+    IMAGE_DIRECTORY_ENTRY_EXPORT, IMAGE_DIRECTORY_ENTRY_IMPORT, IMAGE_DIRECTORY_ENTRY_TLS,
+    IMAGE_REL_BASED_ABSOLUTE, IMAGE_REL_BASED_DIR64, IMAGE_REL_BASED_HIGHLOW,
+    IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE,
 };
 use crate::win32::{self, DllKind};
 use crate::{kernel32, nt, stubs, sys, winpath};
@@ -29589,6 +32140,9 @@ enum ExportTarget {
     Forwarder(String, String),
 }
 
+/// A DLL's exports, by name and by ordinal.
+type ExportTables = (HashMap<String, ExportTarget>, HashMap<u16, ExportTarget>);
+
 fn trace_on() -> bool {
     TRACE.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -29601,7 +32155,11 @@ fn align_up(val: usize, align: usize) -> usize {
 /// API sets map to the DLL that implements them.
 pub fn normalize_dll_key(name: &str) -> String {
     let lower = name.to_ascii_lowercase();
-    let base = lower.rsplit(['/', '\\']).next().unwrap_or(&lower).to_string();
+    let base = lower
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(&lower)
+        .to_string();
     let stem = base.strip_suffix(".dll").unwrap_or(&base).to_string();
     if stem.starts_with("api-ms-win-crt-") {
         return "ucrtbase.dll".into();
@@ -29619,7 +32177,12 @@ fn dll_dirs() -> &'static Mutex<Vec<PathBuf>> {
     DLL_DIRS.get_or_init(|| {
         let mut dirs = Vec::new();
         if let Ok(env_paths) = std::env::var("PELOADER_DLL_PATH") {
-            dirs.extend(env_paths.split(':').filter(|p| !p.is_empty()).map(PathBuf::from));
+            dirs.extend(
+                env_paths
+                    .split(':')
+                    .filter(|p| !p.is_empty())
+                    .map(PathBuf::from),
+            );
         }
         dirs.push(winpath::system32_dir());
         dirs.push(PathBuf::from("/usr/lib/peloader/sys32"));
@@ -29643,15 +32206,26 @@ pub fn add_dll_search_dir(dir: PathBuf) {
 }
 
 pub fn add_prefer_native(dll_name: &str) {
-    PREFER_NATIVE.lock().unwrap().get_or_insert_with(HashSet::new).insert(normalize_dll_key(dll_name));
+    PREFER_NATIVE
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashSet::new)
+        .insert(normalize_dll_key(dll_name));
 }
 
 pub fn add_force_builtin(dll_name: &str) {
-    FORCE_BUILTIN.lock().unwrap().get_or_insert_with(HashSet::new).insert(normalize_dll_key(dll_name));
+    FORCE_BUILTIN
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashSet::new)
+        .insert(normalize_dll_key(dll_name));
 }
 
 fn in_set(set: &Mutex<Option<HashSet<String>>>, key: &str) -> bool {
-    set.lock().unwrap().as_ref().map_or(false, |s| s.contains(key))
+    set.lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|s| s.contains(key))
 }
 
 pub fn find_dll_on_disk(dll_name: &str) -> Option<PathBuf> {
@@ -29667,7 +32241,11 @@ pub fn find_dll_on_disk(dll_name: &str) -> Option<PathBuf> {
     }
     let key = dll_name.to_ascii_lowercase();
     let key = key.rsplit(['/', '\\']).next().unwrap_or(&key).to_string();
-    let file = if key.contains('.') { key } else { format!("{}.dll", key) };
+    let file = if key.contains('.') {
+        key
+    } else {
+        format!("{}.dll", key)
+    };
     let dirs = dll_dirs().lock().ok()?.clone();
     for dir in dirs {
         let exact = dir.join(&file);
@@ -29676,7 +32254,9 @@ pub fn find_dll_on_disk(dll_name: &str) -> Option<PathBuf> {
         }
         if let Ok(rd) = fs::read_dir(&dir) {
             for entry in rd.flatten() {
-                if entry.file_name().to_string_lossy().to_ascii_lowercase() == file && entry.path().is_file() {
+                if entry.file_name().to_string_lossy().to_ascii_lowercase() == file
+                    && entry.path().is_file()
+                {
                     return Some(entry.path());
                 }
             }
@@ -29690,7 +32270,11 @@ pub fn find_dll_on_disk(dll_name: &str) -> Option<PathBuf> {
 // ---------------------------------------------------------------------------
 
 pub fn main_exe_dir() -> Option<PathBuf> {
-    MAIN_EXE.lock().unwrap().as_ref().and_then(|(p, _)| p.parent().map(|d| d.to_path_buf()))
+    MAIN_EXE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|(p, _)| p.parent().map(|d| d.to_path_buf()))
 }
 
 pub fn main_exe_win_path() -> Option<String> {
@@ -29704,7 +32288,10 @@ pub fn find_loaded_module_base(dll_name: &str) -> Option<usize> {
 
 pub fn module_base_for_address(addr: usize) -> Option<usize> {
     let reg = modules().lock().ok()?;
-    reg.by_name.values().find(|m| addr >= m.base && addr < m.base + m.size).map(|m| m.base)
+    reg.by_name
+        .values()
+        .find(|m| addr >= m.base && addr < m.base + m.size)
+        .map(|m| m.base)
 }
 
 pub fn describe_address(addr: usize) -> Option<(String, usize)> {
@@ -29718,7 +32305,10 @@ pub fn describe_address(addr: usize) -> Option<(String, usize)> {
 /// (image base, .pdata RVA, .pdata size) for the module containing `pc`.
 pub fn exception_directory(pc: usize) -> Option<(usize, u32, u32)> {
     let reg = modules().lock().ok()?;
-    let m = reg.by_name.values().find(|m| pc >= m.base && pc < m.base + m.size)?;
+    let m = reg
+        .by_name
+        .values()
+        .find(|m| pc >= m.base && pc < m.base + m.size)?;
     if m.pdata.1 == 0 {
         return None;
     }
@@ -29731,7 +32321,10 @@ pub fn module_file_name(module: usize) -> Option<String> {
         let (_, w) = MAIN_EXE.lock().unwrap().clone()?;
         return Some(w);
     }
-    reg.by_name.values().find(|m| m.base == module).map(|m| m.path_win.clone())
+    reg.by_name
+        .values()
+        .find(|m| m.base == module)
+        .map(|m| m.path_win.clone())
 }
 
 pub fn get_module_handle(name: Option<&str>) -> usize {
@@ -29784,7 +32377,10 @@ pub fn get_proc_address_ordinal(module: usize, ordinal: u16) -> Option<usize> {
     let (builtin, target) = {
         let reg = modules().lock().ok()?;
         let m = reg.by_name.values().find(|m| m.base == module)?;
-        (m.builtin.clone(), m.exports_by_ordinal.get(&ordinal).cloned())
+        (
+            m.builtin.clone(),
+            m.exports_by_ordinal.get(&ordinal).cloned(),
+        )
     };
     if let Some(stem) = builtin {
         return win32::resolve_builtin_ordinal(&stem, ordinal);
@@ -29798,7 +32394,8 @@ fn resolve_export_target(target: ExportTarget) -> Result<usize, String> {
         ExportTarget::Forwarder(dll, func) => {
             if let Some(ord) = func.strip_prefix('#') {
                 let base = load_dll_by_name(&dll, trace_on())?;
-                return get_proc_address_ordinal(base, ord.parse().unwrap_or(0)).ok_or_else(|| format!("{}!{}", dll, func));
+                return get_proc_address_ordinal(base, ord.parse().unwrap_or(0))
+                    .ok_or_else(|| format!("{}!{}", dll, func));
             }
             resolve_symbol(&dll, &func, trace_on()).map(|(a, _)| a)
         }
@@ -29912,14 +32509,24 @@ pub fn load_dll_by_name(dll_name: &str, trace: bool) -> Result<usize, String> {
 
 fn load_native_dll(key: &str, path: &Path, trace: bool) -> Result<usize, String> {
     if trace {
-        eprintln!("[peloader] loading native DLL '{}' from {}", key, path.display());
+        eprintln!(
+            "[peloader] loading native DLL '{}' from {}",
+            key,
+            path.display()
+        );
     }
-    let raw = fs::read(path).map_err(|e| format!("failed reading DLL '{}': {}", path.display(), e))?;
-    let pe = PeFile::parse(&raw).map_err(|e| format!("invalid PE32+ DLL '{}': {}", path.display(), e))?;
+    let raw =
+        fs::read(path).map_err(|e| format!("failed reading DLL '{}': {}", path.display(), e))?;
+    let pe = PeFile::parse(&raw)
+        .map_err(|e| format!("invalid PE32+ DLL '{}': {}", path.display(), e))?;
     let image = LoadedImage::map_and_relocate(&pe, &raw, trace)?;
     let (exports_by_name, exports_by_ordinal) = image.parse_exports(&pe, trace)?;
     let base = image.base as usize;
-    let entry = if pe.address_of_entry_point != 0 { base + pe.address_of_entry_point as usize } else { 0 };
+    let entry = if pe.address_of_entry_point != 0 {
+        base + pe.address_of_entry_point as usize
+    } else {
+        0
+    };
     let path_win = winpath::unix_to_win(path);
     let pdata = pe
         .data_dir(IMAGE_DIRECTORY_ENTRY_EXCEPTION)
@@ -29949,7 +32556,10 @@ fn load_native_dll(key: &str, path: &Path, trace: bool) -> Result<usize, String>
     }
     nt::register_module(base, image.size, entry, &path_win);
 
-    if let Err(e) = image.resolve_imports(&pe, trace).and_then(|_| image.apply_protections(&pe)) {
+    if let Err(e) = image
+        .resolve_imports(&pe, trace)
+        .and_then(|_| image.apply_protections(&pe))
+    {
         let mut reg = modules().lock().unwrap();
         reg.by_name.remove(key);
         reg.order.retain(|k| k != key);
@@ -29966,9 +32576,13 @@ fn load_native_dll(key: &str, path: &Path, trace: bool) -> Result<usize, String>
     run_tls_callbacks(&callbacks, base, DLL_PROCESS_ATTACH);
     if pe.is_dll() && entry != 0 {
         if trace {
-            eprintln!("[peloader] DllMain({}) at 0x{:016x} (DLL_PROCESS_ATTACH)", key, entry);
+            eprintln!(
+                "[peloader] DllMain({}) at 0x{:016x} (DLL_PROCESS_ATTACH)",
+                key, entry
+            );
         }
-        let dll_main: extern "win64" fn(usize, u32, usize) -> i32 = unsafe { core::mem::transmute(entry) };
+        let dll_main: extern "win64" fn(usize, u32, usize) -> i32 =
+            unsafe { core::mem::transmute(entry) };
         if dll_main(base, DLL_PROCESS_ATTACH, 0) == 0 {
             // A DLL whose start-up needs something peloader lacks (for example imm32, which asks
             // user32 for its input-method table) would stop the whole program. Keep going: most
@@ -29976,7 +32590,10 @@ fn load_native_dll(key: &str, path: &Path, trace: bool) -> Result<usize, String>
             if std::env::var_os("PELOADER_STRICT").is_some() {
                 return Err(format!("DllMain for '{}' returned FALSE", key));
             }
-            eprintln!("peloader: warning: DLL '{}' did not start up completely; continuing", key);
+            eprintln!(
+                "peloader: warning: DLL '{}' did not start up completely; continuing",
+                key
+            );
         }
     }
     if let Some(m) = modules().lock().unwrap().by_name.get_mut(key) {
@@ -30001,11 +32618,16 @@ pub fn detach_all_dlls() {
     }
     let list: Vec<Module> = {
         let reg = modules().lock().unwrap();
-        reg.order.iter().rev().filter_map(|k| reg.by_name.get(k).cloned()).collect()
+        reg.order
+            .iter()
+            .rev()
+            .filter_map(|k| reg.by_name.get(k).cloned())
+            .collect()
     };
     for m in list {
         if m.builtin.is_none() && m.is_dll && m.attached && m.entry != 0 {
-            let dll_main: extern "win64" fn(usize, u32, usize) -> i32 = unsafe { core::mem::transmute(m.entry) };
+            let dll_main: extern "win64" fn(usize, u32, usize) -> i32 =
+                unsafe { core::mem::transmute(m.entry) };
             dll_main(m.base, DLL_PROCESS_DETACH, 1);
         }
     }
@@ -30015,16 +32637,24 @@ pub fn detach_all_dlls() {
 pub fn notify_thread(attach: bool) {
     let list: Vec<Module> = {
         let reg = modules().lock().unwrap();
-        reg.order.iter().filter_map(|k| reg.by_name.get(k).cloned()).collect()
+        reg.order
+            .iter()
+            .filter_map(|k| reg.by_name.get(k).cloned())
+            .collect()
     };
-    let reason = if attach { DLL_THREAD_ATTACH } else { DLL_THREAD_DETACH };
+    let reason = if attach {
+        DLL_THREAD_ATTACH
+    } else {
+        DLL_THREAD_DETACH
+    };
     for m in list {
         if m.builtin.is_some() || !m.attached {
             continue;
         }
         run_tls_callbacks(&m.tls_callbacks, m.base, reason);
         if m.is_dll && m.entry != 0 {
-            let dll_main: extern "win64" fn(usize, u32, usize) -> i32 = unsafe { core::mem::transmute(m.entry) };
+            let dll_main: extern "win64" fn(usize, u32, usize) -> i32 =
+                unsafe { core::mem::transmute(m.entry) };
             dll_main(m.base, reason, 0);
         }
     }
@@ -30036,7 +32666,11 @@ fn resolve_symbol(dll_name: &str, func_name: &str, trace: bool) -> Result<(usize
     let base = load_dll_by_name(dll_name, trace)?;
     let (builtin, target) = {
         let reg = modules().lock().unwrap();
-        let m = reg.by_name.values().find(|m| m.base == base).ok_or("module vanished")?;
+        let m = reg
+            .by_name
+            .values()
+            .find(|m| m.base == base)
+            .ok_or("module vanished")?;
         (m.builtin.clone(), m.exports_by_name.get(func_name).cloned())
     };
     if let Some(stem) = builtin {
@@ -30069,7 +32703,9 @@ pub extern "win64" fn resolve_delay_loaded_api(
         let rd = |i: usize| core::ptr::read_unaligned(desc.add(i)) as usize;
         let rva_based = rd(0) & 1 != 0;
         let addr = |v: usize| if rva_based { base + v } else { v };
-        let dll = std::ffi::CStr::from_ptr(addr(rd(1)) as *const std::os::raw::c_char).to_string_lossy().into_owned();
+        let dll = std::ffi::CStr::from_ptr(addr(rd(1)) as *const std::os::raw::c_char)
+            .to_string_lossy()
+            .into_owned();
         let handle_slot = addr(rd(2)) as *mut usize;
         let iat = addr(rd(3));
         let int = addr(rd(4));
@@ -30081,14 +32717,19 @@ pub extern "win64" fn resolve_delay_loaded_api(
         }
         let target = if entry & (1u64 << 63) != 0 {
             let ord = (entry & 0xFFFF) as u16;
-            resolve_ordinal(&dll, ord, trace).unwrap_or_else(|_| stubs::make_stub(&dll, &format!("#{}", ord)))
+            resolve_ordinal(&dll, ord, trace)
+                .unwrap_or_else(|_| stubs::make_stub(&dll, &format!("#{}", ord)))
         } else {
             let name_ptr = addr(entry as usize) + 2; // skip the hint
-            let name = std::ffi::CStr::from_ptr(name_ptr as *const std::os::raw::c_char).to_string_lossy().into_owned();
+            let name = std::ffi::CStr::from_ptr(name_ptr as *const std::os::raw::c_char)
+                .to_string_lossy()
+                .into_owned();
             if trace {
                 eprintln!("[peloader] delay-load {}!{}", dll, name);
             }
-            resolve_symbol(&dll, &name, trace).map(|(a, _)| a).unwrap_or_else(|_| stubs::make_stub(&dll, &name))
+            resolve_symbol(&dll, &name, trace)
+                .map(|(a, _)| a)
+                .unwrap_or_else(|_| stubs::make_stub(&dll, &name))
         };
         core::ptr::write_unaligned(thunk, target);
         target
@@ -30097,7 +32738,8 @@ pub extern "win64" fn resolve_delay_loaded_api(
 
 fn resolve_ordinal(dll_name: &str, ordinal: u16, trace: bool) -> Result<usize, String> {
     let base = load_dll_by_name(dll_name, trace)?;
-    Ok(get_proc_address_ordinal(base, ordinal).unwrap_or_else(|| stubs::make_stub(dll_name, &format!("#{}", ordinal))))
+    Ok(get_proc_address_ordinal(base, ordinal)
+        .unwrap_or_else(|| stubs::make_stub(dll_name, &format!("#{}", ordinal))))
 }
 
 pub struct LoadedImage {
@@ -30119,7 +32761,12 @@ impl Drop for LoadedImage {
 impl LoadedImage {
     /// Loads the main executable: maps it, builds the process environment (PEB/TEB),
     /// resolves imports (initializing DLLs), and runs the executable's TLS callbacks.
-    pub fn load_main(pe: &PeFile, raw: &[u8], exe_path: &Path, trace: bool) -> Result<Self, String> {
+    pub fn load_main(
+        pe: &PeFile,
+        raw: &[u8],
+        exe_path: &Path,
+        trace: bool,
+    ) -> Result<Self, String> {
         set_trace(trace);
         let image = Self::map_and_relocate(pe, raw, trace)?;
         let base = image.base as usize;
@@ -30133,7 +32780,11 @@ impl LoadedImage {
             command_line: &cmd,
             current_dir: &format!("{}\\", winpath::current_dir_win().trim_end_matches('\\')),
             environment_block: kernel32::environment_block_ptr(),
-            std_handles: [crate::handles::std_handle(0), crate::handles::std_handle(1), crate::handles::std_handle(2)],
+            std_handles: [
+                crate::handles::std_handle(0),
+                crate::handles::std_handle(1),
+                crate::handles::std_handle(2),
+            ],
             subsystem: pe.subsystem,
         });
         let callbacks_preview = image.tls_template(pe);
@@ -30142,8 +32793,14 @@ impl LoadedImage {
         }
         nt::init_thread();
 
-        let key = exe_path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_else(|| "main.exe".into());
-        let pdata = pe.data_dir(IMAGE_DIRECTORY_ENTRY_EXCEPTION).map(|d| (d.virtual_address, d.size)).unwrap_or((0, 0));
+        let key = exe_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_else(|| "main.exe".into());
+        let pdata = pe
+            .data_dir(IMAGE_DIRECTORY_ENTRY_EXCEPTION)
+            .map(|d| (d.virtual_address, d.size))
+            .unwrap_or((0, 0));
         let (exports_by_name, exports_by_ordinal) = image.parse_exports(pe, trace)?;
         {
             let mut reg = modules().lock().unwrap();
@@ -30165,7 +32822,12 @@ impl LoadedImage {
             );
             reg.order.push(key.clone());
         }
-        nt::register_module(base, image.size, base + pe.address_of_entry_point as usize, &exe_win);
+        nt::register_module(
+            base,
+            image.size,
+            base + pe.address_of_entry_point as usize,
+            &exe_win,
+        );
 
         image.resolve_imports(pe, trace)?;
         image.apply_protections(pe)?;
@@ -30244,9 +32906,15 @@ impl LoadedImage {
             if raw_size == 0 {
                 continue;
             }
-            let copy_len = raw_size.min(image.size - va).min(raw.len().saturating_sub(raw_off));
+            let copy_len = raw_size
+                .min(image.size - va)
+                .min(raw.len().saturating_sub(raw_off));
             unsafe {
-                core::ptr::copy_nonoverlapping(raw.as_ptr().add(raw_off), image.base.add(va), copy_len);
+                core::ptr::copy_nonoverlapping(
+                    raw.as_ptr().add(raw_off),
+                    image.base.add(va),
+                    copy_len,
+                );
             }
             if trace {
                 eprintln!(
@@ -30262,28 +32930,28 @@ impl LoadedImage {
     }
 
     fn read_u16(&self, rva: usize) -> Result<u16, String> {
-        if rva.checked_add(2).map_or(true, |end| end > self.size) {
+        if rva.checked_add(2).is_none_or(|end| end > self.size) {
             return Err(format!("RVA 0x{:x} out of bounds for u16", rva));
         }
         unsafe { Ok(core::ptr::read_unaligned(self.base.add(rva) as *const u16)) }
     }
 
     fn read_u32(&self, rva: usize) -> Result<u32, String> {
-        if rva.checked_add(4).map_or(true, |end| end > self.size) {
+        if rva.checked_add(4).is_none_or(|end| end > self.size) {
             return Err(format!("RVA 0x{:x} out of bounds for u32", rva));
         }
         unsafe { Ok(core::ptr::read_unaligned(self.base.add(rva) as *const u32)) }
     }
 
     fn read_u64(&self, rva: usize) -> Result<u64, String> {
-        if rva.checked_add(8).map_or(true, |end| end > self.size) {
+        if rva.checked_add(8).is_none_or(|end| end > self.size) {
             return Err(format!("RVA 0x{:x} out of bounds for u64", rva));
         }
         unsafe { Ok(core::ptr::read_unaligned(self.base.add(rva) as *const u64)) }
     }
 
     fn write_u32(&self, rva: usize, val: u32) -> Result<(), String> {
-        if rva.checked_add(4).map_or(true, |end| end > self.size) {
+        if rva.checked_add(4).is_none_or(|end| end > self.size) {
             return Err(format!("RVA 0x{:x} out of bounds for u32 write", rva));
         }
         unsafe {
@@ -30293,7 +32961,7 @@ impl LoadedImage {
     }
 
     fn write_u64(&self, rva: usize, val: u64) -> Result<(), String> {
-        if rva.checked_add(8).map_or(true, |end| end > self.size) {
+        if rva.checked_add(8).is_none_or(|end| end > self.size) {
             return Err(format!("RVA 0x{:x} out of bounds for u64 write", rva));
         }
         unsafe {
@@ -30319,7 +32987,7 @@ impl LoadedImage {
         Err(format!("unterminated string at RVA 0x{:x}", rva))
     }
 
-    fn parse_exports(&self, pe: &PeFile, trace: bool) -> Result<(HashMap<String, ExportTarget>, HashMap<u16, ExportTarget>), String> {
+    fn parse_exports(&self, pe: &PeFile, trace: bool) -> Result<ExportTables, String> {
         let mut by_name = HashMap::new();
         let mut by_ord = HashMap::new();
         let dir = match pe.data_dir(IMAGE_DIRECTORY_ENTRY_EXPORT) {
@@ -30380,13 +33048,18 @@ impl LoadedImage {
             Some(d) => d,
             None => {
                 if trace {
-                    eprintln!("[peloader] warning: relocated by 0x{:016x} but PE has no .reloc directory", delta);
+                    eprintln!(
+                        "[peloader] warning: relocated by 0x{:016x} but PE has no .reloc directory",
+                        delta
+                    );
                 }
                 return Ok(());
             }
         };
         let mut offset = dir.virtual_address as usize;
-        let end = offset.checked_add(dir.size as usize).ok_or("relocation directory overflow")?;
+        let end = offset
+            .checked_add(dir.size as usize)
+            .ok_or("relocation directory overflow")?;
         if end > self.size {
             return Err("relocation directory extends past image end".into());
         }
@@ -30422,7 +33095,10 @@ impl LoadedImage {
             offset += block_size;
         }
         if trace {
-            eprintln!("[peloader] applied {} base relocations (delta=0x{:016x})", applied, delta);
+            eprintln!(
+                "[peloader] applied {} base relocations (delta=0x{:016x})",
+                applied, delta
+            );
         }
         Ok(())
     }
@@ -30441,7 +33117,11 @@ impl LoadedImage {
                 break;
             }
             let dll_name = self.read_cstr(name_rva as usize)?;
-            let mut ilt_rva = if orig_first_thunk != 0 { orig_first_thunk as usize } else { first_thunk as usize };
+            let mut ilt_rva = if orig_first_thunk != 0 {
+                orig_first_thunk as usize
+            } else {
+                first_thunk as usize
+            };
             let mut iat_rva = first_thunk as usize;
             loop {
                 let entry = self.read_u64(ilt_rva)?;
@@ -30450,7 +33130,11 @@ impl LoadedImage {
                 }
                 let (label, addr, implemented) = if entry & (1u64 << 63) != 0 {
                     let ordinal = (entry & 0xFFFF) as u16;
-                    (format!("#{}", ordinal), resolve_ordinal(&dll_name, ordinal, trace)?, true)
+                    (
+                        format!("#{}", ordinal),
+                        resolve_ordinal(&dll_name, ordinal, trace)?,
+                        true,
+                    )
                 } else {
                     let func_name = self.read_cstr((entry & 0x7FFF_FFFF) as usize + 2)?;
                     let (a, ok) = resolve_symbol(&dll_name, &func_name, trace)?;
@@ -30464,7 +33148,11 @@ impl LoadedImage {
                         dll_name,
                         label,
                         addr,
-                        if implemented { "" } else { " (unimplemented stub)" }
+                        if implemented {
+                            ""
+                        } else {
+                            " (unimplemented stub)"
+                        }
                     );
                 }
                 ilt_rva += 8;
@@ -30547,7 +33235,11 @@ impl LoadedImage {
             }
             let first_page = start / PAGE_SIZE;
             let last_page = align_up(start + span, PAGE_SIZE) / PAGE_SIZE;
-            for p in page_prots.iter_mut().take(last_page.min(num_pages)).skip(first_page) {
+            for p in page_prots
+                .iter_mut()
+                .take(last_page.min(num_pages))
+                .skip(first_page)
+            {
                 *p |= prot;
             }
         }
@@ -30559,9 +33251,14 @@ impl LoadedImage {
                 p += 1;
             }
             let len = (p - start) * PAGE_SIZE;
-            let rc = unsafe { sys::mprotect(self.base.add(start * PAGE_SIZE) as *mut c_void, len, prot) };
+            let rc = unsafe {
+                sys::mprotect(self.base.add(start * PAGE_SIZE) as *mut c_void, len, prot)
+            };
             if rc != 0 {
-                return Err(format!("mprotect failed for pages {}..{} (prot=0x{:x})", start, p, prot));
+                return Err(format!(
+                    "mprotect failed for pages {}..{} (prot=0x{:x})",
+                    start, p, prot
+                ));
             }
         }
         Ok(())
@@ -30579,87 +33276,143 @@ impl LoadedImage {
         }
         // mainCRTStartup/WinMainCRTStartup take no arguments; the PEB pointer in RCX
         // matches what the Windows loader passes.
-        let entry: extern "win64" fn(usize) -> u32 = unsafe { core::mem::transmute(entry_addr as *const ()) };
+        let entry: extern "win64" fn(usize) -> u32 =
+            unsafe { core::mem::transmute(entry_addr as *const ()) };
         Ok(entry(nt::peb()))
+    }
+}
+
+/// Reads a PE file straight from its bytes (file offsets, not a loaded image), for the
+/// `--info` and `--check` reports. Every read is bounds-checked, so malformed files only
+/// produce shorter answers.
+struct RawPe<'a> {
+    pe: &'a PeFile,
+    raw: &'a [u8],
+}
+
+/// One entry of the import directory.
+struct RawImport {
+    /// DLL name as written in the program.
+    dll: String,
+    /// File offset of the import lookup table (falls back to the address table).
+    thunks: Option<usize>,
+}
+
+impl<'a> RawPe<'a> {
+    fn new(pe: &'a PeFile, raw: &'a [u8]) -> Self {
+        Self { pe, raw }
+    }
+
+    /// File offset of `rva`, if a section maps it.
+    fn off(&self, rva: usize) -> Option<usize> {
+        self.pe.sections.iter().find_map(|s| {
+            let va = s.virtual_address as usize;
+            let size = (s.virtual_size as usize).max(s.size_of_raw_data as usize);
+            (rva >= va && rva < va + size).then(|| rva - va + s.pointer_to_raw_data as usize)
+        })
+    }
+
+    fn u32_at(&self, off: usize) -> Option<u32> {
+        let b = self.raw.get(off..off.checked_add(4)?)?;
+        Some(u32::from_le_bytes(b.try_into().ok()?))
+    }
+
+    fn u64_at(&self, off: usize) -> Option<u64> {
+        let b = self.raw.get(off..off.checked_add(8)?)?;
+        Some(u64::from_le_bytes(b.try_into().ok()?))
+    }
+
+    /// The NUL-terminated string at file offset `off` (to the end of the file if unterminated).
+    fn cstr_at(&self, off: usize) -> String {
+        let Some(b) = self.raw.get(off..) else {
+            return String::new();
+        };
+        let end = b.iter().position(|c| *c == 0).unwrap_or(b.len());
+        String::from_utf8_lossy(&b[..end]).into_owned()
+    }
+
+    /// The string at `rva`, or an empty string if no section maps it.
+    fn cstr_at_rva(&self, rva: usize) -> String {
+        self.off(rva).map(|o| self.cstr_at(o)).unwrap_or_default()
+    }
+
+    /// The program's import directory, in file order.
+    fn imports(&self) -> Vec<RawImport> {
+        let mut out = Vec::new();
+        let Some(mut d) = self
+            .pe
+            .data_dir(IMAGE_DIRECTORY_ENTRY_IMPORT)
+            .and_then(|dir| self.off(dir.virtual_address as usize))
+        else {
+            return out;
+        };
+        // Each descriptor is 20 bytes: lookup table, time stamp, forwarder chain, name, address table.
+        while let (Some(oft), Some(name_rva), Some(ft)) =
+            (self.u32_at(d), self.u32_at(d + 12), self.u32_at(d + 16))
+        {
+            if oft == 0 && name_rva == 0 && ft == 0 {
+                break;
+            }
+            out.push(RawImport {
+                dll: self.cstr_at_rva(name_rva as usize),
+                thunks: self.off(if oft != 0 { oft } else { ft } as usize),
+            });
+            d += 20;
+        }
+        out
+    }
+
+    /// The 64-bit thunks of one import table, up to the terminating zero.
+    fn thunks(&self, start: Option<usize>) -> Vec<u64> {
+        let Some(mut t) = start else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        while let Some(entry) = self.u64_at(t).filter(|e| *e != 0) {
+            out.push(entry);
+            t += 8;
+        }
+        out
     }
 }
 
 /// One line per imported DLL for `--info`: where it would come from.
 pub fn describe_imports(pe: &PeFile, raw: &[u8]) -> Vec<(String, String, usize)> {
-    let mut out = Vec::new();
-    let Some(dir) = pe.data_dir(IMAGE_DIRECTORY_ENTRY_IMPORT) else {
-        return out;
-    };
-    let rva_to_off = |rva: usize| -> Option<usize> {
-        pe.sections.iter().find_map(|s| {
-            let va = s.virtual_address as usize;
-            let size = (s.virtual_size as usize).max(s.size_of_raw_data as usize);
-            (rva >= va && rva < va + size).then(|| rva - va + s.pointer_to_raw_data as usize)
+    let view = RawPe::new(pe, raw);
+    view.imports()
+        .into_iter()
+        .map(|imp| {
+            let count = view.thunks(imp.thunks).len();
+            let key = normalize_dll_key(&imp.dll);
+            let kind = win32::dll_kind(key.trim_end_matches(".dll"));
+            let source = match kind {
+                k if win32::always_builtin(k) => "built-in".to_string(),
+                _ => match find_dll_on_disk(&imp.dll).or_else(|| find_dll_on_disk(&key)) {
+                    Some(p) if !in_set(&FORCE_BUILTIN, &key) => format!("native {}", p.display()),
+                    _ if kind == DllKind::Crt => "built-in (no native DLL found)".to_string(),
+                    _ => "MISSING".to_string(),
+                },
+            };
+            (imp.dll, source, count)
         })
-    };
-    let u32_at = |off: usize| raw.get(off..off + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-    let mut d = match rva_to_off(dir.virtual_address as usize) {
-        Some(o) => o,
-        None => return out,
-    };
-    loop {
-        let (Some(oft), Some(name_rva), Some(ft)) = (u32_at(d), u32_at(d + 12), u32_at(d + 16)) else {
-            break;
-        };
-        if oft == 0 && name_rva == 0 && ft == 0 {
-            break;
-        }
-        let name = rva_to_off(name_rva as usize)
-            .and_then(|o| raw.get(o..))
-            .map(|b| String::from_utf8_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)]).into_owned())
-            .unwrap_or_default();
-        let mut count = 0;
-        if let Some(mut t) = rva_to_off(if oft != 0 { oft } else { ft } as usize) {
-            while raw.get(t..t + 8).map_or(false, |b| b.iter().any(|x| *x != 0)) {
-                count += 1;
-                t += 8;
-            }
-        }
-        let key = normalize_dll_key(&name);
-        let kind = win32::dll_kind(key.trim_end_matches(".dll"));
-        let source = match kind {
-            k if win32::always_builtin(k) => "built-in".to_string(),
-            _ => match find_dll_on_disk(&name).or_else(|| find_dll_on_disk(&key)) {
-                Some(p) if !in_set(&FORCE_BUILTIN, &key) => format!("native {}", p.display()),
-                _ if kind == DllKind::Crt => "built-in (no native DLL found)".to_string(),
-                _ => "MISSING".to_string(),
-            },
-        };
-        out.push((name, source, count));
-        d += 20;
-    }
-    out
+        .collect()
 }
 
 /// Export names of a DLL file on disk, read from its export table without loading it.
 fn export_names_from_file(path: &Path) -> Option<HashSet<String>> {
     let raw = fs::read(path).ok()?;
     let pe = PeFile::parse(&raw).ok()?;
-    let dir = pe.data_dir(IMAGE_DIRECTORY_ENTRY_EXPORT)?;
-    let rva_to_off = |rva: usize| -> Option<usize> {
-        pe.sections.iter().find_map(|s| {
-            let va = s.virtual_address as usize;
-            let size = (s.virtual_size as usize).max(s.size_of_raw_data as usize);
-            (rva >= va && rva < va + size).then(|| rva - va + s.pointer_to_raw_data as usize)
-        })
-    };
-    let u32_at = |off: usize| raw.get(off..off + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-    let d = rva_to_off(dir.virtual_address as usize)?;
-    let count = u32_at(d + 24)? as usize;
-    let names = rva_to_off(u32_at(d + 32)? as usize)?;
-    let mut out = HashSet::new();
-    for i in 0..count.min(65536) {
-        let Some(name_off) = u32_at(names + i * 4).and_then(|r| rva_to_off(r as usize)) else { continue };
-        let Some(bytes) = raw.get(name_off..) else { continue };
-        let end = bytes.iter().position(|c| *c == 0).unwrap_or(0);
-        out.insert(String::from_utf8_lossy(&bytes[..end]).into_owned());
-    }
-    Some(out)
+    let view = RawPe::new(&pe, &raw);
+    let d = view.off(pe.data_dir(IMAGE_DIRECTORY_ENTRY_EXPORT)?.virtual_address as usize)?;
+    let count = view.u32_at(d + 24)? as usize;
+    let names = view.off(view.u32_at(d + 32)? as usize)?;
+    Some(
+        (0..count.min(65536))
+            .filter_map(|i| view.u32_at(names + i * 4))
+            .map(|rva| view.cstr_at_rva(rva as usize))
+            .filter(|name| !name.is_empty())
+            .collect(),
+    )
 }
 
 /// `peloader --check`: the imported functions of a program that neither peloader's built-in
@@ -30667,68 +33420,36 @@ fn export_names_from_file(path: &Path) -> Option<HashSet<String>> {
 /// Reads files only; nothing is loaded or run. An empty list means peloader covers every
 /// import (the program can still need behaviour peloader lacks, but nothing is missing).
 pub fn missing_imports(pe: &PeFile, raw: &[u8]) -> Vec<String> {
+    let view = RawPe::new(pe, raw);
     let mut missing = Vec::new();
-    let Some(dir) = pe.data_dir(IMAGE_DIRECTORY_ENTRY_IMPORT) else {
-        return missing;
-    };
-    let rva_to_off = |rva: usize| -> Option<usize> {
-        pe.sections.iter().find_map(|s| {
-            let va = s.virtual_address as usize;
-            let size = (s.virtual_size as usize).max(s.size_of_raw_data as usize);
-            (rva >= va && rva < va + size).then(|| rva - va + s.pointer_to_raw_data as usize)
-        })
-    };
-    let u32_at = |off: usize| raw.get(off..off + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-    let u64_at = |off: usize| {
-        raw.get(off..off + 8)
-            .map(|b| u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
-    };
-    let cstr_at = |off: usize| {
-        raw.get(off..)
-            .map(|b| String::from_utf8_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)]).into_owned())
-            .unwrap_or_default()
-    };
-    let Some(mut d) = rva_to_off(dir.virtual_address as usize) else {
-        return missing;
-    };
-    loop {
-        let (Some(oft), Some(name_rva), Some(ft)) = (u32_at(d), u32_at(d + 12), u32_at(d + 16)) else {
-            break;
-        };
-        if oft == 0 && name_rva == 0 && ft == 0 {
-            break;
-        }
-        d += 20;
-        let dll = rva_to_off(name_rva as usize).map(&cstr_at).unwrap_or_default();
-        let key = normalize_dll_key(&dll);
-        let stem = key.trim_end_matches(".dll").to_string();
-        let kind = win32::dll_kind(&stem);
+    for imp in view.imports() {
+        let key = normalize_dll_key(&imp.dll);
+        let stem = key.trim_end_matches(".dll");
+        let kind = win32::dll_kind(stem);
         let builtin = win32::always_builtin(kind) && !in_set(&PREFER_NATIVE, &key);
         let exports = if builtin || (kind == DllKind::Crt && in_set(&FORCE_BUILTIN, &key)) {
             None
         } else {
-            find_dll_on_disk(&dll).or_else(|| find_dll_on_disk(&key)).and_then(|p| export_names_from_file(&p))
+            find_dll_on_disk(&imp.dll)
+                .or_else(|| find_dll_on_disk(&key))
+                .and_then(|p| export_names_from_file(&p))
         };
         if !builtin && exports.is_none() && kind == DllKind::None {
-            missing.push(format!("{} (DLL not found)", dll));
+            missing.push(format!("{} (DLL not found)", imp.dll));
             continue;
         }
-        let Some(mut t) = rva_to_off(if oft != 0 { oft } else { ft } as usize) else { continue };
-        while let Some(entry) = u64_at(t) {
-            if entry == 0 {
-                break;
-            }
-            t += 8;
+        for entry in view.thunks(imp.thunks) {
             if entry & (1u64 << 63) != 0 {
                 continue; // by ordinal: cannot be checked by name
             }
-            let func = rva_to_off((entry & 0x7FFF_FFFF) as usize + 2).map(&cstr_at).unwrap_or_default();
+            // Hint/name entry: a 2-byte hint, then the name.
+            let func = view.cstr_at_rva((entry & 0x7FFF_FFFF) as usize + 2);
             let ok = match &exports {
                 Some(names) => names.contains(&func),
-                None => matches!(win32::resolve_builtin(&stem, &func), Some(Ok(_))),
+                None => matches!(win32::resolve_builtin(stem, &func), Some(Ok(_))),
             };
             if !ok {
-                missing.push(format!("{}!{}", dll, func));
+                missing.push(format!("{}!{}", imp.dll, func));
             }
         }
     }
@@ -30765,7 +33486,10 @@ use std::process;
 const VERSION: &str = "0.2.0";
 
 fn print_usage() {
-    println!("peloader {} — run x86-64 Windows programs (PE32+) on Linux", VERSION);
+    println!(
+        "peloader {} — run x86-64 Windows programs (PE32+) on Linux",
+        VERSION
+    );
     println!();
     println!("USAGE:");
     println!("    peloader [OPTIONS] <file.exe> [args...]");
@@ -30773,8 +33497,12 @@ fn print_usage() {
     println!("OPTIONS:");
     println!("    --info                   Show headers and where each imported DLL comes from");
     println!("    --check                  Can peloader run it? Lists imported functions nobody provides");
-    println!("                             (exit 0: all covered, 3: functions missing, 4: not x86-64)");
-    println!("    --trace                  Log mapping, relocations, DLL loading, imports and API calls");
+    println!(
+        "                             (exit 0: all covered, 3: functions missing, 4: not x86-64)"
+    );
+    println!(
+        "    --trace                  Log mapping, relocations, DLL loading, imports and API calls"
+    );
     println!("    --headless               Do not load the X11 GUI plugin (MessageBox prints to the terminal)");
     println!("    --dll-dir <dir>          Search <dir> for DLLs before C:\\windows\\system32 and LiberNT");
     println!("    --builtin <dll>          Use peloader's built-in <dll> (e.g. msvcrt) even if a real one exists");
@@ -30782,9 +33510,14 @@ fn print_usage() {
     println!("    -V, --version            Show version and GUI plugin status");
     println!("    -h, --help               Show this help message");
     println!();
-    println!("DLLs: kernel-facing DLLs (ntdll, kernel32, user32, gdi32, advapi32...) are built in.");
+    println!(
+        "DLLs: kernel-facing DLLs (ntdll, kernel32, user32, gdi32, advapi32...) are built in."
+    );
     println!("Other DLLs are loaded from the program's folder, --dll-dir, $PELOADER_DLL_PATH,");
-    println!("C:\\windows\\system32 (= {}, filled by", winpath::system32_dir().display());
+    println!(
+        "C:\\windows\\system32 (= {}, filled by",
+        winpath::system32_dir().display()
+    );
     println!("peloader-import-windows-dlls) and LiberNT's /usr/lib/peloader/sys32.");
 }
 
@@ -30825,7 +33558,11 @@ fn main() {
                 println!(
                     "peloader {} (gui plugin: {})",
                     VERSION,
-                    if win32::has_gui_plugin() { "installed" } else { "not installed" }
+                    if win32::has_gui_plugin() {
+                        "installed"
+                    } else {
+                        "not installed"
+                    }
                 );
                 return;
             }
@@ -30894,10 +33631,17 @@ fn main() {
         let kind = if pe_file.is_gui() { "gui" } else { "console" };
         let missing = loader::missing_imports(&pe_file, &raw);
         if missing.is_empty() {
-            println!("ok {}: peloader provides every function this program imports", kind);
+            println!(
+                "ok {}: peloader provides every function this program imports",
+                kind
+            );
             process::exit(0);
         }
-        println!("missing {}: {} imported function(s) not provided:", kind, missing.len());
+        println!(
+            "missing {}: {} imported function(s) not provided:",
+            kind,
+            missing.len()
+        );
         for m in missing.iter().take(40) {
             println!("  {}", m);
         }
@@ -30934,7 +33678,10 @@ fn main() {
     }
 
     let exe_win = winpath::unix_to_win(&exe_path);
-    kernel32::set_command_line(&kernel32_io::build_command_line(&exe_win, &args[exe_idx + 1..]));
+    kernel32::set_command_line(&kernel32_io::build_command_line(
+        &exe_win,
+        &args[exe_idx + 1..],
+    ));
     seh::install_signal_handlers();
 
     let image = match loader::LoadedImage::load_main(&pe_file, &raw, &exe_path, trace) {
@@ -31242,7 +33989,7 @@ fn map_kuser_shared_data(cpus: u32) {
     wr::<u32>(k, 0x26C, OS_MAJOR);
     wr::<u32>(k, 0x270, OS_MINOR);
     wr::<u32>(k, 0x3C0, cpus); // ActiveProcessorCount
-    // Windows directory "C:\windows" (NtSystemRoot at 0x30)
+                               // Windows directory "C:\windows" (NtSystemRoot at 0x30)
     for (i, ch) in "C:\\windows".encode_utf16().enumerate() {
         wr::<u16>(k, 0x30 + i * 2, ch);
     }
@@ -31431,7 +34178,12 @@ extern "win64" fn rtl_free_heap(heap: usize, flags: u32, p: *mut c_void) -> u8 {
     kernel32::heap_free(heap, flags, p) as u8
 }
 
-extern "win64" fn rtl_re_allocate_heap(heap: usize, flags: u32, p: *mut c_void, size: usize) -> *mut c_void {
+extern "win64" fn rtl_re_allocate_heap(
+    heap: usize,
+    flags: u32,
+    p: *mut c_void,
+    size: usize,
+) -> *mut c_void {
     kernel32::heap_re_alloc(heap, flags, p, size)
 }
 
@@ -31439,7 +34191,14 @@ extern "win64" fn rtl_size_heap(heap: usize, flags: u32, p: *const c_void) -> us
     kernel32::heap_size(heap, flags, p)
 }
 
-extern "win64" fn rtl_create_heap(_flags: u32, _base: usize, _reserve: usize, _commit: usize, _lock: usize, _params: usize) -> usize {
+extern "win64" fn rtl_create_heap(
+    _flags: u32,
+    _base: usize,
+    _reserve: usize,
+    _commit: usize,
+    _lock: usize,
+    _params: usize,
+) -> usize {
     nt::PROCESS_HEAP + 0x800
 }
 
@@ -31537,7 +34296,13 @@ extern "win64" fn nt_close(h: usize) -> u32 {
     }
 }
 
-extern "win64" fn nt_query_information_process(_h: usize, class: u32, buf: *mut u8, len: u32, ret: *mut u32) -> u32 {
+extern "win64" fn nt_query_information_process(
+    _h: usize,
+    class: u32,
+    buf: *mut u8,
+    len: u32,
+    ret: *mut u32,
+) -> u32 {
     match class {
         0 => {
             if (len as usize) < 48 {
@@ -31557,10 +34322,17 @@ extern "win64" fn nt_query_information_process(_h: usize, class: u32, buf: *mut 
     }
 }
 
-extern "win64" fn nt_query_information_file(h: usize, iosb: *mut usize, buf: *mut u8, len: u32, class: u32) -> u32 {
+extern "win64" fn nt_query_information_file(
+    h: usize,
+    iosb: *mut usize,
+    buf: *mut u8,
+    len: u32,
+    class: u32,
+) -> u32 {
     // FileStandardInformation(5) and FilePositionInformation(14) via kernel32 helpers.
     let geth = crate::kernel32_io::resolve("GetFileInformationByHandleEx").unwrap();
-    let getinfo: extern "win64" fn(usize, u32, *mut u8, u32) -> i32 = unsafe { core::mem::transmute(geth) };
+    let getinfo: extern "win64" fn(usize, u32, *mut u8, u32) -> i32 =
+        unsafe { core::mem::transmute(geth) };
     let status = match class {
         5 if len >= 24 => {
             if getinfo(h, 1, buf, len) != 0 {
@@ -31571,7 +34343,8 @@ extern "win64" fn nt_query_information_file(h: usize, iosb: *mut usize, buf: *mu
         }
         14 if len >= 8 => {
             let sp = crate::kernel32_io::resolve("SetFilePointerEx").unwrap();
-            let seek: extern "win64" fn(usize, i64, *mut i64, u32) -> i32 = unsafe { core::mem::transmute(sp) };
+            let seek: extern "win64" fn(usize, i64, *mut i64, u32) -> i32 =
+                unsafe { core::mem::transmute(sp) };
             let mut pos = 0i64;
             if seek(h, 0, &mut pos, 1) != 0 {
                 unsafe { put(buf as *mut i64, pos) };
@@ -31590,7 +34363,17 @@ extern "win64" fn nt_query_information_file(h: usize, iosb: *mut usize, buf: *mu
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn nt_write_file(h: usize, _ev: usize, _apc: usize, _ctx: usize, iosb: *mut usize, buf: *const u8, len: u32, _off: *const i64, _key: *const u32) -> u32 {
+extern "win64" fn nt_write_file(
+    h: usize,
+    _ev: usize,
+    _apc: usize,
+    _ctx: usize,
+    iosb: *mut usize,
+    buf: *const u8,
+    len: u32,
+    _off: *const i64,
+    _key: *const u32,
+) -> u32 {
     let data = unsafe { core::slice::from_raw_parts(buf, len as usize) };
     match crate::kernel32_io::write_handle(h, data) {
         Ok(n) => {
@@ -31605,7 +34388,17 @@ extern "win64" fn nt_write_file(h: usize, _ev: usize, _apc: usize, _ctx: usize, 
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn nt_read_file(h: usize, _ev: usize, _apc: usize, _ctx: usize, iosb: *mut usize, buf: *mut u8, len: u32, _off: *const i64, _key: *const u32) -> u32 {
+extern "win64" fn nt_read_file(
+    h: usize,
+    _ev: usize,
+    _apc: usize,
+    _ctx: usize,
+    iosb: *mut usize,
+    buf: *mut u8,
+    len: u32,
+    _off: *const i64,
+    _key: *const u32,
+) -> u32 {
     let data = unsafe { core::slice::from_raw_parts_mut(buf, len as usize) };
     match crate::kernel32_io::read_handle(h, data) {
         Ok(n) => {
@@ -31623,7 +34416,14 @@ extern "win64" fn nt_read_file(h: usize, _ev: usize, _apc: usize, _ctx: usize, i
     }
 }
 
-extern "win64" fn nt_allocate_virtual_memory(_proc: usize, base: *mut usize, _zero: usize, size: *mut usize, alloc: u32, prot: u32) -> u32 {
+extern "win64" fn nt_allocate_virtual_memory(
+    _proc: usize,
+    base: *mut usize,
+    _zero: usize,
+    size: *mut usize,
+    alloc: u32,
+    prot: u32,
+) -> u32 {
     let va = kernel32::resolve("VirtualAlloc").unwrap();
     let f: extern "win64" fn(usize, usize, u32, u32) -> usize = unsafe { core::mem::transmute(va) };
     let p = unsafe { f(*base, *size, alloc, prot) };
@@ -31637,7 +34437,12 @@ extern "win64" fn nt_allocate_virtual_memory(_proc: usize, base: *mut usize, _ze
     STATUS_SUCCESS
 }
 
-extern "win64" fn nt_free_virtual_memory(_proc: usize, base: *mut usize, size: *mut usize, ftype: u32) -> u32 {
+extern "win64" fn nt_free_virtual_memory(
+    _proc: usize,
+    base: *mut usize,
+    size: *mut usize,
+    ftype: u32,
+) -> u32 {
     let vf = kernel32::resolve("VirtualFree").unwrap();
     let f: extern "win64" fn(usize, usize, u32) -> i32 = unsafe { core::mem::transmute(vf) };
     if unsafe { f(*base, *size, ftype) } != 0 {
@@ -31647,9 +34452,16 @@ extern "win64" fn nt_free_virtual_memory(_proc: usize, base: *mut usize, size: *
     }
 }
 
-extern "win64" fn nt_protect_virtual_memory(_proc: usize, base: *mut usize, size: *mut usize, prot: u32, old: *mut u32) -> u32 {
+extern "win64" fn nt_protect_virtual_memory(
+    _proc: usize,
+    base: *mut usize,
+    size: *mut usize,
+    prot: u32,
+    old: *mut u32,
+) -> u32 {
     let vp = kernel32::resolve("VirtualProtect").unwrap();
-    let f: extern "win64" fn(usize, usize, u32, *mut u32) -> i32 = unsafe { core::mem::transmute(vp) };
+    let f: extern "win64" fn(usize, usize, u32, *mut u32) -> i32 =
+        unsafe { core::mem::transmute(vp) };
     if unsafe { f(*base, *size, prot, old) } != 0 {
         STATUS_SUCCESS
     } else {
@@ -31660,7 +34472,10 @@ extern "win64" fn nt_protect_virtual_memory(_proc: usize, base: *mut usize, size
 // --- bitmaps (RTL_BITMAP { SizeOfBitMap: u32, Buffer: *mut u32 }) ---------------------
 
 unsafe fn bitmap_parts(bm: *const u8) -> (u32, *mut u32) {
-    (core::ptr::read_unaligned(bm as *const u32), core::ptr::read_unaligned(bm.add(8) as *const *mut u32))
+    (
+        core::ptr::read_unaligned(bm as *const u32),
+        core::ptr::read_unaligned(bm.add(8) as *const *mut u32),
+    )
 }
 
 unsafe fn bit_get(buf: *mut u32, i: u32) -> bool {
@@ -31744,10 +34559,17 @@ extern "win64" fn rtl_init_unicode_string(dst: *mut u8, src: *const u16) {
     if dst.is_null() {
         return;
     }
-    let len = if src.is_null() { 0 } else { unsafe { wide_ptr_to_string(src).encode_utf16().count() * 2 } };
+    let len = if src.is_null() {
+        0
+    } else {
+        unsafe { wide_ptr_to_string(src).encode_utf16().count() * 2 }
+    };
     unsafe {
         put(dst as *mut u16, len as u16);
-        put(dst.add(2) as *mut u16, if src.is_null() { 0 } else { (len + 2) as u16 });
+        put(
+            dst.add(2) as *mut u16,
+            if src.is_null() { 0 } else { (len + 2) as u16 },
+        );
         put(dst.add(8) as *mut *const u16, src);
     }
 }
@@ -31756,10 +34578,17 @@ extern "win64" fn rtl_init_ansi_string(dst: *mut u8, src: *const c_char) {
     if dst.is_null() {
         return;
     }
-    let len = if src.is_null() { 0 } else { unsafe { std::ffi::CStr::from_ptr(src).to_bytes().len() } };
+    let len = if src.is_null() {
+        0
+    } else {
+        unsafe { std::ffi::CStr::from_ptr(src).to_bytes().len() }
+    };
     unsafe {
         put(dst as *mut u16, len as u16);
-        put(dst.add(2) as *mut u16, if src.is_null() { 0 } else { (len + 1) as u16 });
+        put(
+            dst.add(2) as *mut u16,
+            if src.is_null() { 0 } else { (len + 1) as u16 },
+        );
         put(dst.add(8) as *mut *const c_char, src);
     }
 }
@@ -31775,7 +34604,11 @@ extern "win64" fn rtl_free_unicode_string(s: *mut u8) {
     }
 }
 
-extern "win64" fn rtl_ansi_string_to_unicode_string(dst: *mut u8, src: *const u8, alloc: u8) -> u32 {
+extern "win64" fn rtl_ansi_string_to_unicode_string(
+    dst: *mut u8,
+    src: *const u8,
+    alloc: u8,
+) -> u32 {
     unsafe {
         let len = core::ptr::read_unaligned(src as *const u16) as usize;
         let p = core::ptr::read_unaligned(src.add(8) as *const *const u8);
@@ -31801,7 +34634,11 @@ extern "win64" fn rtl_ansi_string_to_unicode_string(dst: *mut u8, src: *const u8
     STATUS_SUCCESS
 }
 
-extern "win64" fn rtl_unicode_string_to_ansi_string(dst: *mut u8, src: *const u8, alloc: u8) -> u32 {
+extern "win64" fn rtl_unicode_string_to_ansi_string(
+    dst: *mut u8,
+    src: *const u8,
+    alloc: u8,
+) -> u32 {
     unsafe {
         let len = core::ptr::read_unaligned(src as *const u16) as usize / 2;
         let p = core::ptr::read_unaligned(src.add(8) as *const *const u16);
@@ -31826,8 +34663,15 @@ extern "win64" fn rtl_unicode_string_to_ansi_string(dst: *mut u8, src: *const u8
     STATUS_SUCCESS
 }
 
-extern "win64" fn rtl_multi_byte_to_unicode_n(dst: *mut u16, max_bytes: u32, out_bytes: *mut u32, src: *const u8, src_bytes: u32) -> u32 {
-    let s = String::from_utf8_lossy(unsafe { core::slice::from_raw_parts(src, src_bytes as usize) });
+extern "win64" fn rtl_multi_byte_to_unicode_n(
+    dst: *mut u16,
+    max_bytes: u32,
+    out_bytes: *mut u32,
+    src: *const u8,
+    src_bytes: u32,
+) -> u32 {
+    let s =
+        String::from_utf8_lossy(unsafe { core::slice::from_raw_parts(src, src_bytes as usize) });
     let w: Vec<u16> = s.encode_utf16().collect();
     let n = w.len().min(max_bytes as usize / 2);
     unsafe {
@@ -31837,8 +34681,16 @@ extern "win64" fn rtl_multi_byte_to_unicode_n(dst: *mut u16, max_bytes: u32, out
     STATUS_SUCCESS
 }
 
-extern "win64" fn rtl_unicode_to_multi_byte_n(dst: *mut u8, max: u32, out: *mut u32, src: *const u16, src_bytes: u32) -> u32 {
-    let s = String::from_utf16_lossy(unsafe { core::slice::from_raw_parts(src, src_bytes as usize / 2) });
+extern "win64" fn rtl_unicode_to_multi_byte_n(
+    dst: *mut u8,
+    max: u32,
+    out: *mut u32,
+    src: *const u16,
+    src_bytes: u32,
+) -> u32 {
+    let s = String::from_utf16_lossy(unsafe {
+        core::slice::from_raw_parts(src, src_bytes as usize / 2)
+    });
     let n = s.len().min(max as usize);
     unsafe {
         core::ptr::copy_nonoverlapping(s.as_ptr(), dst, n);
@@ -31892,7 +34744,13 @@ extern "win64" fn dbg_print_ex_impl(args: *const u64) -> u64 {
     dbg_print_impl(unsafe { args.add(2) })
 }
 
-extern "win64" fn v_dbg_print_ex_with_prefix(_prefix: *const c_char, _comp: u32, _level: u32, fmt: *const u8, va: *const u64) -> u32 {
+extern "win64" fn v_dbg_print_ex_with_prefix(
+    _prefix: *const c_char,
+    _comp: u32,
+    _level: u32,
+    fmt: *const u8,
+    va: *const u64,
+) -> u32 {
     if win32::trace_enabled() || std::env::var_os("PELOADER_DEBUG_OUTPUT").is_some() {
         let mut list = crate::fmt::VaList::new(va);
         let text = unsafe { crate::fmt::format_c(fmt, &mut list, crate::fmt::Flavor::Msvcrt) };
@@ -31920,7 +34778,11 @@ extern "win64" fn rtl_random(seed: *mut u32) -> u32 {
         return 0;
     }
     unsafe {
-        *seed = seed.read().wrapping_mul(0x7FFF_FFED).wrapping_add(0x7FFF_FFC3) % 0x7FFF_FFFF;
+        *seed = seed
+            .read()
+            .wrapping_mul(0x7FFF_FFED)
+            .wrapping_add(0x7FFF_FFC3)
+            % 0x7FFF_FFFF;
         *seed
     }
 }
@@ -31969,12 +34831,16 @@ pub fn resolve(name: &str) -> Option<usize> {
         "NtQuerySystemTime" | "ZwQuerySystemTime" => a!(nt_query_system_time),
         "RtlTimeToSecondsSince1970" => a!(rtl_time_to_seconds_since_1970),
         "RtlSecondsSince1970ToTime" => a!(rtl_seconds_since_1970_to_time),
-        "NtQueryPerformanceCounter" | "RtlQueryPerformanceCounter" => a!(nt_query_performance_counter),
+        "NtQueryPerformanceCounter" | "RtlQueryPerformanceCounter" => {
+            a!(nt_query_performance_counter)
+        }
         "NtDelayExecution" | "ZwDelayExecution" => a!(nt_delay_execution),
         "NtYieldExecution" | "ZwYieldExecution" => a!(nt_yield_execution),
         "NtTerminateProcess" | "ZwTerminateProcess" => a!(nt_terminate_process),
         "NtClose" | "ZwClose" => a!(nt_close),
-        "NtQueryInformationProcess" | "ZwQueryInformationProcess" => a!(nt_query_information_process),
+        "NtQueryInformationProcess" | "ZwQueryInformationProcess" => {
+            a!(nt_query_information_process)
+        }
         "NtQueryInformationFile" | "ZwQueryInformationFile" => a!(nt_query_information_file),
         "NtWriteFile" | "ZwWriteFile" => a!(nt_write_file),
         "NtReadFile" | "ZwReadFile" => a!(nt_read_file),
@@ -32007,19 +34873,36 @@ pub fn resolve(name: &str) -> Option<usize> {
         "RtlExitUserProcess" => a!(rtl_exit_user_process),
         "RtlRandom" | "RtlRandomEx" | "RtlUniform" => a!(rtl_random),
         "NlsMbCodePageTag" | "NlsMbOemCodePageTag" => &NLS_MB_CODE_PAGE_TAG as *const u8 as usize,
-        "RtlEnterCriticalSection" | "RtlLeaveCriticalSection" | "RtlInitializeCriticalSection"
-        | "RtlDeleteCriticalSection" | "RtlTryEnterCriticalSection" | "RtlInitializeCriticalSectionEx"
+        "RtlEnterCriticalSection"
+        | "RtlLeaveCriticalSection"
+        | "RtlInitializeCriticalSection"
+        | "RtlDeleteCriticalSection"
+        | "RtlTryEnterCriticalSection"
+        | "RtlInitializeCriticalSectionEx"
         | "RtlInitializeCriticalSectionAndSpinCount" => {
             kernel32::resolve(&name.replacen("Rtl", "", 1))?
         }
-        "RtlAcquireSRWLockExclusive" | "RtlAcquireSRWLockShared" | "RtlReleaseSRWLockExclusive"
-        | "RtlReleaseSRWLockShared" | "RtlInitializeSRWLock" | "RtlTryAcquireSRWLockExclusive"
-        | "RtlTryAcquireSRWLockShared" | "RtlInitializeConditionVariable" | "RtlWakeConditionVariable"
-        | "RtlWakeAllConditionVariable" | "RtlSleepConditionVariableCS" | "RtlSleepConditionVariableSRW" => {
-            kernel32::resolve(&name.replacen("Rtl", "", 1))?
-        }
-        "NtCreateFile" | "NtOpenFile" | "NtCreateSection" | "NtMapViewOfSection" | "NtOpenKey"
-        | "NtQueryValueKey" | "NtSetInformationFile" | "NtQueryDirectoryFile" | "NtDeviceIoControlFile" => {
+        "RtlAcquireSRWLockExclusive"
+        | "RtlAcquireSRWLockShared"
+        | "RtlReleaseSRWLockExclusive"
+        | "RtlReleaseSRWLockShared"
+        | "RtlInitializeSRWLock"
+        | "RtlTryAcquireSRWLockExclusive"
+        | "RtlTryAcquireSRWLockShared"
+        | "RtlInitializeConditionVariable"
+        | "RtlWakeConditionVariable"
+        | "RtlWakeAllConditionVariable"
+        | "RtlSleepConditionVariableCS"
+        | "RtlSleepConditionVariableSRW" => kernel32::resolve(&name.replacen("Rtl", "", 1))?,
+        "NtCreateFile"
+        | "NtOpenFile"
+        | "NtCreateSection"
+        | "NtMapViewOfSection"
+        | "NtOpenKey"
+        | "NtQueryValueKey"
+        | "NtSetInformationFile"
+        | "NtQueryDirectoryFile"
+        | "NtDeviceIoControlFile" => {
             a!(status_not_implemented)
         }
         _ => {
@@ -32044,10 +34927,14 @@ pub fn resolve_kernel32_forward(name: &str) -> Option<usize> {
         "RtlAddFunctionTable" => a!(seh::rtl_add_function_table),
         "RtlDeleteFunctionTable" => a!(seh::rtl_delete_function_table),
         "RtlInstallFunctionTableCallback" => a!(seh::rtl_install_function_table_callback),
-        "AddVectoredExceptionHandler" | "RtlAddVectoredExceptionHandler" | "AddVectoredContinueHandler" => {
+        "AddVectoredExceptionHandler"
+        | "RtlAddVectoredExceptionHandler"
+        | "AddVectoredContinueHandler" => {
             a!(seh::add_vectored_exception_handler)
         }
-        "RemoveVectoredExceptionHandler" | "RtlRemoveVectoredExceptionHandler" | "RemoveVectoredContinueHandler" => {
+        "RemoveVectoredExceptionHandler"
+        | "RtlRemoveVectoredExceptionHandler"
+        | "RemoveVectoredContinueHandler" => {
             a!(seh::remove_vectored_exception_handler)
         }
         "__C_specific_handler" => a!(seh::c_specific_handler),
@@ -32299,20 +35186,45 @@ impl PeFile {
         println!("  Machine:            0x{:04x} (AMD64)", self.machine);
         println!("  Subsystem:          {}", self.subsystem_name());
         println!("  Preferred Base:     0x{:016x}", self.image_base);
-        println!("  Entry Point RVA:    0x{:08x}", self.address_of_entry_point);
-        println!("  Image Size:         0x{:08x} ({} bytes)", self.size_of_image, self.size_of_image);
+        println!(
+            "  Entry Point RVA:    0x{:08x}",
+            self.address_of_entry_point
+        );
+        println!(
+            "  Image Size:         0x{:08x} ({} bytes)",
+            self.size_of_image, self.size_of_image
+        );
         println!("  Headers Size:       0x{:08x}", self.size_of_headers);
         println!("  Section Alignment:  0x{:x}", self.section_alignment);
         println!("  File Alignment:     0x{:x}", self.file_alignment);
         println!("  DLL Characteristics:0x{:04x}", self.dll_characteristics);
         println!("  Sections ({}):", self.sections.len());
         for s in &self.sections {
-            let r = if s.characteristics & IMAGE_SCN_MEM_READ != 0 { 'R' } else { '-' };
-            let w = if s.characteristics & IMAGE_SCN_MEM_WRITE != 0 { 'W' } else { '-' };
-            let x = if s.characteristics & IMAGE_SCN_MEM_EXECUTE != 0 { 'X' } else { '-' };
+            let r = if s.characteristics & IMAGE_SCN_MEM_READ != 0 {
+                'R'
+            } else {
+                '-'
+            };
+            let w = if s.characteristics & IMAGE_SCN_MEM_WRITE != 0 {
+                'W'
+            } else {
+                '-'
+            };
+            let x = if s.characteristics & IMAGE_SCN_MEM_EXECUTE != 0 {
+                'X'
+            } else {
+                '-'
+            };
             println!(
                 "    {:8} VA=0x{:08x} VSize=0x{:08x} RawOff=0x{:08x} RawSize=0x{:08x} {}{}{}",
-                s.name, s.virtual_address, s.virtual_size, s.pointer_to_raw_data, s.size_of_raw_data, r, w, x
+                s.name,
+                s.virtual_address,
+                s.virtual_size,
+                s.pointer_to_raw_data,
+                s.size_of_raw_data,
+                r,
+                w,
+                x
             );
         }
     }
@@ -32347,7 +35259,11 @@ fn rd32(p: usize) -> u32 {
 
 /// Start of the module's resource directory in memory.
 fn resource_root(module: usize) -> Option<usize> {
-    let base = if module == 0 { loader::get_module_handle(None) } else { module };
+    let base = if module == 0 {
+        loader::get_module_handle(None)
+    } else {
+        module
+    };
     if base == 0 || rd16(base) != 0x5A4D {
         return None;
     }
@@ -32418,7 +35334,12 @@ fn find_entry(root: usize, dir: usize, want: Option<&ResName>) -> Option<u32> {
 }
 
 /// Address of the IMAGE_RESOURCE_DATA_ENTRY (the HRSRC).
-fn find_resource(module: usize, rtype: &ResName, name: &ResName, lang: Option<u16>) -> Option<usize> {
+fn find_resource(
+    module: usize,
+    rtype: &ResName,
+    name: &ResName,
+    lang: Option<u16>,
+) -> Option<usize> {
     let root = resource_root(module)?;
     let t = find_entry(root, root, Some(rtype))?;
     if t & 0x8000_0000 == 0 {
@@ -32463,23 +35384,43 @@ pub fn load_string(module: usize, id: u32) -> Option<String> {
 }
 
 extern "win64" fn find_resource_a(module: usize, name: usize, rtype: usize) -> usize {
-    find_resource(module, &name_from_ptr(rtype, false), &name_from_ptr(name, false), None)
-        .unwrap_or_else(|| kernel32::fail(ERROR_RESOURCE_NOT_FOUND, 0))
+    find_resource(
+        module,
+        &name_from_ptr(rtype, false),
+        &name_from_ptr(name, false),
+        None,
+    )
+    .unwrap_or_else(|| kernel32::fail(ERROR_RESOURCE_NOT_FOUND, 0))
 }
 
 extern "win64" fn find_resource_w(module: usize, name: usize, rtype: usize) -> usize {
-    find_resource(module, &name_from_ptr(rtype, true), &name_from_ptr(name, true), None)
-        .unwrap_or_else(|| kernel32::fail(ERROR_RESOURCE_NOT_FOUND, 0))
+    find_resource(
+        module,
+        &name_from_ptr(rtype, true),
+        &name_from_ptr(name, true),
+        None,
+    )
+    .unwrap_or_else(|| kernel32::fail(ERROR_RESOURCE_NOT_FOUND, 0))
 }
 
 extern "win64" fn find_resource_ex_a(module: usize, rtype: usize, name: usize, lang: u16) -> usize {
-    find_resource(module, &name_from_ptr(rtype, false), &name_from_ptr(name, false), Some(lang))
-        .unwrap_or_else(|| kernel32::fail(ERROR_RESOURCE_NOT_FOUND, 0))
+    find_resource(
+        module,
+        &name_from_ptr(rtype, false),
+        &name_from_ptr(name, false),
+        Some(lang),
+    )
+    .unwrap_or_else(|| kernel32::fail(ERROR_RESOURCE_NOT_FOUND, 0))
 }
 
 extern "win64" fn find_resource_ex_w(module: usize, rtype: usize, name: usize, lang: u16) -> usize {
-    find_resource(module, &name_from_ptr(rtype, true), &name_from_ptr(name, true), Some(lang))
-        .unwrap_or_else(|| kernel32::fail(ERROR_RESOURCE_NOT_FOUND, 0))
+    find_resource(
+        module,
+        &name_from_ptr(rtype, true),
+        &name_from_ptr(name, true),
+        Some(lang),
+    )
+    .unwrap_or_else(|| kernel32::fail(ERROR_RESOURCE_NOT_FOUND, 0))
 }
 
 extern "win64" fn load_resource(module: usize, hres: usize) -> usize {
@@ -32772,7 +35713,8 @@ fn int_reg_off(reg: u32) -> usize {
 }
 
 unsafe fn restore_context(ctx: usize) -> ! {
-    let f: extern "win64" fn(usize, usize) -> ! = core::mem::transmute(peloader_rtl_restore_context as *const () as usize);
+    let f: extern "win64" fn(usize, usize) -> ! =
+        core::mem::transmute(peloader_rtl_restore_context as *const () as usize);
     f(ctx, 0)
 }
 
@@ -32804,7 +35746,14 @@ pub extern "win64" fn rtl_delete_function_table(table: usize) -> u8 {
     (t.len() != before) as u8
 }
 
-pub extern "win64" fn rtl_install_function_table_callback(_id: u64, _base: u64, _len: u32, _cb: usize, _ctx: usize, _dll: usize) -> u8 {
+pub extern "win64" fn rtl_install_function_table_callback(
+    _id: u64,
+    _base: u64,
+    _len: u32,
+    _cb: usize,
+    _ctx: usize,
+    _dll: usize,
+) -> u8 {
     1
 }
 
@@ -32845,7 +35794,11 @@ pub fn lookup_function_entry(pc: usize) -> Option<(usize, usize)> {
     search_table(base + pdata_rva as usize, pdata_size as usize / 12, rva).map(|e| (e, base))
 }
 
-pub extern "win64" fn rtl_lookup_function_entry(pc: u64, image_base: *mut u64, _history: *mut c_void) -> usize {
+pub extern "win64" fn rtl_lookup_function_entry(
+    pc: u64,
+    image_base: *mut u64,
+    _history: *mut c_void,
+) -> usize {
     match lookup_function_entry(pc as usize) {
         Some((e, base)) => {
             unsafe {
@@ -32892,7 +35845,13 @@ fn opcode_slots(op: u8, info: u8) -> usize {
 
 /// Interprets the unwind codes of `func` for the frame at `ctx` and moves `ctx` to the
 /// caller. Returns (language handler, handler data, establisher frame).
-pub unsafe fn virtual_unwind(handler_type: u32, base: usize, pc: usize, mut func: usize, ctx: usize) -> (usize, usize, usize) {
+pub unsafe fn virtual_unwind(
+    handler_type: u32,
+    base: usize,
+    pc: usize,
+    mut func: usize,
+    ctx: usize,
+) -> (usize, usize, usize) {
     let mut frame: usize = rd(ctx, CTX_RSP);
     let mut handler = 0usize;
     let mut handler_data = 0usize;
@@ -33036,6 +35995,10 @@ thread_local! {
     /// thread: raise points of exceptions being dispatched and starting points of
     /// unwinds in progress. Stack walks that reach a peloader frame continue from the
     /// nearest of these above it.
+    ///
+    /// Boxed because each saved CONTEXT is handed out (cloned) as a heap buffer whose
+    /// address is passed to PE code; moving 1.2 KB arrays around inside the Vec gains nothing.
+    #[allow(clippy::vec_box)]
     static ACTIVE: RefCell<Vec<Box<[u8; CONTEXT_SIZE]>>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -33058,7 +36021,10 @@ fn active_context_above(rsp: usize) -> Option<Box<[u8; CONTEXT_SIZE]>> {
 
 /// Forgets registered contexts that live below `rsp` (their frames are being abandoned).
 fn drop_active_below(rsp: usize) {
-    ACTIVE.with(|a| a.borrow_mut().retain(|c| rd::<usize>(c.as_ptr() as usize, CTX_RSP) > rsp));
+    ACTIVE.with(|a| {
+        a.borrow_mut()
+            .retain(|c| rd::<usize>(c.as_ptr() as usize, CTX_RSP) > rsp)
+    });
 }
 
 #[derive(Default)]
@@ -33208,7 +36174,8 @@ unsafe fn dispatch_exception(rec: usize, ctx: usize) {
         }
         if d.language_handler != 0 {
             let raw = d.to_raw();
-            let handler: extern "win64" fn(usize, usize, usize, usize) -> u32 = core::mem::transmute(d.language_handler);
+            let handler: extern "win64" fn(usize, usize, usize, usize) -> u32 =
+                core::mem::transmute(d.language_handler);
             match handler(rec, d.establisher, ctx, raw.as_ptr() as usize) {
                 EXCEPTION_CONTINUE_EXECUTION_DISP => {
                     let flags: u32 = rd(rec, 4);
@@ -33295,7 +36262,13 @@ unsafe fn handle_exception(rec: usize, ctx: usize) -> ! {
     fatal(code, rec, ctx)
 }
 
-extern "win64" fn raise_from_trampoline(code: u32, flags: u32, nargs: u32, args: *const usize, ctx: usize) {
+extern "win64" fn raise_from_trampoline(
+    code: u32,
+    flags: u32,
+    nargs: u32,
+    args: *const usize,
+    ctx: usize,
+) {
     let mut rec = [0u8; REC_SIZE];
     let r = rec.as_mut_ptr() as usize;
     let n = nargs.min(15);
@@ -33307,14 +36280,19 @@ extern "win64" fn raise_from_trampoline(code: u32, flags: u32, nargs: u32, args:
         wr::<usize>(r, 32 + i * 8, unsafe { *args.add(i) });
     }
     if crate::win32::trace_enabled() {
-        eprintln!("[seh] RaiseException(0x{:08X}) at {}", code, describe_address(rd(ctx, CTX_RIP)));
+        eprintln!(
+            "[seh] RaiseException(0x{:08X}) at {}",
+            code,
+            describe_address(rd(ctx, CTX_RIP))
+        );
     }
     unsafe { handle_exception(r, ctx) }
 }
 
 /// Used by kernel32's RaiseException entry when called from Rust code paths.
 pub fn raise_exception(code: u32, flags: u32, nargs: u32, args: *const usize) {
-    let f: extern "win64" fn(u32, u32, u32, *const usize) = unsafe { core::mem::transmute(peloader_raise_exception as *const () as usize) };
+    let f: extern "win64" fn(u32, u32, u32, *const usize) =
+        unsafe { core::mem::transmute(peloader_raise_exception as *const () as usize) };
     f(code, flags, nargs, args);
 }
 
@@ -33333,14 +36311,32 @@ pub extern "win64" fn rtl_raise_exception(rec: usize) {
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn unwind_from_trampoline(end_frame: usize, target_ip: usize, rec_in: usize, retval: usize, caller_ctx: usize, ctx_out: usize) {
+extern "win64" fn unwind_from_trampoline(
+    end_frame: usize,
+    target_ip: usize,
+    rec_in: usize,
+    retval: usize,
+    caller_ctx: usize,
+    ctx_out: usize,
+) {
     unsafe { unwind_ex(end_frame, target_ip, rec_in, retval, caller_ctx, ctx_out) }
 }
 
-unsafe fn unwind_ex(end_frame: usize, target_ip: usize, rec_in: usize, retval: usize, caller_ctx: usize, ctx_out: usize) -> ! {
+unsafe fn unwind_ex(
+    end_frame: usize,
+    target_ip: usize,
+    rec_in: usize,
+    retval: usize,
+    caller_ctx: usize,
+    ctx_out: usize,
+) -> ! {
     // The context buffer the caller handed us (or our own if it passed none).
     let mut own = Box::new([0u8; CONTEXT_SIZE]);
-    let ctx = if ctx_out != 0 { ctx_out } else { own.as_mut_ptr() as usize };
+    let ctx = if ctx_out != 0 {
+        ctx_out
+    } else {
+        own.as_mut_ptr() as usize
+    };
     core::ptr::copy_nonoverlapping(caller_ctx as *const u8, ctx as *mut u8, CONTEXT_SIZE);
     // Handlers called below may raise nested exceptions (GCC's cleanup protocol does);
     // their stack walks continue from this PE caller across our own frames.
@@ -33356,7 +36352,11 @@ unsafe fn unwind_ex(end_frame: usize, target_ip: usize, rec_in: usize, retval: u
         r
     };
     let flags: u32 = rd(rec, 4);
-    wr::<u32>(rec, 4, flags | EH_UNWINDING | if end_frame == 0 { EH_EXIT_UNWIND } else { 0 });
+    wr::<u32>(
+        rec,
+        4,
+        flags | EH_UNWINDING | if end_frame == 0 { EH_EXIT_UNWIND } else { 0 },
+    );
 
     let mut next = Box::new([0u8; CONTEXT_SIZE]);
     let n = next.as_mut_ptr() as usize;
@@ -33385,8 +36385,11 @@ unsafe fn unwind_ex(end_frame: usize, target_ip: usize, rec_in: usize, retval: u
             }
             d.context_record = ctx;
             let raw = d.to_raw();
-            let handler: extern "win64" fn(usize, usize, usize, usize) -> u32 = core::mem::transmute(d.language_handler);
-            if handler(rec, d.establisher, ctx, raw.as_ptr() as usize) == EXCEPTION_COLLIDED_UNWIND_DISP {
+            let handler: extern "win64" fn(usize, usize, usize, usize) -> u32 =
+                core::mem::transmute(d.language_handler);
+            if handler(rec, d.establisher, ctx, raw.as_ptr() as usize)
+                == EXCEPTION_COLLIDED_UNWIND_DISP
+            {
                 let f: u32 = rd(rec, 4);
                 wr::<u32>(rec, 4, f | EH_COLLIDED_UNWIND);
             } else {
@@ -33435,7 +36438,12 @@ unsafe fn unwind_ex(end_frame: usize, target_ip: usize, rec_in: usize, retval: u
 
 const EXCEPTION_EXECUTE_HANDLER: u32 = 1;
 
-pub extern "win64" fn c_specific_handler(rec: usize, frame: usize, ctx: usize, dispatch: usize) -> u32 {
+pub extern "win64" fn c_specific_handler(
+    rec: usize,
+    frame: usize,
+    ctx: usize,
+    dispatch: usize,
+) -> u32 {
     unsafe {
         let base: usize = rd(dispatch, 8);
         let pc: usize = rd(dispatch, 0);
@@ -33461,7 +36469,8 @@ pub extern "win64" fn c_specific_handler(rec: usize, frame: usize, ctx: usize, d
                     break;
                 }
                 wr::<u32>(dispatch, 72, i + 1);
-                let term: extern "win64" fn(u8, usize) = core::mem::transmute(base + handler_rva as usize);
+                let term: extern "win64" fn(u8, usize) =
+                    core::mem::transmute(base + handler_rva as usize);
                 term(1, frame);
             } else {
                 if jump == 0 {
@@ -33469,7 +36478,8 @@ pub extern "win64" fn c_specific_handler(rec: usize, frame: usize, ctx: usize, d
                 }
                 if handler_rva != EXCEPTION_EXECUTE_HANDLER {
                     let ptrs = [rec, ctx];
-                    let filter: extern "win64" fn(*const usize, usize) -> i32 = core::mem::transmute(base + handler_rva as usize);
+                    let filter: extern "win64" fn(*const usize, usize) -> i32 =
+                        core::mem::transmute(base + handler_rva as usize);
                     match filter(ptrs.as_ptr(), frame) {
                         1 => {}
                         0 => continue,
@@ -33479,7 +36489,8 @@ pub extern "win64" fn c_specific_handler(rec: usize, frame: usize, ctx: usize, d
                 }
                 let history: usize = rd(dispatch, 64);
                 let dctx: usize = rd(dispatch, 40);
-                let f: extern "win64" fn(usize, usize, usize, usize, usize, usize) = core::mem::transmute(peloader_rtl_unwind_ex as *const () as usize);
+                let f: extern "win64" fn(usize, usize, usize, usize, usize, usize) =
+                    core::mem::transmute(peloader_rtl_unwind_ex as *const () as usize);
                 f(frame, base + jump as usize, rec, 0, dctx, history);
             }
         }
@@ -33539,7 +36550,10 @@ extern "C" fn signal_handler(sig: c_int, info: *mut u8, uc: *mut c_void) {
             let addr: usize = rd(info as usize, 16);
             let write = greg(uc, REG_ERR) & 2 != 0;
             let exec = addr == rip;
-            (STATUS_ACCESS_VIOLATION, [if exec { 8 } else { write as usize }, addr])
+            (
+                STATUS_ACCESS_VIOLATION,
+                [if exec { 8 } else { write as usize }, addr],
+            )
         }
         sys::SIGFPE => (STATUS_INTEGER_DIVIDE_BY_ZERO, [0, 0]),
         sys::SIGILL => (STATUS_ILLEGAL_INSTRUCTION, [0, 0]),
@@ -33578,7 +36592,15 @@ extern "C" fn signal_handler(sig: c_int, info: *mut u8, uc: *mut c_void) {
     wr::<u16>(ctx, 0x100 + 24, 0x1F80u16); // FltSave.MxCsr
     wr::<u32>(rec, 0, code);
     wr::<usize>(rec, 16, rip);
-    wr::<u32>(rec, 24, if code == STATUS_ACCESS_VIOLATION { 2 } else { 0 });
+    wr::<u32>(
+        rec,
+        24,
+        if code == STATUS_ACCESS_VIOLATION {
+            2
+        } else {
+            0
+        },
+    );
     wr::<usize>(rec, 32, params[0]);
     wr::<usize>(rec, 40, params[1]);
     // Return into dispatch_from_signal(rec, ctx) with a fake return address of 0.
@@ -33597,7 +36619,13 @@ pub fn install_signal_handlers() {
         sa_flags: (sys::SA_SIGINFO) as c_int,
         sa_restorer: 0,
     };
-    for sig in [sys::SIGSEGV, sys::SIGBUS, sys::SIGFPE, sys::SIGILL, sys::SIGTRAP] {
+    for sig in [
+        sys::SIGSEGV,
+        sys::SIGBUS,
+        sys::SIGFPE,
+        sys::SIGILL,
+        sys::SIGTRAP,
+    ] {
         unsafe {
             sys::sigaction(sig, &act, core::ptr::null_mut());
         }
@@ -33676,7 +36704,10 @@ extern "win64" fn str_trim_w(s: *mut u16, trim: *const u16) -> i32 {
         let set = wslice(trim).to_vec();
         let v = wslice(s).to_vec();
         let start = v.iter().position(|c| !set.contains(c)).unwrap_or(v.len());
-        let end = v.iter().rposition(|c| !set.contains(c)).map_or(start, |e| e + 1);
+        let end = v
+            .iter()
+            .rposition(|c| !set.contains(c))
+            .map_or(start, |e| e + 1);
         if start == 0 && end == v.len() {
             return 0;
         }
@@ -33695,7 +36726,10 @@ extern "win64" fn str_trim_a(s: *mut c_char, trim: *const c_char) -> i32 {
         let set = std::ffi::CStr::from_ptr(trim).to_bytes().to_vec();
         let v = std::ffi::CStr::from_ptr(s).to_bytes().to_vec();
         let start = v.iter().position(|c| !set.contains(c)).unwrap_or(v.len());
-        let end = v.iter().rposition(|c| !set.contains(c)).map_or(start, |e| e + 1);
+        let end = v
+            .iter()
+            .rposition(|c| !set.contains(c))
+            .map_or(start, |e| e + 1);
         if start == 0 && end == v.len() {
             return 0;
         }
@@ -33749,14 +36783,24 @@ extern "win64" fn str_chr_w(s: *const u16, c: u16) -> *const u16 {
     if s.is_null() {
         return s;
     }
-    unsafe { wslice(s).iter().position(|x| *x == c).map_or(core::ptr::null(), |i| s.add(i)) }
+    unsafe {
+        wslice(s)
+            .iter()
+            .position(|x| *x == c)
+            .map_or(core::ptr::null(), |i| s.add(i))
+    }
 }
 
 extern "win64" fn str_chr_iw(s: *const u16, c: u16) -> *const u16 {
     if s.is_null() {
         return s;
     }
-    unsafe { wslice(s).iter().position(|x| lower(*x) == lower(c)).map_or(core::ptr::null(), |i| s.add(i)) }
+    unsafe {
+        wslice(s)
+            .iter()
+            .position(|x| lower(*x) == lower(c))
+            .map_or(core::ptr::null(), |i| s.add(i))
+    }
 }
 
 extern "win64" fn str_rchr_w(s: *const u16, end: *const u16, c: u16) -> *const u16 {
@@ -33765,8 +36809,15 @@ extern "win64" fn str_rchr_w(s: *const u16, end: *const u16, c: u16) -> *const u
     }
     unsafe {
         let v = wslice(s);
-        let lim = if end.is_null() { v.len() } else { (end.offset_from(s) as usize).min(v.len()) };
-        v[..lim].iter().rposition(|x| *x == c).map_or(core::ptr::null(), |i| s.add(i))
+        let lim = if end.is_null() {
+            v.len()
+        } else {
+            (end.offset_from(s) as usize).min(v.len())
+        };
+        v[..lim]
+            .iter()
+            .rposition(|x| *x == c)
+            .map_or(core::ptr::null(), |i| s.add(i))
     }
 }
 
@@ -33831,7 +36882,10 @@ extern "win64" fn str_cmp_logical_w(a: *const u16, b: *const u16) -> i32 {
                 }
             }
             (Some(c), Some(d)) => {
-                let (lc, ld) = (c.to_lowercase().next().unwrap_or(c), d.to_lowercase().next().unwrap_or(d));
+                let (lc, ld) = (
+                    c.to_lowercase().next().unwrap_or(c),
+                    d.to_lowercase().next().unwrap_or(d),
+                );
                 if lc != ld {
                     return if lc < ld { -1 } else { 1 };
                 }
@@ -33849,9 +36903,12 @@ extern "win64" fn str_to_int_w(s: *const u16) -> i32 {
         Some(r) => (true, r),
         None => (false, t.strip_prefix('+').unwrap_or(t)),
     };
-    let n: i64 = digits.chars().take_while(|c| c.is_ascii_digit()).fold(0i64, |acc, c| {
-        acc.wrapping_mul(10).wrapping_add(c as i64 - '0' as i64)
-    });
+    let n: i64 = digits
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .fold(0i64, |acc, c| {
+            acc.wrapping_mul(10).wrapping_add(c as i64 - '0' as i64)
+        });
     (if neg { -n } else { n }) as i32
 }
 
@@ -33873,7 +36930,9 @@ extern "win64" fn str_dup_w(s: *const u16) -> *mut u16 {
 
 unsafe fn file_name_start(p: *const u16) -> usize {
     let v = wslice(p);
-    v.iter().rposition(|c| is_sep(*c) || *c == b':' as u16).map_or(0, |i| i + 1)
+    v.iter()
+        .rposition(|c| is_sep(*c) || *c == b':' as u16)
+        .map_or(0, |i| i + 1)
 }
 
 extern "win64" fn path_find_file_name_w(p: *const u16) -> *const u16 {
@@ -33946,12 +37005,20 @@ extern "win64" fn path_remove_file_spec_w(p: *mut u16) -> i32 {
                 return 0;
             }
             // "C:file" -> "C:", "file" -> ""
-            let keep = if v.len() >= 2 && v[1] == b':' as u16 { 2 } else { 0 };
+            let keep = if v.len() >= 2 && v[1] == b':' as u16 {
+                2
+            } else {
+                0
+            };
             *p.add(keep) = 0;
             return 1;
         };
         // Keep the root backslash of "C:\file" and "\file".
-        let keep = if i == 0 || (i == 2 && v.get(1) == Some(&(b':' as u16))) { i + 1 } else { i };
+        let keep = if i == 0 || (i == 2 && v.get(1) == Some(&(b':' as u16))) {
+            i + 1
+        } else {
+            i
+        };
         if keep >= v.len() {
             return 0;
         }
@@ -33980,7 +37047,11 @@ fn join(dir: &str, more: &str) -> String {
 fn combine(dir: &str, file: &str) -> String {
     let d = dir.as_bytes();
     if file.starts_with(['\\', '/']) && !file.starts_with("\\\\") {
-        let root = if d.len() >= 2 && d[1] == b':' { &dir[..2] } else { "" };
+        let root = if d.len() >= 2 && d[1] == b':' {
+            &dir[..2]
+        } else {
+            ""
+        };
         return format!("{}{}", root, file);
     }
     join(dir, file)
@@ -34011,7 +37082,11 @@ extern "win64" fn path_combine_w(out: *mut u16, dir: *const u16, file: *const u1
     }
 }
 
-extern "win64" fn path_combine_a(out: *mut c_char, dir: *const c_char, file: *const c_char) -> *mut c_char {
+extern "win64" fn path_combine_a(
+    out: *mut c_char,
+    dir: *const c_char,
+    file: *const c_char,
+) -> *mut c_char {
     if out.is_null() {
         return out;
     }
@@ -34149,12 +37224,21 @@ fn wildcard(pat: &[char], s: &[char]) -> bool {
         None => s.is_empty(),
         Some('*') => (0..=s.len()).any(|k| wildcard(&pat[1..], &s[k..])),
         Some('?') => !s.is_empty() && wildcard(&pat[1..], &s[1..]),
-        Some(c) => s.first().is_some_and(|d| c.to_lowercase().eq(d.to_lowercase())) && wildcard(&pat[1..], &s[1..]),
+        Some(c) => {
+            s.first()
+                .is_some_and(|d| c.to_lowercase().eq(d.to_lowercase()))
+                && wildcard(&pat[1..], &s[1..])
+        }
     }
 }
 
 fn match_spec(name: &str, spec: &str) -> bool {
-    let n: Vec<char> = name.rsplit(['\\', '/']).next().unwrap_or(name).chars().collect();
+    let n: Vec<char> = name
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(name)
+        .chars()
+        .collect();
     spec.split(';').map(str::trim).any(|p| {
         let pc: Vec<char> = p.chars().collect();
         p == "*.*" || wildcard(&pc, &n)
@@ -34184,7 +37268,11 @@ extern "win64" fn path_canonicalize_w(out: *mut u16, src: *const u16) -> i32 {
         return 0;
     }
     let s = unsafe { wide_ptr_to_string(src) };
-    let (prefix, rest) = if s.len() >= 2 && s.as_bytes()[1] == b':' { s.split_at(2) } else { ("", s.as_str()) };
+    let (prefix, rest) = if s.len() >= 2 && s.as_bytes()[1] == b':' {
+        s.split_at(2)
+    } else {
+        ("", s.as_str())
+    };
     let rooted = rest.starts_with(['\\', '/']);
     let mut parts: Vec<&str> = Vec::new();
     for comp in rest.split(['\\', '/']) {
@@ -34214,7 +37302,8 @@ fn rd16(b: &[u8], o: usize) -> Option<u16> {
 }
 
 fn rd32(b: &[u8], o: usize) -> Option<u32> {
-    b.get(o..o + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
+    b.get(o..o + 4)
+        .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
 }
 
 /// Extracts the RT_VERSION resource (type 16) from a PE file on disk (PE32 or PE32+).
@@ -34300,7 +37389,10 @@ fn node(key: &str, text: bool, value: &[u8], children: &[Vec<u8>]) -> Vec<u8> {
 }
 
 fn wide_bytes(s: &str) -> Vec<u8> {
-    s.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()).collect()
+    s.encode_utf16()
+        .chain([0])
+        .flat_map(|u| u.to_le_bytes())
+        .collect()
 }
 
 /// Version block for DLLs peloader provides itself (kernel32.dll, ntdll.dll, ...), so
@@ -34369,7 +37461,11 @@ fn version_block_for(name: &str) -> Option<Vec<u8>> {
             return version_resource(&raw);
         }
     }
-    let base = name.rsplit(['\\', '/']).next().unwrap_or(name).to_ascii_lowercase();
+    let base = name
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(name)
+        .to_ascii_lowercase();
     let stem = base.strip_suffix(".dll").unwrap_or(&base);
     if crate::win32::dll_kind(stem) != crate::win32::DllKind::None {
         return Some(builtin_version_block(&base));
@@ -34388,7 +37484,11 @@ fn size_for(name: &str) -> u32 {
         Some(b) => (b.len() * 2 + 4) as u32,
         None => {
             let found = exists(name).is_some();
-            nt::set_last_error(if found { ERROR_RESOURCE_TYPE_NOT_FOUND } else { ERROR_FILE_NOT_FOUND });
+            nt::set_last_error(if found {
+                ERROR_RESOURCE_TYPE_NOT_FOUND
+            } else {
+                ERROR_FILE_NOT_FOUND
+            });
             0
         }
     }
@@ -34422,27 +37522,57 @@ extern "win64" fn get_file_version_info_size_a(name: *const c_char, handle: *mut
     size_for(&unsafe { ansi_ptr_to_string(name) })
 }
 
-extern "win64" fn get_file_version_info_size_ex_w(_flags: u32, name: *const u16, handle: *mut u32) -> u32 {
+extern "win64" fn get_file_version_info_size_ex_w(
+    _flags: u32,
+    name: *const u16,
+    handle: *mut u32,
+) -> u32 {
     get_file_version_info_size_w(name, handle)
 }
 
-extern "win64" fn get_file_version_info_size_ex_a(_flags: u32, name: *const c_char, handle: *mut u32) -> u32 {
+extern "win64" fn get_file_version_info_size_ex_a(
+    _flags: u32,
+    name: *const c_char,
+    handle: *mut u32,
+) -> u32 {
     get_file_version_info_size_a(name, handle)
 }
 
-extern "win64" fn get_file_version_info_w(name: *const u16, _h: u32, len: u32, data: *mut u8) -> i32 {
+extern "win64" fn get_file_version_info_w(
+    name: *const u16,
+    _h: u32,
+    len: u32,
+    data: *mut u8,
+) -> i32 {
     info_for(&unsafe { wide_ptr_to_string(name) }, len, data)
 }
 
-extern "win64" fn get_file_version_info_a(name: *const c_char, _h: u32, len: u32, data: *mut u8) -> i32 {
+extern "win64" fn get_file_version_info_a(
+    name: *const c_char,
+    _h: u32,
+    len: u32,
+    data: *mut u8,
+) -> i32 {
     info_for(&unsafe { ansi_ptr_to_string(name) }, len, data)
 }
 
-extern "win64" fn get_file_version_info_ex_w(_f: u32, name: *const u16, h: u32, len: u32, data: *mut u8) -> i32 {
+extern "win64" fn get_file_version_info_ex_w(
+    _f: u32,
+    name: *const u16,
+    h: u32,
+    len: u32,
+    data: *mut u8,
+) -> i32 {
     get_file_version_info_w(name, h, len, data)
 }
 
-extern "win64" fn get_file_version_info_ex_a(_f: u32, name: *const c_char, h: u32, len: u32, data: *mut u8) -> i32 {
+extern "win64" fn get_file_version_info_ex_a(
+    _f: u32,
+    name: *const c_char,
+    h: u32,
+    len: u32,
+    data: *mut u8,
+) -> i32 {
     get_file_version_info_a(name, h, len, data)
 }
 
@@ -34464,8 +37594,19 @@ unsafe fn query(block: *const u8, sub: &str) -> Option<(usize, u32, bool)> {
             key.push(u);
         }
         let value = align4(k);
-        let vbytes = if text { vlen as usize * 2 } else { vlen as usize };
-        Some((len, vlen, text, String::from_utf16_lossy(&key), value, align4(value + vbytes)))
+        let vbytes = if text {
+            vlen as usize * 2
+        } else {
+            vlen as usize
+        };
+        Some((
+            len,
+            vlen,
+            text,
+            String::from_utf16_lossy(&key),
+            value,
+            align4(value + vbytes),
+        ))
     };
     let (mut len, mut vlen, mut text, _, mut value, mut kids) = parse(0)?;
     let mut start = 0usize;
@@ -34491,7 +37632,12 @@ unsafe fn query(block: *const u8, sub: &str) -> Option<(usize, u32, bool)> {
     Some((block as usize + value, vlen as u32, text))
 }
 
-extern "win64" fn ver_query_value_w(block: *const u8, sub: *const u16, out: *mut usize, len: *mut u32) -> i32 {
+extern "win64" fn ver_query_value_w(
+    block: *const u8,
+    sub: *const u16,
+    out: *mut usize,
+    len: *mut u32,
+) -> i32 {
     if block.is_null() || out.is_null() {
         return 0;
     }
@@ -34513,7 +37659,12 @@ extern "win64" fn ver_query_value_w(block: *const u8, sub: *const u16, out: *mut
     }
 }
 
-extern "win64" fn ver_query_value_a(block: *const u8, sub: *const c_char, out: *mut usize, len: *mut u32) -> i32 {
+extern "win64" fn ver_query_value_a(
+    block: *const u8,
+    sub: *const c_char,
+    out: *mut usize,
+    len: *mut u32,
+) -> i32 {
     if block.is_null() || out.is_null() {
         return 0;
     }
@@ -34611,7 +37762,8 @@ mod tests {
             assert_eq!(len, 52);
             assert!(!text);
             assert_eq!(core::ptr::read_unaligned(addr as *const u32), 0xFEEF_04BD);
-            let (addr, _, text) = query(b.as_ptr(), "\\StringFileInfo\\040904b0\\OriginalFilename").unwrap();
+            let (addr, _, text) =
+                query(b.as_ptr(), "\\StringFileInfo\\040904b0\\OriginalFilename").unwrap();
             assert!(text);
             assert_eq!(wide_ptr_to_string(addr as *const u16), "kernel32.dll");
             let (_, len, _) = query(b.as_ptr(), "\\VarFileInfo\\Translation").unwrap();
@@ -34659,7 +37811,10 @@ struct Arena {
     used: usize,
 }
 
-static ARENA: Mutex<Arena> = Mutex::new(Arena { page: 0, used: PAGE });
+static ARENA: Mutex<Arena> = Mutex::new(Arena {
+    page: 0,
+    used: PAGE,
+});
 static REPORTED: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
 
 extern "win64" fn unimplemented_called(name: *const c_char) -> usize {
@@ -34669,11 +37824,17 @@ extern "win64" fn unimplemented_called(name: *const c_char) -> usize {
         .unwrap_or(true);
     let label = unsafe { CStr::from_ptr(name) }.to_string_lossy();
     if std::env::var_os("PELOADER_STRICT").is_some() {
-        eprintln!("peloader: the program called unimplemented function {} (PELOADER_STRICT set)", label);
+        eprintln!(
+            "peloader: the program called unimplemented function {} (PELOADER_STRICT set)",
+            label
+        );
         unsafe { sys::_exit(127) };
     }
     if first {
-        eprintln!("peloader: warning: unimplemented function {} called (returning 0)", label);
+        eprintln!(
+            "peloader: warning: unimplemented function {} called (returning 0)",
+            label
+        );
     }
     nt::set_last_error(ERROR_CALL_NOT_IMPLEMENTED);
     0
@@ -35046,12 +38207,24 @@ pub fn dll_kind(name: &str) -> DllKind {
     {
         return DllKind::Kernel;
     }
-    if s == "msvcrt" || s == "ucrtbase" || s.starts_with("api-ms-win-crt-") || (s.starts_with("msvcr") && s[5..].chars().all(|c| c.is_ascii_digit())) {
+    if s == "msvcrt"
+        || s == "ucrtbase"
+        || s.starts_with("api-ms-win-crt-")
+        || (s.starts_with("msvcr") && s[5..].chars().all(|c| c.is_ascii_digit()))
+    {
         return DllKind::Crt;
     }
     if matches!(
         s,
-        "advapi32" | "sechost" | "bcrypt" | "bcryptprimitives" | "cryptbase" | "shell32" | "ole32" | "secur32" | "userenv"
+        "advapi32"
+            | "sechost"
+            | "bcrypt"
+            | "bcryptprimitives"
+            | "cryptbase"
+            | "shell32"
+            | "ole32"
+            | "secur32"
+            | "userenv"
     ) || s.starts_with("api-ms-win-security-")
         || s.starts_with("api-ms-win-downlevel-advapi32")
         || s.starts_with("ext-ms-win-advapi32")
@@ -35076,7 +38249,15 @@ pub fn dll_kind(name: &str) -> DllKind {
 
 /// True for DLLs peloader always implements itself (never loaded from disk by default).
 pub fn always_builtin(kind: DllKind) -> bool {
-    matches!(kind, DllKind::Kernel | DllKind::Ntdll | DllKind::Advapi | DllKind::Gui | DllKind::Net | DllKind::Shell)
+    matches!(
+        kind,
+        DllKind::Kernel
+            | DllKind::Ntdll
+            | DllKind::Advapi
+            | DllKind::Gui
+            | DllKind::Net
+            | DllKind::Shell
+    )
 }
 
 /// Resolves an import by ordinal from a built-in DLL.
@@ -35119,14 +38300,24 @@ fn load_gui_plugin() -> Option<GuiPlugin> {
         }
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                candidates.push(dir.join("libpeloader_gui.so").to_string_lossy().into_owned());
-                candidates.push(dir.join("../lib/peloader/libpeloader_gui.so").to_string_lossy().into_owned());
+                candidates.push(
+                    dir.join("libpeloader_gui.so")
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+                candidates.push(
+                    dir.join("../lib/peloader/libpeloader_gui.so")
+                        .to_string_lossy()
+                        .into_owned(),
+                );
             }
         }
         candidates.push("/usr/lib/peloader/libpeloader_gui.so".to_string());
         candidates.push("/usr/local/lib/peloader/libpeloader_gui.so".to_string());
         for path in candidates {
-            let Ok(cpath) = CString::new(path.as_str()) else { continue };
+            let Ok(cpath) = CString::new(path.as_str()) else {
+                continue;
+            };
             unsafe {
                 let handle = sys::dlopen(cpath.as_ptr(), sys::RTLD_NOW | sys::RTLD_LOCAL);
                 if handle.is_null() {
@@ -35157,7 +38348,11 @@ pub fn has_gui_plugin() -> bool {
 }
 
 fn resolve_gui(stem: &str, func: &str) -> Option<usize> {
-    let plugin_dll = if stem.contains("gdi") { "gdi32" } else { "user32" };
+    let plugin_dll = if stem.contains("gdi") {
+        "gdi32"
+    } else {
+        "user32"
+    };
     if !HEADLESS.load(Ordering::Relaxed) {
         if let Some(plugin) = load_gui_plugin() {
             let c_dll = CString::new(plugin_dll).ok()?;
@@ -35185,21 +38380,47 @@ fn message_box_text(caption: &str, body: &str) {
     println!("+--------------------------------------------------+");
 }
 
-extern "win64" fn message_box_a(_hwnd: usize, text: *const c_char, caption: *const c_char, _t: u32) -> i32 {
-    message_box_text(&unsafe { ansi_ptr_to_string(caption) }, &unsafe { ansi_ptr_to_string(text) });
+extern "win64" fn message_box_a(
+    _hwnd: usize,
+    text: *const c_char,
+    caption: *const c_char,
+    _t: u32,
+) -> i32 {
+    message_box_text(&unsafe { ansi_ptr_to_string(caption) }, &unsafe {
+        ansi_ptr_to_string(text)
+    });
     1 // IDOK
 }
 
-extern "win64" fn message_box_w(_hwnd: usize, text: *const u16, caption: *const u16, _t: u32) -> i32 {
-    message_box_text(&unsafe { wide_ptr_to_string(caption) }, &unsafe { wide_ptr_to_string(text) });
+extern "win64" fn message_box_w(
+    _hwnd: usize,
+    text: *const u16,
+    caption: *const u16,
+    _t: u32,
+) -> i32 {
+    message_box_text(&unsafe { wide_ptr_to_string(caption) }, &unsafe {
+        wide_ptr_to_string(text)
+    });
     1
 }
 
-extern "win64" fn message_box_ex_a(hwnd: usize, text: *const c_char, caption: *const c_char, t: u32, _lang: u16) -> i32 {
+extern "win64" fn message_box_ex_a(
+    hwnd: usize,
+    text: *const c_char,
+    caption: *const c_char,
+    t: u32,
+    _lang: u16,
+) -> i32 {
     message_box_a(hwnd, text, caption, t)
 }
 
-extern "win64" fn message_box_ex_w(hwnd: usize, text: *const u16, caption: *const u16, t: u32, _lang: u16) -> i32 {
+extern "win64" fn message_box_ex_w(
+    hwnd: usize,
+    text: *const u16,
+    caption: *const u16,
+    t: u32,
+    _lang: u16,
+) -> i32 {
     message_box_w(hwnd, text, caption, t)
 }
 
@@ -35235,7 +38456,11 @@ extern "win64" fn char_lower_a(s: *mut u8) -> *mut u8 {
 
 fn map_w(c: u16, upper: bool) -> u16 {
     let ch = char::from_u32(c as u32).unwrap_or('?');
-    let m: Vec<char> = if upper { ch.to_uppercase().collect() } else { ch.to_lowercase().collect() };
+    let m: Vec<char> = if upper {
+        ch.to_uppercase().collect()
+    } else {
+        ch.to_lowercase().collect()
+    };
     if m.len() == 1 && (m[0] as u32) < 0x10000 {
         m[0] as u16
     } else {
@@ -35316,26 +38541,30 @@ extern "win64" fn char_prev_a(start: *const u8, p: *const u8) -> *const u8 {
 }
 
 extern "win64" fn is_char_alpha(c: u32) -> i32 {
-    char::from_u32(c & 0xFFFF).map_or(false, |ch| ch.is_alphabetic()) as i32
+    char::from_u32(c & 0xFFFF).is_some_and(|ch| ch.is_alphabetic()) as i32
 }
 
 extern "win64" fn is_char_alnum(c: u32) -> i32 {
-    char::from_u32(c & 0xFFFF).map_or(false, |ch| ch.is_alphanumeric()) as i32
+    char::from_u32(c & 0xFFFF).is_some_and(|ch| ch.is_alphanumeric()) as i32
 }
 
 extern "win64" fn is_char_upper(c: u32) -> i32 {
-    char::from_u32(c & 0xFFFF).map_or(false, |ch| ch.is_uppercase()) as i32
+    char::from_u32(c & 0xFFFF).is_some_and(|ch| ch.is_uppercase()) as i32
 }
 
 extern "win64" fn is_char_lower(c: u32) -> i32 {
-    char::from_u32(c & 0xFFFF).map_or(false, |ch| ch.is_lowercase()) as i32
+    char::from_u32(c & 0xFFFF).is_some_and(|ch| ch.is_lowercase()) as i32
 }
 
 extern "win64" fn wsprintf_a(args: *const u64) -> u64 {
     unsafe {
         let buf = *args as *mut u8;
         let mut va = crate::fmt::VaList::new(args.add(2));
-        let out = crate::fmt::format_c(*args.add(1) as *const u8, &mut va, crate::fmt::Flavor::Msvcrt);
+        let out = crate::fmt::format_c(
+            *args.add(1) as *const u8,
+            &mut va,
+            crate::fmt::Flavor::Msvcrt,
+        );
         let n = out.len().min(1023);
         core::ptr::copy_nonoverlapping(out.as_ptr(), buf, n);
         *buf.add(n) = 0;
@@ -35347,8 +38576,15 @@ extern "win64" fn wsprintf_w(args: *const u64) -> u64 {
     unsafe {
         let buf = *args as *mut u16;
         let mut va = crate::fmt::VaList::new(args.add(2));
-        let out = crate::fmt::format_w(*args.add(1) as *const u16, &mut va, crate::fmt::Flavor::Msvcrt);
-        let w: Vec<u16> = String::from_utf8_lossy(&out).encode_utf16().take(1023).collect();
+        let out = crate::fmt::format_w(
+            *args.add(1) as *const u16,
+            &mut va,
+            crate::fmt::Flavor::Msvcrt,
+        );
+        let w: Vec<u16> = String::from_utf8_lossy(&out)
+            .encode_utf16()
+            .take(1023)
+            .collect();
         core::ptr::copy_nonoverlapping(w.as_ptr(), buf, w.len());
         *buf.add(w.len()) = 0;
         w.len() as u64
@@ -35417,7 +38653,7 @@ extern "win64" fn char_to_oem_a(src: *const c_char, dst: *mut c_char) -> i32 {
         return 0;
     }
     unsafe {
-        if src as usize != dst as usize {
+        if !std::ptr::eq(src, dst) {
             let n = CStr::from_ptr(src).to_bytes_with_nul().len();
             core::ptr::copy(src, dst, n);
         }
@@ -35486,9 +38722,21 @@ fn user32_base(func: &str) -> Option<usize> {
         "GetSystemMetrics" | "GetSystemMetricsForDpi" => a!(get_system_metrics),
         "LoadStringA" => a!(load_string_a),
         "LoadStringW" => a!(load_string_w),
-        "MessageBeep" | "SetProcessDPIAware" | "SetProcessDpiAwarenessContext" | "SetThreadDpiAwarenessContext" => a!(ret_one),
-        "GetForegroundWindow" | "GetActiveWindow" | "GetFocus" | "GetKeyState" | "GetAsyncKeyState" | "IsWindow"
-        | "FindWindowA" | "FindWindowW" | "GetWindowThreadProcessId" | "GetClipboardData" | "OpenClipboard" => a!(ret_zero),
+        "MessageBeep"
+        | "SetProcessDPIAware"
+        | "SetProcessDpiAwarenessContext"
+        | "SetThreadDpiAwarenessContext" => a!(ret_one),
+        "GetForegroundWindow"
+        | "GetActiveWindow"
+        | "GetFocus"
+        | "GetKeyState"
+        | "GetAsyncKeyState"
+        | "IsWindow"
+        | "FindWindowA"
+        | "FindWindowW"
+        | "GetWindowThreadProcessId"
+        | "GetClipboardData"
+        | "OpenClipboard" => a!(ret_zero),
         "GetDesktopWindow" | "GetShellWindow" => a!(desktop_window),
         "GetDpiForSystem" | "GetDpiForWindow" => a!(ret_96),
         "CharToOemA" | "OemToCharA" | "AnsiToOem" | "OemToAnsi" => a!(char_to_oem_a),
@@ -35502,8 +38750,12 @@ fn user32_base(func: &str) -> Option<usize> {
 /// Headless fallback kept for callers that ask for it by name.
 #[allow(dead_code)]
 pub fn headless_message_box(text: *const c_char, caption: *const c_char) {
-    let body = unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned();
-    let title = unsafe { CStr::from_ptr(caption) }.to_string_lossy().into_owned();
+    let body = unsafe { CStr::from_ptr(text) }
+        .to_string_lossy()
+        .into_owned();
+    let title = unsafe { CStr::from_ptr(caption) }
+        .to_string_lossy()
+        .into_owned();
     message_box_text(&title, &body);
 }
 __LFS_AIO_EOF__
@@ -35700,13 +38952,13 @@ pub fn split_command_line(cmd: &str) -> Vec<String> {
                 i += 1;
             }
             if i < chars.len() && chars[i] == '"' {
-                cur.extend(std::iter::repeat('\\').take(n / 2));
+                cur.extend(std::iter::repeat_n('\\', n / 2));
                 if n % 2 == 1 {
                     cur.push('"');
                     i += 1;
                 }
             } else {
-                cur.extend(std::iter::repeat('\\').take(n));
+                cur.extend(std::iter::repeat_n('\\', n));
             }
             have_arg = true;
             continue;
@@ -35742,16 +38994,16 @@ pub fn quote_arg(arg: &str) -> String {
         if c == '\\' {
             backslashes += 1;
         } else if c == '"' {
-            out.extend(std::iter::repeat('\\').take(backslashes * 2 + 1));
+            out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
             out.push('"');
             backslashes = 0;
         } else {
-            out.extend(std::iter::repeat('\\').take(backslashes));
+            out.extend(std::iter::repeat_n('\\', backslashes));
             out.push(c);
             backslashes = 0;
         }
     }
-    out.extend(std::iter::repeat('\\').take(backslashes * 2));
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
     out.push('"');
     out
 }
@@ -35787,8 +39039,8 @@ use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
 
 use crate::kernel32::heap_alloc;
-use crate::winpath::{copy_out_wide, wide_ptr_to_string};
 use crate::nt;
+use crate::winpath::{copy_out_wide, wide_ptr_to_string};
 
 macro_rules! a {
     ($f:expr) => {
@@ -35843,8 +39095,22 @@ extern "C" {
     fn accept(fd: c_int, addr: *mut u8, len: *mut u32) -> c_int;
     fn send(fd: c_int, buf: *const c_void, len: usize, flags: c_int) -> isize;
     fn recv(fd: c_int, buf: *mut c_void, len: usize, flags: c_int) -> isize;
-    fn sendto(fd: c_int, buf: *const c_void, len: usize, flags: c_int, addr: *const u8, alen: u32) -> isize;
-    fn recvfrom(fd: c_int, buf: *mut c_void, len: usize, flags: c_int, addr: *mut u8, alen: *mut u32) -> isize;
+    fn sendto(
+        fd: c_int,
+        buf: *const c_void,
+        len: usize,
+        flags: c_int,
+        addr: *const u8,
+        alen: u32,
+    ) -> isize;
+    fn recvfrom(
+        fd: c_int,
+        buf: *mut c_void,
+        len: usize,
+        flags: c_int,
+        addr: *mut u8,
+        alen: *mut u32,
+    ) -> isize;
     fn shutdown(fd: c_int, how: c_int) -> c_int;
     fn close(fd: c_int) -> c_int;
     fn poll(fds: *mut PollFd, n: u64, timeout: c_int) -> c_int;
@@ -35853,9 +39119,22 @@ extern "C" {
     fn getsockopt(fd: c_int, level: c_int, name: c_int, val: *mut c_void, len: *mut u32) -> c_int;
     fn getsockname(fd: c_int, addr: *mut u8, len: *mut u32) -> c_int;
     fn getpeername(fd: c_int, addr: *mut u8, len: *mut u32) -> c_int;
-    fn getaddrinfo(node: *const c_char, service: *const c_char, hints: *const LinuxAddrInfo, res: *mut *mut LinuxAddrInfo) -> c_int;
+    fn getaddrinfo(
+        node: *const c_char,
+        service: *const c_char,
+        hints: *const LinuxAddrInfo,
+        res: *mut *mut LinuxAddrInfo,
+    ) -> c_int;
     fn freeaddrinfo(res: *mut LinuxAddrInfo);
-    fn getnameinfo(sa: *const u8, salen: u32, host: *mut c_char, hostlen: u32, serv: *mut c_char, servlen: u32, flags: c_int) -> c_int;
+    fn getnameinfo(
+        sa: *const u8,
+        salen: u32,
+        host: *mut c_char,
+        hostlen: u32,
+        serv: *mut c_char,
+        servlen: u32,
+        flags: c_int,
+    ) -> c_int;
     fn gethostbyname(name: *const c_char) -> *mut LinuxHostent;
     fn inet_pton(af: c_int, src: *const c_char, dst: *mut c_void) -> c_int;
     fn inet_ntop(af: c_int, src: *const c_void, dst: *mut c_char, size: u32) -> *const c_char;
@@ -35989,7 +39268,14 @@ extern "win64" fn ws_socket(af: i32, ty: i32, proto: i32) -> usize {
     fd as usize
 }
 
-extern "win64" fn wsa_socket(af: i32, ty: i32, proto: i32, _info: *mut c_void, _g: u32, _flags: u32) -> usize {
+extern "win64" fn wsa_socket(
+    af: i32,
+    ty: i32,
+    proto: i32,
+    _info: *mut c_void,
+    _g: u32,
+    _flags: u32,
+) -> usize {
     ws_socket(af, ty, proto)
 }
 
@@ -36037,7 +39323,14 @@ extern "win64" fn ws_accept(s: usize, addr: *mut u8, len: *mut i32) -> usize {
 const MSG_NOSIGNAL: c_int = 0x4000;
 
 extern "win64" fn ws_send(s: usize, buf: *const u8, len: i32, flags: i32) -> i32 {
-    let n = unsafe { send(s as c_int, buf as *const c_void, len.max(0) as usize, flags | MSG_NOSIGNAL) };
+    let n = unsafe {
+        send(
+            s as c_int,
+            buf as *const c_void,
+            len.max(0) as usize,
+            flags | MSG_NOSIGNAL,
+        )
+    };
     if n < 0 {
         return fail_errno(SOCKET_ERROR);
     }
@@ -36052,20 +39345,56 @@ extern "win64" fn ws_recv(s: usize, buf: *mut u8, len: i32, flags: i32) -> i32 {
     n as i32
 }
 
-extern "win64" fn ws_sendto(s: usize, buf: *const u8, len: i32, flags: i32, to: *const u8, tolen: i32) -> i32 {
+extern "win64" fn ws_sendto(
+    s: usize,
+    buf: *const u8,
+    len: i32,
+    flags: i32,
+    to: *const u8,
+    tolen: i32,
+) -> i32 {
     let a = unsafe { sockaddr_in(to, tolen) };
-    let (p, l) = if a.is_empty() { (core::ptr::null(), 0) } else { (a.as_ptr(), a.len() as u32) };
-    let n = unsafe { sendto(s as c_int, buf as *const c_void, len.max(0) as usize, flags | MSG_NOSIGNAL, p, l) };
+    let (p, l) = if a.is_empty() {
+        (core::ptr::null(), 0)
+    } else {
+        (a.as_ptr(), a.len() as u32)
+    };
+    let n = unsafe {
+        sendto(
+            s as c_int,
+            buf as *const c_void,
+            len.max(0) as usize,
+            flags | MSG_NOSIGNAL,
+            p,
+            l,
+        )
+    };
     if n < 0 {
         return fail_errno(SOCKET_ERROR);
     }
     n as i32
 }
 
-extern "win64" fn ws_recvfrom(s: usize, buf: *mut u8, len: i32, flags: i32, from: *mut u8, fromlen: *mut i32) -> i32 {
+extern "win64" fn ws_recvfrom(
+    s: usize,
+    buf: *mut u8,
+    len: i32,
+    flags: i32,
+    from: *mut u8,
+    fromlen: *mut i32,
+) -> i32 {
     let mut abuf = [0u8; 128];
     let mut l: u32 = 128;
-    let n = unsafe { recvfrom(s as c_int, buf as *mut c_void, len.max(0) as usize, flags, abuf.as_mut_ptr(), &mut l) };
+    let n = unsafe {
+        recvfrom(
+            s as c_int,
+            buf as *mut c_void,
+            len.max(0) as usize,
+            flags,
+            abuf.as_mut_ptr(),
+            &mut l,
+        )
+    };
     if n < 0 {
         return fail_errno(SOCKET_ERROR);
     }
@@ -36147,7 +39476,13 @@ extern "win64" fn ws_setsockopt(s: usize, level: i32, name: i32, val: *const u8,
     0
 }
 
-extern "win64" fn ws_getsockopt(s: usize, level: i32, name: i32, val: *mut u8, len: *mut i32) -> i32 {
+extern "win64" fn ws_getsockopt(
+    s: usize,
+    level: i32,
+    name: i32,
+    val: *mut u8,
+    len: *mut i32,
+) -> i32 {
     let Some((l, n)) = map_sockopt(level, name) else {
         nt::set_last_error(10042);
         return SOCKET_ERROR;
@@ -36209,7 +39544,9 @@ unsafe fn fdset_list(set: *const u8) -> Vec<usize> {
         return Vec::new();
     }
     let n = (core::ptr::read_unaligned(set as *const u32) as usize).min(64);
-    (0..n).map(|i| core::ptr::read_unaligned(set.add(8 + i * 8) as *const usize)).collect()
+    (0..n)
+        .map(|i| core::ptr::read_unaligned(set.add(8 + i * 8) as *const usize))
+        .collect()
 }
 
 unsafe fn fdset_write(set: *mut u8, fds: &[usize]) {
@@ -36230,16 +39567,32 @@ extern "win64" fn ws_select(_n: i32, rd: *mut u8, wr: *mut u8, ex: *mut u8, tv: 
         let mut polls: Vec<PollFd> = Vec::new();
         for (list, ev) in [(&r, 0x1i16), (&w, 0x4), (&e, 0x2)] {
             for fd in list {
-                polls.push(PollFd { fd: *fd as c_int, events: ev, revents: 0 });
+                polls.push(PollFd {
+                    fd: *fd as c_int,
+                    events: ev,
+                    revents: 0,
+                });
             }
         }
-        let timeout = if tv.is_null() { -1 } else { (*tv).max(0) * 1000 + (*tv.add(1)).max(0) / 1000 };
+        let timeout = if tv.is_null() {
+            -1
+        } else {
+            (*tv).max(0) * 1000 + (*tv.add(1)).max(0) / 1000
+        };
         let rc = poll(polls.as_mut_ptr(), polls.len() as u64, timeout);
         if rc < 0 {
             return fail_errno(SOCKET_ERROR);
         }
-        let ready = |fd: usize, mask: i16| polls.iter().any(|p| p.fd == fd as c_int && p.revents & mask != 0);
-        let rr: Vec<usize> = r.iter().copied().filter(|f| ready(*f, 0x1 | 0x10 | 0x8)).collect();
+        let ready = |fd: usize, mask: i16| {
+            polls
+                .iter()
+                .any(|p| p.fd == fd as c_int && p.revents & mask != 0)
+        };
+        let rr: Vec<usize> = r
+            .iter()
+            .copied()
+            .filter(|f| ready(*f, 0x1 | 0x10 | 0x8))
+            .collect();
         let ww: Vec<usize> = w.iter().copied().filter(|f| ready(*f, 0x4 | 0x8)).collect();
         let ee: Vec<usize> = e.iter().copied().filter(|f| ready(*f, 0x2)).collect();
         fdset_write(rd, &rr);
@@ -36308,7 +39661,10 @@ extern "win64" fn wsa_poll(fds: *mut u8, n: u32, timeout: i32) -> i32 {
             return fail_errno(SOCKET_ERROR);
         }
         for (i, p) in polls.iter().enumerate() {
-            core::ptr::write_unaligned(fds.add(i * 16 + 10) as *mut i16, linux_poll_to_win(p.revents));
+            core::ptr::write_unaligned(
+                fds.add(i * 16 + 10) as *mut i16,
+                linux_poll_to_win(p.revents),
+            );
         }
         rc
     }
@@ -36326,7 +39682,15 @@ unsafe fn wsabufs(bufs: *const u8, n: u32) -> Vec<IoVec> {
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn wsa_send(s: usize, bufs: *const u8, n: u32, sent: *mut u32, _flags: u32, ov: *mut c_void, _cr: usize) -> i32 {
+extern "win64" fn wsa_send(
+    s: usize,
+    bufs: *const u8,
+    n: u32,
+    sent: *mut u32,
+    _flags: u32,
+    ov: *mut c_void,
+    _cr: usize,
+) -> i32 {
     if !ov.is_null() {
         nt::set_last_error(10045);
         return SOCKET_ERROR;
@@ -36343,7 +39707,15 @@ extern "win64" fn wsa_send(s: usize, bufs: *const u8, n: u32, sent: *mut u32, _f
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn wsa_recv(s: usize, bufs: *const u8, n: u32, got: *mut u32, flags: *mut u32, ov: *mut c_void, _cr: usize) -> i32 {
+extern "win64" fn wsa_recv(
+    s: usize,
+    bufs: *const u8,
+    n: u32,
+    got: *mut u32,
+    flags: *mut u32,
+    ov: *mut c_void,
+    _cr: usize,
+) -> i32 {
     if !ov.is_null() {
         nt::set_last_error(10045);
         return SOCKET_ERROR;
@@ -36406,7 +39778,11 @@ unsafe fn convert_addrinfo(mut src: *mut LinuxAddrInfo) -> *mut u8 {
     let mut tail: *mut u8 = core::ptr::null_mut();
     while !src.is_null() {
         let s = &*src;
-        let canon = if s.canonname.is_null() { Vec::new() } else { CStr::from_ptr(s.canonname).to_bytes_with_nul().to_vec() };
+        let canon = if s.canonname.is_null() {
+            Vec::new()
+        } else {
+            CStr::from_ptr(s.canonname).to_bytes_with_nul().to_vec()
+        };
         let size = 48 + s.addrlen as usize + canon.len();
         let node = heap_alloc(0, 8, size) as *mut u8;
         core::ptr::write_unaligned(node as *mut i32, s.flags);
@@ -36453,14 +39829,20 @@ unsafe fn hints_from_win(h: *const u8) -> Option<LinuxAddrInfo> {
     })
 }
 
-fn getaddrinfo_impl(node: Option<CString>, service: Option<CString>, hints: *const u8, out: *mut *mut u8) -> i32 {
+fn getaddrinfo_impl(
+    node: Option<CString>,
+    service: Option<CString>,
+    hints: *const u8,
+    out: *mut *mut u8,
+) -> i32 {
     unsafe {
         let h = hints_from_win(hints);
         let mut res: *mut LinuxAddrInfo = core::ptr::null_mut();
         let rc = getaddrinfo(
             node.as_ref().map_or(core::ptr::null(), |c| c.as_ptr()),
             service.as_ref().map_or(core::ptr::null(), |c| c.as_ptr()),
-            h.as_ref().map_or(core::ptr::null(), |x| x as *const LinuxAddrInfo),
+            h.as_ref()
+                .map_or(core::ptr::null(), |x| x as *const LinuxAddrInfo),
             &mut res,
         );
         if rc != 0 {
@@ -36474,16 +39856,28 @@ fn getaddrinfo_impl(node: Option<CString>, service: Option<CString>, hints: *con
     0
 }
 
-extern "win64" fn ws_getaddrinfo(node: *const c_char, service: *const c_char, hints: *const u8, out: *mut *mut u8) -> i32 {
+extern "win64" fn ws_getaddrinfo(
+    node: *const c_char,
+    service: *const c_char,
+    hints: *const u8,
+    out: *mut *mut u8,
+) -> i32 {
     let n = (!node.is_null()).then(|| unsafe { CStr::from_ptr(node) }.to_owned());
     let s = (!service.is_null()).then(|| unsafe { CStr::from_ptr(service) }.to_owned());
     getaddrinfo_impl(n, s, hints, out)
 }
 
 /// GetAddrInfoW returns ADDRINFOW nodes: same layout with a wide canonical name.
-extern "win64" fn ws_getaddrinfo_w(node: *const u16, service: *const u16, hints: *const u8, out: *mut *mut u8) -> i32 {
-    let n = (!node.is_null()).then(|| CString::new(unsafe { wide_ptr_to_string(node) }).unwrap_or_default());
-    let s = (!service.is_null()).then(|| CString::new(unsafe { wide_ptr_to_string(service) }).unwrap_or_default());
+extern "win64" fn ws_getaddrinfo_w(
+    node: *const u16,
+    service: *const u16,
+    hints: *const u8,
+    out: *mut *mut u8,
+) -> i32 {
+    let n = (!node.is_null())
+        .then(|| CString::new(unsafe { wide_ptr_to_string(node) }).unwrap_or_default());
+    let s = (!service.is_null())
+        .then(|| CString::new(unsafe { wide_ptr_to_string(service) }).unwrap_or_default());
     let rc = getaddrinfo_impl(n, s, hints, out);
     if rc == 0 {
         // Replace narrow canonical names with wide copies.
@@ -36533,9 +39927,27 @@ fn ni_flags_to_linux(f: i32) -> i32 {
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn ws_getnameinfo(sa: *const u8, salen: i32, host: *mut c_char, hostlen: u32, serv: *mut c_char, servlen: u32, flags: i32) -> i32 {
+extern "win64" fn ws_getnameinfo(
+    sa: *const u8,
+    salen: i32,
+    host: *mut c_char,
+    hostlen: u32,
+    serv: *mut c_char,
+    servlen: u32,
+    flags: i32,
+) -> i32 {
     let a = unsafe { sockaddr_in(sa, salen) };
-    let rc = unsafe { getnameinfo(a.as_ptr(), a.len() as u32, host, hostlen, serv, servlen, ni_flags_to_linux(flags)) };
+    let rc = unsafe {
+        getnameinfo(
+            a.as_ptr(),
+            a.len() as u32,
+            host,
+            hostlen,
+            serv,
+            servlen,
+            ni_flags_to_linux(flags),
+        )
+    };
     if rc != 0 {
         let e = eai_to_wsa(rc);
         nt::set_last_error(e);
@@ -36559,7 +39971,10 @@ extern "win64" fn ws_gethostbyname(name: *const c_char) -> *mut u8 {
         let mut addrs: Vec<Vec<u8>> = Vec::new();
         let mut i = 0;
         while !(*he.addr_list.add(i)).is_null() {
-            addrs.push(core::slice::from_raw_parts(*he.addr_list.add(i) as *const u8, he.length as usize).to_vec());
+            addrs.push(
+                core::slice::from_raw_parts(*he.addr_list.add(i) as *const u8, he.length as usize)
+                    .to_vec(),
+            );
             i += 1;
         }
         let hname = CStr::from_ptr(he.name).to_bytes_with_nul().to_vec();
@@ -36614,7 +40029,12 @@ extern "win64" fn ws_inet_pton(af: i32, src: *const c_char, dst: *mut c_void) ->
     unsafe { inet_pton(af_to_linux(af), src, dst) }
 }
 
-extern "win64" fn ws_inet_ntop(af: i32, src: *const c_void, dst: *mut c_char, size: usize) -> *const c_char {
+extern "win64" fn ws_inet_ntop(
+    af: i32,
+    src: *const c_void,
+    dst: *mut c_char,
+    size: usize,
+) -> *const c_char {
     unsafe { inet_ntop(af_to_linux(af), src, dst, size as u32) }
 }
 
@@ -36671,7 +40091,8 @@ pub fn resolve(name: &str) -> Option<usize> {
         "inet_ntop" | "InetNtopA" => a!(ws_inet_ntop),
         "htons" | "ntohs" => a!(ws_htons),
         "htonl" | "ntohl" => a!(ws_htonl),
-        "getservbyname" | "getservbyport" | "getprotobyname" | "getprotobynumber" | "gethostbyaddr" => a!(ws_null_ptr),
+        "getservbyname" | "getservbyport" | "getprotobyname" | "getprotobynumber"
+        | "gethostbyaddr" => a!(ws_null_ptr),
         _ => return None,
     })
 }

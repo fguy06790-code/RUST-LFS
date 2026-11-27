@@ -153,7 +153,7 @@ UUID=${EFI_UUID}   /boot/efi  vfat  umask=0077        0 2
 EOF
 
     # Locate installed kernel image inside /boot
-    _vmlinuz="$(ls -1 "${IMG_MNT}"/boot/vmlinuz* 2>/dev/null | head -n1 || true)"
+    _vmlinuz="$(find "${IMG_MNT}/boot" -maxdepth 1 -name 'vmlinuz*' 2>/dev/null | sort -V | tail -n1)"
     if [ -z "${_vmlinuz}" ]; then
         warn "No /boot/vmlinuz* kernel found inside ${IMG_MNT}/boot."
         warn "Compile and install your Linux kernel in ${LFS}/usr/src/linux before booting this image."
@@ -163,7 +163,7 @@ EOF
     fi
 
     _initrd_line=""
-    _initrd="$(ls -1 "${IMG_MNT}"/boot/initr* 2>/dev/null | head -n1 || true)"
+    _initrd="$(find "${IMG_MNT}/boot" -maxdepth 1 -name 'initr*' 2>/dev/null | sort -V | tail -n1)"
     if [ -n "${_initrd}" ]; then
         _initrd_line="    initrd /boot/$(basename "${_initrd}")"
     fi
@@ -375,10 +375,10 @@ make_live_iso() {
         -comp zstd -Xcompression-level 19 -noappend \
         -e sources blfs_root jhalfs dev proc sys run tmp var/tmp
 
-    _vmlinuz="$(ls -1 "${LFS}"/boot/vmlinuz* 2>/dev/null | head -n1 || true)"
+    _vmlinuz="$(find "${LFS}/boot" -maxdepth 1 -name 'vmlinuz*' 2>/dev/null | sort -V | tail -n1)"
     [ -n "${_vmlinuz}" ] || die "No kernel /boot/vmlinuz* found in ${LFS}/boot; build the kernel first."
     cp -v "${_vmlinuz}" "${_iso_dir}/boot/vmlinuz"
-    _initrd="$(ls -1 "${LFS}"/boot/initr* 2>/dev/null | head -n1 || true)"
+    _initrd="$(find "${LFS}/boot" -maxdepth 1 -name 'initr*' 2>/dev/null | sort -V | tail -n1)"
     if [ -n "${_initrd}" ]; then
         cp -v "${_initrd}" "${_iso_dir}/boot/initrd.img"
     else

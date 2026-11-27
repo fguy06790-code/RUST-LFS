@@ -412,19 +412,19 @@ extern "win64" fn char_prev_a(start: *const u8, p: *const u8) -> *const u8 {
 }
 
 extern "win64" fn is_char_alpha(c: u32) -> i32 {
-    char::from_u32(c & 0xFFFF).map_or(false, |ch| ch.is_alphabetic()) as i32
+    char::from_u32(c & 0xFFFF).is_some_and(|ch| ch.is_alphabetic()) as i32
 }
 
 extern "win64" fn is_char_alnum(c: u32) -> i32 {
-    char::from_u32(c & 0xFFFF).map_or(false, |ch| ch.is_alphanumeric()) as i32
+    char::from_u32(c & 0xFFFF).is_some_and(|ch| ch.is_alphanumeric()) as i32
 }
 
 extern "win64" fn is_char_upper(c: u32) -> i32 {
-    char::from_u32(c & 0xFFFF).map_or(false, |ch| ch.is_uppercase()) as i32
+    char::from_u32(c & 0xFFFF).is_some_and(|ch| ch.is_uppercase()) as i32
 }
 
 extern "win64" fn is_char_lower(c: u32) -> i32 {
-    char::from_u32(c & 0xFFFF).map_or(false, |ch| ch.is_lowercase()) as i32
+    char::from_u32(c & 0xFFFF).is_some_and(|ch| ch.is_lowercase()) as i32
 }
 
 extern "win64" fn wsprintf_a(args: *const u64) -> u64 {
@@ -524,7 +524,7 @@ extern "win64" fn char_to_oem_a(src: *const c_char, dst: *mut c_char) -> i32 {
         return 0;
     }
     unsafe {
-        if src as usize != dst as usize {
+        if !std::ptr::eq(src, dst) {
             let n = CStr::from_ptr(src).to_bytes_with_nul().len();
             core::ptr::copy(src, dst, n);
         }

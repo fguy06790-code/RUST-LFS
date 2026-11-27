@@ -6,12 +6,14 @@
 #
 # The Windows catalog is Microsoft's public winget index (the same one `winget` uses),
 # cached in ~/.cache/seal-store for a week. Nothing here needs an account or a token.
+import hashlib
 import json
 import os
 import re
 import sqlite3
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -28,6 +30,20 @@ def fetch(url, data=None, headers=None, timeout=30):
     req = urllib.request.Request(url, data=data, headers=h)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
+
+
+def download(url, dest, timeout=600):
+    """Streams url into dest (via dest.part); returns the SHA-256 of what was written."""
+    sha = hashlib.sha256()
+    req = urllib.request.Request(url, headers=UA)
+    with urllib.request.urlopen(req, timeout=timeout) as r, open(dest + ".part", "wb") as f:
+        while True:
+            chunk = r.read(1 << 20)
+            if not chunk:
+                break
+            sha.update(chunk)
+            f.write(chunk)
+    return sha.hexdigest()
 
 
 def flathub_search(query):
@@ -113,25 +129,46 @@ def winget_get(pkg_id, out_dir):
     real_id, (name, ver, pathpart) = next(iter(best.items()))
     rel = manifest_path(db, pathpart)
     text = fetch(f"{WINGET_CDN}/{rel}").decode("utf-8", "replace")
-    # Minimal YAML reading: each installer block has Architecture and InstallerUrl.
+    # Minimal YAML reading: each installer block lists Architecture, InstallerUrl and
+    # InstallerSha256 (in any order); a new "- " list item starts the next block.
     installers = []
-    arch = None
+    cur = {}
     for line in text.splitlines():
-        s = line.strip().lstrip("- ").strip()
-        if s.startswith("Architecture:"):
-            arch = s.split(":", 1)[1].strip()
-        elif s.startswith("InstallerUrl:"):
-            installers.append((arch, s.split(":", 1)[1].strip().strip("'\"")))
+        stripped = line.strip()
+        s = stripped.lstrip("- ").strip()
+        key, _, value = s.partition(":")
+        value = value.strip().strip("'\"")
+        if stripped.startswith("- ") and cur.get("url"):
+            installers.append(cur)
+            cur = {"arch": cur.get("arch")}  # an Architecture set above applies to later items
+        if key == "Architecture":
+            cur["arch"] = value
+        elif key == "InstallerUrl":
+            cur["url"] = value
+        elif key == "InstallerSha256":
+            cur["sha256"] = value.lower()
+    if cur.get("url"):
+        installers.append(cur)
     if not installers:
         sys.exit(f"{name} {ver}: the catalog lists no direct download")
-    pick = next((u for a, u in installers if a == "x64"), None) or \
-        next((u for a, u in installers if a in (None, "neutral")), None) or installers[0][1]
+    pick = next((i for i in installers if i.get("arch") == "x64"), None) or \
+        next((i for i in installers if i.get("arch") in (None, "neutral")), None) or installers[0]
+    url = pick["url"]
     os.makedirs(out_dir, exist_ok=True)
-    fname = os.path.basename(urllib.parse.urlparse(pick).path) or f"{real_id}-{ver}.exe"
+    fname = os.path.basename(urllib.parse.urlparse(url).path)
+    if fname in ("", ".", ".."):
+        fname = f"{real_id}-{ver}.exe"
     dest = os.path.join(out_dir, fname)
-    print(f"Downloading {name} {ver} from {urllib.parse.urlparse(pick).netloc} ...", file=sys.stderr)
-    with open(dest + ".part", "wb") as f:
-        f.write(fetch(pick, timeout=600))
+    print(f"Downloading {name} {ver} from {urllib.parse.urlparse(url).netloc} ...", file=sys.stderr)
+    got = download(url, dest)
+    want = pick.get("sha256")
+    if want and got != want:
+        os.remove(dest + ".part")
+        sys.exit(f"{name}: the download does not match the catalog's checksum (damaged or changed); "
+                 "nothing was saved. Try again later.")
+    if not want:
+        print("(the catalog lists no checksum for this download, so it could not be verified)",
+              file=sys.stderr)
     os.replace(dest + ".part", dest)
     print(dest)
 

@@ -4,7 +4,7 @@
 use std::env;
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
 const VERSION: &str = "0.2.0";
@@ -308,29 +308,21 @@ fn cmd_display(args: &[String]) -> i32 {
             1
         }
         "brightness" => {
+            let backlights = backlight_devices();
             if args.len() < 2 {
-                // Show backlight status
-                if let Ok(entries) = fs::read_dir("/sys/class/backlight") {
-                    for e in entries.flatten() {
-                        let cur = fs::read_to_string(e.path().join("brightness"))
-                            .ok()
-                            .and_then(|s| s.trim().parse::<u64>().ok())
-                            .unwrap_or(0);
-                        let max = fs::read_to_string(e.path().join("max_brightness"))
-                            .ok()
-                            .and_then(|s| s.trim().parse::<u64>().ok())
-                            .unwrap_or(1)
-                            .max(1);
-                        println!(
-                            "  Backlight {}: {}% ({}/{})",
-                            e.file_name().to_string_lossy(),
-                            cur * 100 / max,
-                            cur,
-                            max
-                        );
-                    }
-                } else {
+                if backlights.is_empty() {
                     println!("  No laptop backlight sysfs device found.");
+                }
+                for dev in &backlights {
+                    let cur = read_u64(&dev.join("brightness")).unwrap_or(0);
+                    let max = read_u64(&dev.join("max_brightness")).unwrap_or(1).max(1);
+                    println!(
+                        "  Backlight {}: {}% ({}/{})",
+                        dev.file_name().unwrap_or_default().to_string_lossy(),
+                        cur * 100 / max,
+                        cur,
+                        max
+                    );
                 }
                 return 0;
             }
@@ -345,24 +337,25 @@ fn cmd_display(args: &[String]) -> i32 {
                 let arg = format!("{}%", pct);
                 return run_cmd("brightnessctl", &["set", &arg]);
             }
-            if let Ok(entries) = fs::read_dir("/sys/class/backlight") {
-                for e in entries.flatten() {
-                    let max = fs::read_to_string(e.path().join("max_brightness"))
-                        .ok()
-                        .and_then(|s| s.trim().parse::<u64>().ok())
-                        .unwrap_or(100);
-                    let target = (max * pct) / 100;
-                    let p = e.path().join("brightness");
-                    if !write_root(&p.to_string_lossy(), &format!("{}\n", target)) {
-                        eprintln!("seal-settings: failed setting brightness (try sudo)");
-                        return 1;
-                    }
-                    println!("Brightness set to {}%", pct);
-                    return 0;
-                }
+            if backlights.is_empty() {
+                eprintln!("seal-settings: no adjustable backlight found.");
+                return 1;
             }
-            eprintln!("seal-settings: no adjustable backlight found.");
-            1
+            // Some laptops list more than one device (e.g. acpi_video0 and intel_backlight)
+            // and only one of them changes the screen, so set them all.
+            let mut set_any = false;
+            for dev in &backlights {
+                let max = read_u64(&dev.join("max_brightness")).unwrap_or(100);
+                let target = max * pct / 100;
+                let p = dev.join("brightness");
+                set_any |= write_root(&p.to_string_lossy(), &format!("{}\n", target));
+            }
+            if !set_any {
+                eprintln!("seal-settings: failed setting brightness (try sudo)");
+                return 1;
+            }
+            println!("Brightness set to {}%", pct);
+            0
         }
         "nightlight" => {
             let state = args.get(1).map(|s| s.as_str()).unwrap_or("toggle");
@@ -703,12 +696,24 @@ fn cmd_power(args: &[String]) -> i32 {
 // ---------------------------------------------------------------------------
 
 fn find_qdbus() -> Option<&'static str> {
-    for c in &["/opt/qt6/bin/qdbus", "qdbus6", "qdbus", "qdbus-qt5"] {
-        if Path::new(c).is_file() || has_cmd(c) {
-            return Some(c);
-        }
-    }
-    None
+    ["/opt/qt6/bin/qdbus", "qdbus6", "qdbus", "qdbus-qt5"]
+        .iter()
+        .find(|&c| Path::new(c).is_file() || has_cmd(c))
+        .copied()
+}
+
+/// The laptop backlight devices under /sys/class/backlight, in name order.
+fn backlight_devices() -> Vec<PathBuf> {
+    let mut devs: Vec<PathBuf> = fs::read_dir("/sys/class/backlight")
+        .map(|entries| entries.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    devs.sort();
+    devs
+}
+
+/// A number stored in a sysfs-style file.
+fn read_u64(path: &Path) -> Option<u64> {
+    fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
 fn eval_plasma_js(js: &str) -> i32 {
@@ -1206,16 +1211,14 @@ fn cmd_system(args: &[String]) -> i32 {
 // ---------------------------------------------------------------------------
 
 fn find_sealboot_conf() -> Option<&'static str> {
-    for p in &[
+    [
         "/boot/efi/EFI/SealBoot/sealboot.conf",
         "/efi/EFI/SealBoot/sealboot.conf",
         "/boot/EFI/SealBoot/sealboot.conf",
-    ] {
-        if Path::new(p).is_file() {
-            return Some(p);
-        }
-    }
-    None
+    ]
+    .iter()
+    .find(|&p| Path::new(p).is_file())
+    .copied()
 }
 
 fn is_root() -> bool {

@@ -140,8 +140,7 @@ fn draw_menu(
         "========================================================\n\n",
     );
 
-    for i in 0..cfg.count {
-        let entry = &cfg.entries[i];
+    for (i, entry) in cfg.entries.iter().take(cfg.count).enumerate() {
         unsafe {
             ((*con_out).set_cursor_position)(con_out, 3, 6 + i * 2);
             if i == selected {
@@ -170,7 +169,7 @@ fn draw_menu(
 
     draw_countdown(con_out, 10 + cfg.count * 2, countdown);
 
-    // Render Seal Linux hexagonal crystal emblem in top-right UEFI framebuffer
+    // Draw the Seal Linux crest in the top-right corner of the framebuffer
     gop::draw_seal_crest(bs);
 }
 
@@ -269,8 +268,12 @@ fn boot_efi_entry(
     start_st
 }
 
+/// UEFI entry point.
+///
+/// # Safety
+/// Called only by the firmware, with a valid image handle and system table.
 #[no_mangle]
-pub extern "efiapi" fn efi_main(
+pub unsafe extern "efiapi" fn efi_main(
     image_handle: EfiHandle,
     system_table: *mut EfiSystemTable,
 ) -> EfiStatus {

@@ -15,7 +15,6 @@ Combines:
 
 import os
 import stat
-import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT_PATH = os.path.join(ROOT, "build-lfs-plasma-all-in-one.sh")

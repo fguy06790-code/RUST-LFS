@@ -76,6 +76,8 @@ EOF
 
 verify_plasma_prereqs() {
     log "Verifying required libraries & headers inside ${LFS} before building KF6 / Plasma 6..."
+    # Single quotes on purpose: the script expands its variables inside the chroot.
+    # shellcheck disable=SC2016
     lfs_chroot '
         set -eu
         for pc in pam dbus-1 wayland-client libdrm gbm egl xkbcommon libinput pipewire-0.3 Qt6Core Qt6WaylandClient; do

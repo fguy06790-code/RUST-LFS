@@ -880,7 +880,11 @@ fn format_picture(pic: &str, st: &[u16; 8], date: bool) -> String {
             },
             ('g', true) => out.push_str("A.D."),
             ('h', false) => {
-                let h = if st[4] % 12 == 0 { 12 } else { st[4] % 12 };
+                let h = if st[4].is_multiple_of(12) {
+                    12
+                } else {
+                    st[4] % 12
+                };
                 out.push_str(&if n == 1 {
                     h.to_string()
                 } else {

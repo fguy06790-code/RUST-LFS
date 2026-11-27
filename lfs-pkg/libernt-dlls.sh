@@ -137,7 +137,7 @@ raise SystemExit("no LiberNT amd64 release archive found")
     fi
 
     # Extract any reactos.cab archives containing system32 DLLs
-    for cab in $(find "${WORK}/unpacked" "${WORK}/iso" -iname '*.cab' 2>/dev/null); do
+    find "${WORK}/unpacked" "${WORK}/iso" -iname '*.cab' 2>/dev/null | while IFS= read -r cab; do
         log "Extracting CAB: $(basename "${cab}")"
         if command -v cabextract >/dev/null 2>&1; then
             cabextract -q -d "${WORK}/cab" "${cab}" || true

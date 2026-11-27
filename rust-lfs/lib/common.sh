@@ -83,7 +83,7 @@ cargo_build_release() {
     require_cmd cargo rustc
 
     (
-        cd "${_cbr_dir}"
+        cd "${_cbr_dir}" || exit 1
         if [ "${OFFLINE}" = "1" ]; then
             if [ -d vendor ] && [ ! -f .cargo/config.toml ]; then
                 cargo build --release --offline --locked -j "${JOBS}" "$@"
@@ -105,7 +105,7 @@ cargo_vendor_repo() {
     fi
     require_cmd cargo
     (
-        cd "${_cvr_dir}"
+        cd "${_cvr_dir}" || exit 1
         mkdir -p .cargo
         cargo vendor vendor > .cargo/config.toml
     )

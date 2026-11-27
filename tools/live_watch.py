@@ -20,9 +20,7 @@ import os
 import pty
 import re
 import select
-import shutil
 import signal
-import struct
 import sys
 import termios
 import time

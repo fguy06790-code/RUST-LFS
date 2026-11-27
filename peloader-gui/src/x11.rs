@@ -22,15 +22,9 @@ pub const EXPOSURE_MASK: c_long = 1 << 15;
 pub const STRUCTURE_NOTIFY_MASK: c_long = 1 << 17;
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct XEvent {
     pub raw: [c_long; 24],
-}
-
-impl Default for XEvent {
-    fn default() -> Self {
-        Self { raw: [0; 24] }
-    }
 }
 
 impl XEvent {

@@ -178,7 +178,7 @@ impl InstallConfig {
 
     /// True once the installer knows what password to give the user account.
     pub fn has_password(&self) -> bool {
-        self.password.as_deref().map_or(false, |p| !p.is_empty()) || !self.password_hash.is_empty()
+        self.password.as_deref().is_some_and(|p| !p.is_empty()) || !self.password_hash.is_empty()
     }
 
     /// Copy of this config that is safe to leave on the installed system (no secrets).

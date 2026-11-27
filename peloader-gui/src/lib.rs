@@ -246,13 +246,22 @@ pub extern "C" fn peloader_gui_set_trace(enabled: c_int) {
     TRACE.store(enabled != 0, Ordering::Relaxed);
 }
 
+/// Address of the GUI function `func_name` exported by `dll_name`, or 0 if this plugin
+/// does not provide it.
+///
+/// # Safety
+/// Both arguments must be null or point to NUL-terminated strings (peloader passes
+/// C string literals and names read from the program's import table).
 #[no_mangle]
-pub extern "C" fn peloader_gui_resolve(dll_name: *const c_char, func_name: *const c_char) -> usize {
+pub unsafe extern "C" fn peloader_gui_resolve(
+    dll_name: *const c_char,
+    func_name: *const c_char,
+) -> usize {
     if dll_name.is_null() || func_name.is_null() {
         return 0;
     }
-    let dll = unsafe { read_cstr(dll_name) }.to_ascii_lowercase();
-    let func = unsafe { read_cstr(func_name) };
+    let dll = read_cstr(dll_name).to_ascii_lowercase();
+    let func = read_cstr(func_name);
 
     match dll.as_str() {
         "user32" => match func.as_str() {

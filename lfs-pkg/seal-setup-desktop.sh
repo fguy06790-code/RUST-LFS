@@ -150,7 +150,8 @@ if [ -n "$GRUB_DISK" ]; then
 fi
 echo "grub-efi-amd64 grub2/force_efi_extra_removable boolean true" | debconf-set-selections
 echo "grub-efi-amd64 grub2/update_nvram boolean false" | debconf-set-selections
-# shellcheck disable=SC2046
+# Package lists are split into words on purpose.
+# shellcheck disable=SC2046,SC2086
 $APT install --no-install-recommends $(available $BASE) || die "base packages failed to install"
 
 # ---------------------------------------------------------------------------------------------
@@ -188,20 +189,24 @@ else
     PKGS="$DESKTOP_LITE $STORE"
     [ "$PROFILE" = "plasma-full" ] && PKGS="$PKGS $DESKTOP_FULL"
     # One apt run for the desktop and the store: one download, one unpack, one configure pass.
-    # shellcheck disable=SC2046
+    # shellcheck disable=SC2046,SC2086
     $APT install --no-install-recommends $(available $PKGS) || die "KDE Plasma failed to install. Run: sudo seal-setup-desktop"
 fi
 
 # ---------------------------------------------------------------------------------------------
 step "Setting up the Seal Store (Flatpak + Flathub + Discover)"
 if command -v flatpak >/dev/null 2>&1; then
-    flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo \
-        && info "Flathub added (seal-store install <app> or the Seal Store window)" \
-        || warn "could not add Flathub now; run later: sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo"
+    if flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo; then
+        info "Flathub added (seal-store install <app> or the Seal Store window)"
+    else
+        warn "could not add Flathub now; run later: sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo"
+    fi
     # The store window needs the Flathub catalog; users cannot download the system copy themselves.
-    flatpak update --appstream -y --noninteractive >/dev/null 2>&1 \
-        && info "Flathub app catalog downloaded" \
-        || warn "Flathub catalog not downloaded yet (the Seal Store fetches it on first start)"
+    if flatpak update --appstream -y --noninteractive >/dev/null 2>&1; then
+        info "Flathub app catalog downloaded"
+    else
+        warn "Flathub catalog not downloaded yet (the Seal Store fetches it on first start)"
+    fi
 fi
 # Debian's app catalog (DEP-11) is only downloaded once the appstream package is installed,
 # so refresh the package lists again; without it the store window shows no apps.
@@ -309,10 +314,12 @@ if [ "$WITH_WINDOWS" = "1" ]; then
     if [ -n "${WINE32:-}" ] && ! dpkg --print-foreign-architectures | grep -qx i386; then
         dpkg --add-architecture i386 && $APT update >/dev/null 2>&1
     fi
-    # shellcheck disable=SC2046
-    $APT install --no-install-recommends $(available $WINE_PKGS) \
-        && info "Wine installed ($(wine --version 2>/dev/null))" \
-        || warn "Wine failed to install; 32-bit and some Windows programs will not open (retry: seal-store install wine)"
+    # shellcheck disable=SC2046,SC2086
+    if $APT install --no-install-recommends $(available $WINE_PKGS); then
+        info "Wine installed ($(wine --version 2>/dev/null))"
+    else
+        warn "Wine failed to install; 32-bit and some Windows programs will not open (retry: seal-store install wine)"
+    fi
 fi
 if [ "$WITH_WINDOWS" = "1" ]; then
     # LiberNT DLLs: usually already on the ISO; otherwise downloaded here (3 tries), and the

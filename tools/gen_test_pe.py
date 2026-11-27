@@ -629,13 +629,11 @@ def validate_pe(path: str):
         ilt, _, _, name_rva, iat = struct.unpack_from("<IIIII", img, d)
         if ilt == 0 and name_rva == 0 and iat == 0:
             break
-        dll = cstr(name_rva)
         p = ilt
         while True:
             ent = struct.unpack_from("<Q", img, p)[0]
             if ent == 0:
                 break
-            _fn = cstr(ent + 2)
             imp_count += 1
             p += 8
         d += 20

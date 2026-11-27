@@ -2336,11 +2336,7 @@ extern "win64" fn crt_fread(buf: *mut u8, size: usize, n: usize, fp: usize) -> u
         s.rpos += k;
         got += k;
     }
-    if size == 0 {
-        0
-    } else {
-        got / size
-    }
+    got.checked_div(size).unwrap_or(0)
 }
 
 extern "win64" fn crt_fputc(c: i32, fp: usize) -> i32 {
@@ -4350,10 +4346,10 @@ mod tests {
     #[test]
     fn integer_parsing() {
         let mut end: *const u8 = core::ptr::null();
-        let s = b"  0x1Fz\0";
-        assert_eq!(crt_strtol(s.as_ptr(), &mut end, 0), 31);
+        let s = c"  0x1Fz";
+        assert_eq!(crt_strtol(s.as_ptr().cast(), &mut end, 0), 31);
         assert_eq!(unsafe { *end }, b'z');
-        assert_eq!(crt_atoi(b"-42\0".as_ptr()), -42);
-        assert_eq!(crt_strtod(b"3.25e2x\0".as_ptr(), &mut end), 325.0);
+        assert_eq!(crt_atoi(c"-42".as_ptr().cast()), -42);
+        assert_eq!(crt_strtod(c"3.25e2x".as_ptr().cast(), &mut end), 325.0);
     }
 }

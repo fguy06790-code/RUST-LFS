@@ -189,13 +189,13 @@ pub fn split_command_line(cmd: &str) -> Vec<String> {
                 i += 1;
             }
             if i < chars.len() && chars[i] == '"' {
-                cur.extend(std::iter::repeat('\\').take(n / 2));
+                cur.extend(std::iter::repeat_n('\\', n / 2));
                 if n % 2 == 1 {
                     cur.push('"');
                     i += 1;
                 }
             } else {
-                cur.extend(std::iter::repeat('\\').take(n));
+                cur.extend(std::iter::repeat_n('\\', n));
             }
             have_arg = true;
             continue;
@@ -231,16 +231,16 @@ pub fn quote_arg(arg: &str) -> String {
         if c == '\\' {
             backslashes += 1;
         } else if c == '"' {
-            out.extend(std::iter::repeat('\\').take(backslashes * 2 + 1));
+            out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
             out.push('"');
             backslashes = 0;
         } else {
-            out.extend(std::iter::repeat('\\').take(backslashes));
+            out.extend(std::iter::repeat_n('\\', backslashes));
             out.push(c);
             backslashes = 0;
         }
     }
-    out.extend(std::iter::repeat('\\').take(backslashes * 2));
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
     out.push('"');
     out
 }

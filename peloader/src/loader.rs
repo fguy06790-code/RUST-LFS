@@ -69,6 +69,9 @@ enum ExportTarget {
     Forwarder(String, String),
 }
 
+/// A DLL's exports, by name and by ordinal.
+type ExportTables = (HashMap<String, ExportTarget>, HashMap<u16, ExportTarget>);
+
 fn trace_on() -> bool {
     TRACE.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -151,7 +154,7 @@ fn in_set(set: &Mutex<Option<HashSet<String>>>, key: &str) -> bool {
     set.lock()
         .unwrap()
         .as_ref()
-        .map_or(false, |s| s.contains(key))
+        .is_some_and(|s| s.contains(key))
 }
 
 pub fn find_dll_on_disk(dll_name: &str) -> Option<PathBuf> {
@@ -856,28 +859,28 @@ impl LoadedImage {
     }
 
     fn read_u16(&self, rva: usize) -> Result<u16, String> {
-        if rva.checked_add(2).map_or(true, |end| end > self.size) {
+        if rva.checked_add(2).is_none_or(|end| end > self.size) {
             return Err(format!("RVA 0x{:x} out of bounds for u16", rva));
         }
         unsafe { Ok(core::ptr::read_unaligned(self.base.add(rva) as *const u16)) }
     }
 
     fn read_u32(&self, rva: usize) -> Result<u32, String> {
-        if rva.checked_add(4).map_or(true, |end| end > self.size) {
+        if rva.checked_add(4).is_none_or(|end| end > self.size) {
             return Err(format!("RVA 0x{:x} out of bounds for u32", rva));
         }
         unsafe { Ok(core::ptr::read_unaligned(self.base.add(rva) as *const u32)) }
     }
 
     fn read_u64(&self, rva: usize) -> Result<u64, String> {
-        if rva.checked_add(8).map_or(true, |end| end > self.size) {
+        if rva.checked_add(8).is_none_or(|end| end > self.size) {
             return Err(format!("RVA 0x{:x} out of bounds for u64", rva));
         }
         unsafe { Ok(core::ptr::read_unaligned(self.base.add(rva) as *const u64)) }
     }
 
     fn write_u32(&self, rva: usize, val: u32) -> Result<(), String> {
-        if rva.checked_add(4).map_or(true, |end| end > self.size) {
+        if rva.checked_add(4).is_none_or(|end| end > self.size) {
             return Err(format!("RVA 0x{:x} out of bounds for u32 write", rva));
         }
         unsafe {
@@ -887,7 +890,7 @@ impl LoadedImage {
     }
 
     fn write_u64(&self, rva: usize, val: u64) -> Result<(), String> {
-        if rva.checked_add(8).map_or(true, |end| end > self.size) {
+        if rva.checked_add(8).is_none_or(|end| end > self.size) {
             return Err(format!("RVA 0x{:x} out of bounds for u64 write", rva));
         }
         unsafe {
@@ -913,11 +916,7 @@ impl LoadedImage {
         Err(format!("unterminated string at RVA 0x{:x}", rva))
     }
 
-    fn parse_exports(
-        &self,
-        pe: &PeFile,
-        trace: bool,
-    ) -> Result<(HashMap<String, ExportTarget>, HashMap<u16, ExportTarget>), String> {
+    fn parse_exports(&self, pe: &PeFile, trace: bool) -> Result<ExportTables, String> {
         let mut by_name = HashMap::new();
         let mut by_ord = HashMap::new();
         let dir = match pe.data_dir(IMAGE_DIRECTORY_ENTRY_EXPORT) {
@@ -1212,99 +1211,137 @@ impl LoadedImage {
     }
 }
 
-/// One line per imported DLL for `--info`: where it would come from.
-pub fn describe_imports(pe: &PeFile, raw: &[u8]) -> Vec<(String, String, usize)> {
-    let mut out = Vec::new();
-    let Some(dir) = pe.data_dir(IMAGE_DIRECTORY_ENTRY_IMPORT) else {
-        return out;
-    };
-    let rva_to_off = |rva: usize| -> Option<usize> {
-        pe.sections.iter().find_map(|s| {
+/// Reads a PE file straight from its bytes (file offsets, not a loaded image), for the
+/// `--info` and `--check` reports. Every read is bounds-checked, so malformed files only
+/// produce shorter answers.
+struct RawPe<'a> {
+    pe: &'a PeFile,
+    raw: &'a [u8],
+}
+
+/// One entry of the import directory.
+struct RawImport {
+    /// DLL name as written in the program.
+    dll: String,
+    /// File offset of the import lookup table (falls back to the address table).
+    thunks: Option<usize>,
+}
+
+impl<'a> RawPe<'a> {
+    fn new(pe: &'a PeFile, raw: &'a [u8]) -> Self {
+        Self { pe, raw }
+    }
+
+    /// File offset of `rva`, if a section maps it.
+    fn off(&self, rva: usize) -> Option<usize> {
+        self.pe.sections.iter().find_map(|s| {
             let va = s.virtual_address as usize;
             let size = (s.virtual_size as usize).max(s.size_of_raw_data as usize);
             (rva >= va && rva < va + size).then(|| rva - va + s.pointer_to_raw_data as usize)
         })
-    };
-    let u32_at = |off: usize| {
-        raw.get(off..off + 4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    };
-    let mut d = match rva_to_off(dir.virtual_address as usize) {
-        Some(o) => o,
-        None => return out,
-    };
-    loop {
-        let (Some(oft), Some(name_rva), Some(ft)) = (u32_at(d), u32_at(d + 12), u32_at(d + 16))
-        else {
-            break;
-        };
-        if oft == 0 && name_rva == 0 && ft == 0 {
-            break;
-        }
-        let name = rva_to_off(name_rva as usize)
-            .and_then(|o| raw.get(o..))
-            .map(|b| {
-                String::from_utf8_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)])
-                    .into_owned()
-            })
-            .unwrap_or_default();
-        let mut count = 0;
-        if let Some(mut t) = rva_to_off(if oft != 0 { oft } else { ft } as usize) {
-            while raw
-                .get(t..t + 8)
-                .map_or(false, |b| b.iter().any(|x| *x != 0))
-            {
-                count += 1;
-                t += 8;
-            }
-        }
-        let key = normalize_dll_key(&name);
-        let kind = win32::dll_kind(key.trim_end_matches(".dll"));
-        let source = match kind {
-            k if win32::always_builtin(k) => "built-in".to_string(),
-            _ => match find_dll_on_disk(&name).or_else(|| find_dll_on_disk(&key)) {
-                Some(p) if !in_set(&FORCE_BUILTIN, &key) => format!("native {}", p.display()),
-                _ if kind == DllKind::Crt => "built-in (no native DLL found)".to_string(),
-                _ => "MISSING".to_string(),
-            },
-        };
-        out.push((name, source, count));
-        d += 20;
     }
-    out
+
+    fn u32_at(&self, off: usize) -> Option<u32> {
+        let b = self.raw.get(off..off.checked_add(4)?)?;
+        Some(u32::from_le_bytes(b.try_into().ok()?))
+    }
+
+    fn u64_at(&self, off: usize) -> Option<u64> {
+        let b = self.raw.get(off..off.checked_add(8)?)?;
+        Some(u64::from_le_bytes(b.try_into().ok()?))
+    }
+
+    /// The NUL-terminated string at file offset `off` (to the end of the file if unterminated).
+    fn cstr_at(&self, off: usize) -> String {
+        let Some(b) = self.raw.get(off..) else {
+            return String::new();
+        };
+        let end = b.iter().position(|c| *c == 0).unwrap_or(b.len());
+        String::from_utf8_lossy(&b[..end]).into_owned()
+    }
+
+    /// The string at `rva`, or an empty string if no section maps it.
+    fn cstr_at_rva(&self, rva: usize) -> String {
+        self.off(rva).map(|o| self.cstr_at(o)).unwrap_or_default()
+    }
+
+    /// The program's import directory, in file order.
+    fn imports(&self) -> Vec<RawImport> {
+        let mut out = Vec::new();
+        let Some(mut d) = self
+            .pe
+            .data_dir(IMAGE_DIRECTORY_ENTRY_IMPORT)
+            .and_then(|dir| self.off(dir.virtual_address as usize))
+        else {
+            return out;
+        };
+        // Each descriptor is 20 bytes: lookup table, time stamp, forwarder chain, name, address table.
+        while let (Some(oft), Some(name_rva), Some(ft)) =
+            (self.u32_at(d), self.u32_at(d + 12), self.u32_at(d + 16))
+        {
+            if oft == 0 && name_rva == 0 && ft == 0 {
+                break;
+            }
+            out.push(RawImport {
+                dll: self.cstr_at_rva(name_rva as usize),
+                thunks: self.off(if oft != 0 { oft } else { ft } as usize),
+            });
+            d += 20;
+        }
+        out
+    }
+
+    /// The 64-bit thunks of one import table, up to the terminating zero.
+    fn thunks(&self, start: Option<usize>) -> Vec<u64> {
+        let Some(mut t) = start else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        while let Some(entry) = self.u64_at(t).filter(|e| *e != 0) {
+            out.push(entry);
+            t += 8;
+        }
+        out
+    }
+}
+
+/// One line per imported DLL for `--info`: where it would come from.
+pub fn describe_imports(pe: &PeFile, raw: &[u8]) -> Vec<(String, String, usize)> {
+    let view = RawPe::new(pe, raw);
+    view.imports()
+        .into_iter()
+        .map(|imp| {
+            let count = view.thunks(imp.thunks).len();
+            let key = normalize_dll_key(&imp.dll);
+            let kind = win32::dll_kind(key.trim_end_matches(".dll"));
+            let source = match kind {
+                k if win32::always_builtin(k) => "built-in".to_string(),
+                _ => match find_dll_on_disk(&imp.dll).or_else(|| find_dll_on_disk(&key)) {
+                    Some(p) if !in_set(&FORCE_BUILTIN, &key) => format!("native {}", p.display()),
+                    _ if kind == DllKind::Crt => "built-in (no native DLL found)".to_string(),
+                    _ => "MISSING".to_string(),
+                },
+            };
+            (imp.dll, source, count)
+        })
+        .collect()
 }
 
 /// Export names of a DLL file on disk, read from its export table without loading it.
 fn export_names_from_file(path: &Path) -> Option<HashSet<String>> {
     let raw = fs::read(path).ok()?;
     let pe = PeFile::parse(&raw).ok()?;
-    let dir = pe.data_dir(IMAGE_DIRECTORY_ENTRY_EXPORT)?;
-    let rva_to_off = |rva: usize| -> Option<usize> {
-        pe.sections.iter().find_map(|s| {
-            let va = s.virtual_address as usize;
-            let size = (s.virtual_size as usize).max(s.size_of_raw_data as usize);
-            (rva >= va && rva < va + size).then(|| rva - va + s.pointer_to_raw_data as usize)
-        })
-    };
-    let u32_at = |off: usize| {
-        raw.get(off..off + 4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    };
-    let d = rva_to_off(dir.virtual_address as usize)?;
-    let count = u32_at(d + 24)? as usize;
-    let names = rva_to_off(u32_at(d + 32)? as usize)?;
-    let mut out = HashSet::new();
-    for i in 0..count.min(65536) {
-        let Some(name_off) = u32_at(names + i * 4).and_then(|r| rva_to_off(r as usize)) else {
-            continue;
-        };
-        let Some(bytes) = raw.get(name_off..) else {
-            continue;
-        };
-        let end = bytes.iter().position(|c| *c == 0).unwrap_or(0);
-        out.insert(String::from_utf8_lossy(&bytes[..end]).into_owned());
-    }
-    Some(out)
+    let view = RawPe::new(&pe, &raw);
+    let d = view.off(pe.data_dir(IMAGE_DIRECTORY_ENTRY_EXPORT)?.virtual_address as usize)?;
+    let count = view.u32_at(d + 24)? as usize;
+    let names = view.off(view.u32_at(d + 32)? as usize)?;
+    Some(
+        (0..count.min(65536))
+            .filter_map(|i| view.u32_at(names + i * 4))
+            .map(|rva| view.cstr_at_rva(rva as usize))
+            .filter(|name| !name.is_empty())
+            .collect(),
+    )
 }
 
 /// `peloader --check`: the imported functions of a program that neither peloader's built-in
@@ -1312,83 +1349,36 @@ fn export_names_from_file(path: &Path) -> Option<HashSet<String>> {
 /// Reads files only; nothing is loaded or run. An empty list means peloader covers every
 /// import (the program can still need behaviour peloader lacks, but nothing is missing).
 pub fn missing_imports(pe: &PeFile, raw: &[u8]) -> Vec<String> {
+    let view = RawPe::new(pe, raw);
     let mut missing = Vec::new();
-    let Some(dir) = pe.data_dir(IMAGE_DIRECTORY_ENTRY_IMPORT) else {
-        return missing;
-    };
-    let rva_to_off = |rva: usize| -> Option<usize> {
-        pe.sections.iter().find_map(|s| {
-            let va = s.virtual_address as usize;
-            let size = (s.virtual_size as usize).max(s.size_of_raw_data as usize);
-            (rva >= va && rva < va + size).then(|| rva - va + s.pointer_to_raw_data as usize)
-        })
-    };
-    let u32_at = |off: usize| {
-        raw.get(off..off + 4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    };
-    let u64_at = |off: usize| {
-        raw.get(off..off + 8)
-            .map(|b| u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
-    };
-    let cstr_at = |off: usize| {
-        raw.get(off..)
-            .map(|b| {
-                String::from_utf8_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)])
-                    .into_owned()
-            })
-            .unwrap_or_default()
-    };
-    let Some(mut d) = rva_to_off(dir.virtual_address as usize) else {
-        return missing;
-    };
-    loop {
-        let (Some(oft), Some(name_rva), Some(ft)) = (u32_at(d), u32_at(d + 12), u32_at(d + 16))
-        else {
-            break;
-        };
-        if oft == 0 && name_rva == 0 && ft == 0 {
-            break;
-        }
-        d += 20;
-        let dll = rva_to_off(name_rva as usize)
-            .map(&cstr_at)
-            .unwrap_or_default();
-        let key = normalize_dll_key(&dll);
-        let stem = key.trim_end_matches(".dll").to_string();
-        let kind = win32::dll_kind(&stem);
+    for imp in view.imports() {
+        let key = normalize_dll_key(&imp.dll);
+        let stem = key.trim_end_matches(".dll");
+        let kind = win32::dll_kind(stem);
         let builtin = win32::always_builtin(kind) && !in_set(&PREFER_NATIVE, &key);
         let exports = if builtin || (kind == DllKind::Crt && in_set(&FORCE_BUILTIN, &key)) {
             None
         } else {
-            find_dll_on_disk(&dll)
+            find_dll_on_disk(&imp.dll)
                 .or_else(|| find_dll_on_disk(&key))
                 .and_then(|p| export_names_from_file(&p))
         };
         if !builtin && exports.is_none() && kind == DllKind::None {
-            missing.push(format!("{} (DLL not found)", dll));
+            missing.push(format!("{} (DLL not found)", imp.dll));
             continue;
         }
-        let Some(mut t) = rva_to_off(if oft != 0 { oft } else { ft } as usize) else {
-            continue;
-        };
-        while let Some(entry) = u64_at(t) {
-            if entry == 0 {
-                break;
-            }
-            t += 8;
+        for entry in view.thunks(imp.thunks) {
             if entry & (1u64 << 63) != 0 {
                 continue; // by ordinal: cannot be checked by name
             }
-            let func = rva_to_off((entry & 0x7FFF_FFFF) as usize + 2)
-                .map(&cstr_at)
-                .unwrap_or_default();
+            // Hint/name entry: a 2-byte hint, then the name.
+            let func = view.cstr_at_rva((entry & 0x7FFF_FFFF) as usize + 2);
             let ok = match &exports {
                 Some(names) => names.contains(&func),
-                None => matches!(win32::resolve_builtin(&stem, &func), Some(Ok(_))),
+                None => matches!(win32::resolve_builtin(stem, &func), Some(Ok(_))),
             };
             if !ok {
-                missing.push(format!("{}!{}", dll, func));
+                missing.push(format!("{}!{}", imp.dll, func));
             }
         }
     }

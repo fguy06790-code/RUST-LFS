@@ -377,7 +377,7 @@ fn create_file(path: String, access: u32, disposition: u32, flags: u32) -> usize
             let mut code = io_error_code(&e);
             if disposition == 1 && existed {
                 code = ERROR_FILE_EXISTS;
-            } else if code == ERROR_FILE_NOT_FOUND && !unix.parent().map_or(true, |p| p.exists()) {
+            } else if code == ERROR_FILE_NOT_FOUND && !unix.parent().is_none_or(|p| p.exists()) {
                 code = ERROR_PATH_NOT_FOUND;
             }
             trace(|| format!("CreateFile({:?}) failed: error {}", path, code));
@@ -1092,7 +1092,7 @@ fn find_entries(pattern: &str) -> Vec<(String, PathBuf)> {
                 wildcard_match(&pat_chars, &n.to_lowercase().chars().collect::<Vec<_>>())
             })
             .collect();
-        names.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        names.sort_by_key(|a| a.0.to_lowercase());
         out.extend(names);
     }
     out
@@ -1432,8 +1432,11 @@ fn views() -> &'static Mutex<HashMap<usize, usize>> {
     V.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn named_mappings() -> &'static Mutex<HashMap<String, (Arc<File>, u64, u32)>> {
-    static M: OnceLock<Mutex<HashMap<String, (Arc<File>, u64, u32)>>> = OnceLock::new();
+/// A named file mapping: backing file, size in bytes, page protection.
+type NamedMapping = (Arc<File>, u64, u32);
+
+fn named_mappings() -> &'static Mutex<HashMap<String, NamedMapping>> {
+    static M: OnceLock<Mutex<HashMap<String, NamedMapping>>> = OnceLock::new();
     M.get_or_init(|| Mutex::new(HashMap::new()))
 }
 

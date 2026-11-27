@@ -63,13 +63,13 @@ fn pad(out: &mut Vec<u8>, body: &[u8], prefix: &[u8], spec: &Spec, numeric: bool
     if spec.left {
         out.extend_from_slice(prefix);
         out.extend_from_slice(body);
-        out.extend(std::iter::repeat(b' ').take(fill));
+        out.extend(std::iter::repeat_n(b' ', fill));
     } else if spec.zero && numeric {
         out.extend_from_slice(prefix);
-        out.extend(std::iter::repeat(b'0').take(fill));
+        out.extend(std::iter::repeat_n(b'0', fill));
         out.extend_from_slice(body);
     } else {
-        out.extend(std::iter::repeat(b' ').take(fill));
+        out.extend(std::iter::repeat_n(b' ', fill));
         out.extend_from_slice(prefix);
         out.extend_from_slice(body);
     }
@@ -269,7 +269,7 @@ unsafe fn wide_str(p: *const u16, max_units: Option<usize>) -> Vec<u8> {
         return b"(null)".to_vec();
     }
     let mut n = 0;
-    while *p.add(n) != 0 && max_units.map_or(true, |m| n < m) {
+    while *p.add(n) != 0 && max_units.is_none_or(|m| n < m) {
         n += 1;
     }
     String::from_utf16_lossy(core::slice::from_raw_parts(p, n)).into_bytes()

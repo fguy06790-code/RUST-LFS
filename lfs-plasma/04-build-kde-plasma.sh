@@ -74,6 +74,8 @@ GreeterEnvironment=QT_WAYLAND_SHELL_INTEGRATION=layer-shell
 CompositorCommand=kwin_wayland --drm --no-lockscreen --no-global-shortcuts --locale1
 EOF
 
+    # Single quotes on purpose: the script expands its variables inside the chroot.
+    # shellcheck disable=SC2016
     lfs_chroot '
         set -eu
         if [ "${LFS_INIT}" = "systemd" ]; then

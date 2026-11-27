@@ -22,7 +22,7 @@ pub const ATTR_CYAN_ON_BLACK: usize = 0x0B;
 pub const ATTR_YELLOW_ON_BLACK: usize = 0x0E;
 pub const ATTR_WHITE_ON_BLACK: usize = 0x0F;
 pub const ATTR_GRAY_ON_BLACK: usize = 0x07;
-pub const ATTR_BLACK_ON_CYAN: usize = 0x00 | (0x03 << 4);
+pub const ATTR_BLACK_ON_CYAN: usize = 0x03 << 4;
 
 // Key scan codes
 pub const SCAN_UP: u16 = 0x01;

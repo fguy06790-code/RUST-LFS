@@ -66,6 +66,7 @@ esac
 [ -n "${ISO_OUT}" ] || ISO_OUT="${ROOT_DIR}/seal-linux-${SEAL_VERSION}-${PROFILE}-x86_64.iso"
 
 log() { printf '==> [seal-iso] %s\n' "$*"; }
+die() { printf 'error: [seal-iso] %s\n' "$*" >&2; exit 1; }
 
 CHROOT_DIR="${WORK_DIR}/chroot"
 ISO_DIR="${WORK_DIR}/iso"
@@ -369,8 +370,11 @@ cleanup
 
 # 5. Kernel + initrd, compressed rootfs (/boot stays inside: the installed system needs it)
 log "Extracting kernel & initramfs -> ${ISO_DIR}/boot/"
-VMLINUZ="$(ls -1 "${CHROOT_DIR}"/boot/vmlinuz-* | head -n1)"
-INITRD="$(ls -1 "${CHROOT_DIR}"/boot/initrd.img-* | head -n1)"
+# Newest kernel by version (6.12.10 sorts after 6.12.9), and the initramfs built for it.
+VMLINUZ="$(find "${CHROOT_DIR}/boot" -maxdepth 1 -name 'vmlinuz-*' | sort -V | tail -n1)"
+[ -n "${VMLINUZ}" ] || die "no kernel (/boot/vmlinuz-*) in ${CHROOT_DIR}"
+INITRD="${CHROOT_DIR}/boot/initrd.img-${VMLINUZ##*/vmlinuz-}"
+[ -f "${INITRD}" ] || die "no initramfs for $(basename "${VMLINUZ}") (expected ${INITRD})"
 cp -v "${VMLINUZ}" "${ISO_DIR}/boot/vmlinuz"
 cp -v "${INITRD}" "${ISO_DIR}/boot/initrd.img"
 

@@ -531,6 +531,10 @@ thread_local! {
     /// thread: raise points of exceptions being dispatched and starting points of
     /// unwinds in progress. Stack walks that reach a peloader frame continue from the
     /// nearest of these above it.
+    ///
+    /// Boxed because each saved CONTEXT is handed out (cloned) as a heap buffer whose
+    /// address is passed to PE code; moving 1.2 KB arrays around inside the Vec gains nothing.
+    #[allow(clippy::vec_box)]
     static ACTIVE: RefCell<Vec<Box<[u8; CONTEXT_SIZE]>>> = const { RefCell::new(Vec::new()) };
 }
 
