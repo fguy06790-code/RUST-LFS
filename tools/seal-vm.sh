@@ -17,7 +17,21 @@ set -eu
 MODE="${1:-run}"
 ISO="${2:-}"
 USER_HOME="$(getent passwd "${SUDO_USER:-$(id -un)}" | cut -d: -f6)"
-DIR="${SEAL_VM_DIR:-${USER_HOME:-$HOME}/seal-vm}"
+disk_installed() {
+    # A disk holding an installed system is at least a few GiB; a fresh one is a few KiB.
+    [ -f "$1" ] && qemu-img info -U "$1" 2>/dev/null | sed -n 's/^disk size: //p' | grep -q 'GiB'
+}
+DIR="${SEAL_VM_DIR:-}"
+if [ -z "$DIR" ]; then
+    DIR="${USER_HOME:-$HOME}/seal-vm"
+    # Started as root without sudo (e.g. `wsl -u root ...`): use the VM that already exists in a
+    # user's home instead of an empty one in /root.
+    if [ "$MODE" != "install" ] && ! disk_installed "$DIR/seal-linux.qcow2" && [ "$(id -u)" = "0" ]; then
+        for d in /home/*/seal-vm; do
+            disk_installed "$d/seal-linux.qcow2" && { DIR="$d"; break; }
+        done
+    fi
+fi
 RAM="${SEAL_VM_RAM:-4096}"
 CPUS="${SEAL_VM_CPUS:-4}"
 DISK_GB="${SEAL_VM_DISK:-60}"
@@ -40,9 +54,15 @@ case "$MODE" in
     install)
         [ -f "$ISO" ] || die "usage: seal-vm.sh install <seal-linux-installer.iso>"
         ;;
-    run) ;;
+    run)
+        # Booting an empty disk only shows a firmware error: say what to do instead.
+        if ! disk_installed "$DISK"; then
+            die "no installed Seal Linux VM in $DIR yet; install it first: seal-vm.sh install <seal-linux-installer.iso>"
+        fi
+        ;;
     *) die "unknown mode '$MODE' (install, run, reset)" ;;
 esac
+echo "seal-vm: VM folder $DIR"
 
 [ -f "$DISK" ] || qemu-img create -f qcow2 "$DISK" "${DISK_GB}G" >/dev/null
 
@@ -76,15 +96,33 @@ for pulse in /mnt/wslg/PulseServer "${XDG_RUNTIME_DIR:-/nonexistent}/pulse/nativ
     fi
 done
 
-start_vm() {
-    # $1 = extra arguments (ISO + -no-reboot while installing)
+MONITOR="$DIR/monitor.sock"
+
+run_qemu() {
+    # $1 = audio arguments, $2 = extra arguments (ISO + -no-reboot while installing)
+    rm -f "$MONITOR"
     # shellcheck disable=SC2086
     qemu-system-x86_64 -name "Seal Linux" -enable-kvm -cpu host -smp "$CPUS" -m "$RAM" \
         -machine q35 $FW_ARGS \
         -device virtio-vga -usb -device usb-tablet -device usb-kbd \
         -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
         -drive "file=$DISK,if=virtio,format=qcow2,cache=$CACHE,discard=unmap" \
-        $AUDIO_ARGS $DISPLAY_ARGS $1
+        -monitor "unix:$MONITOR,server=on,wait=off" \
+        $1 $DISPLAY_ARGS $2
+}
+
+start_vm() {
+    # QEMU refuses to start when the sound server does not answer (WSLg's sometimes times
+    # out), so a quick failure with sound is retried without it.
+    _t0="$(date +%s)"
+    run_qemu "$AUDIO_ARGS" "$1" && return 0
+    _rc=$?
+    if [ -n "$AUDIO_ARGS" ] && [ $(( $(date +%s) - _t0 )) -lt 15 ]; then
+        echo "seal-vm: the sound server did not answer; starting without sound"
+        run_qemu "" "$1"
+        return $?
+    fi
+    return "$_rc"
 }
 
 # Installing writes thousands of small files with fsync: cache=unsafe makes that much faster
@@ -99,7 +137,7 @@ if [ "$MODE" = "install" ]; then
     start_vm "-drive file=$ISO,media=cdrom,readonly=on,if=none,id=cd0 -device ide-cd,drive=cd0,bootindex=0 -no-reboot" \
         || true
     sync
-    if [ "$(qemu-img info "$DISK" | sed -n 's/^disk size: //p' | grep -c 'GiB')" -eq 0 ]; then
+    if ! disk_installed "$DISK"; then
         echo "seal-vm: the disk looks empty (install not finished); start again with: seal-vm.sh install <iso>"
         exit 0
     fi

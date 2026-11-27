@@ -1668,6 +1668,39 @@ fn cmd_resolve(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// An app name such as `firefox` or `org.mozilla.firefox`, as opposed to a package file path.
+fn looks_like_app_name(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && !s.contains('/')
+        && !s.ends_with(".tar.xz")
+        && !s.ends_with(".tar.zst")
+        && !s.ends_with(".tar.gz")
+        && !std::path::Path::new(s).exists()
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+'))
+}
+
+fn store_available() -> bool {
+    env::var_os("PATH")
+        .map(|p| env::split_paths(&p).any(|d| d.join("seal-store").is_file()))
+        .unwrap_or(false)
+}
+
+/// Runs `seal-store <cmd> <args>` and passes on its exit code.
+fn hand_to_store(cmd: &str, args: &[String]) -> Result<(), String> {
+    println!("seal: '{}' is an app name; installing it with the Seal Store (seal-store {})", args.join(" "), cmd);
+    let status = process::Command::new("seal-store")
+        .arg(cmd)
+        .args(args)
+        .status()
+        .map_err(|e| format!("failed to run seal-store: {}", e))?;
+    if status.success() {
+        Ok(())
+    } else {
+        process::exit(status.code().unwrap_or(1));
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let mut root = PathBuf::from("/");
@@ -1714,6 +1747,10 @@ fn main() {
         "pack" => cmd_pack(rest),
         "build" => cmd_build(&db, force, rest),
         "build-tree" => cmd_build_tree(&db, force, rest),
+        // `seal install firefox`: an app name, not a .seal package file -> the Seal Store.
+        "install" if !rest.is_empty() && rest.iter().all(|a| looks_like_app_name(a)) && store_available() => {
+            hand_to_store("install", rest)
+        }
         "install" => cmd_install(&db, force, rest),
         "remove" | "rm" => cmd_remove(&db, force, rest),
         "list" | "ls" => cmd_list(&db),
@@ -1730,12 +1767,32 @@ fn main() {
             print_usage();
             Ok(())
         }
+        other if looks_like_app_name(other) && store_available() => Err(format!(
+            "unknown command '{}'. seal builds Seal source packages; to install an app use:\n  install {}      (or: seal-store install {})\nSee every command with: /help",
+            other, other, other
+        )),
         other => Err(format!("unknown command '{}' (try 'seal --help')", other)),
     };
 
     if let Err(err) = res {
         eprintln!("seal: {}", err);
         process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod app_name_tests {
+    use super::looks_like_app_name;
+
+    #[test]
+    fn app_names_vs_package_files() {
+        assert!(looks_like_app_name("cava"));
+        assert!(looks_like_app_name("org.mozilla.firefox"));
+        assert!(looks_like_app_name("g++"));
+        assert!(!looks_like_app_name("./hello.seal.tar.xz"));
+        assert!(!looks_like_app_name("hello-1.0.seal.tar.xz"));
+        assert!(!looks_like_app_name("/tmp/pkg"));
+        assert!(!looks_like_app_name("--force"));
     }
 }
 __LFS_AIO_EOF__
