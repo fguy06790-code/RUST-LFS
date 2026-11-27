@@ -57,7 +57,9 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-APT="apt-get -y -o Acquire::Retries=5 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+# --force-unsafe-io: dpkg skips its per-file fsync (everything is synced once at the end);
+# Acquire::Languages=none: no translation lists to download.
+APT="apt-get -y -o Acquire::Retries=5 -o Acquire::Languages=none -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-unsafe-io"
 STEP=0
 TOTAL=8
 WARNINGS=""
@@ -74,8 +76,22 @@ if [ ! -d /run/systemd/system ]; then
     printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
     chmod 755 /usr/sbin/policy-rc.d
 fi
+# Faster installs: build the initramfs once at the end instead of after every package group,
+# and skip rebuilding the manual-page index while installing.
+INITRAMFS_CONF=/etc/initramfs-tools/update-initramfs.conf
+if [ -f "$INITRAMFS_CONF" ]; then
+    sed -i 's/^update_initramfs=.*/update_initramfs=no/' "$INITRAMFS_CONF"
+fi
+echo "man-db man-db/auto-update boolean false" | debconf-set-selections 2>/dev/null || true
+restore_speedups() {
+    [ -f "$INITRAMFS_CONF" ] && sed -i 's/^update_initramfs=.*/update_initramfs=yes/' "$INITRAMFS_CONF"
+    echo "man-db man-db/auto-update boolean true" | debconf-set-selections 2>/dev/null || true
+    return 0
+}
 cleanup() {
     [ "$IN_CHROOT" = "1" ] && rm -f /usr/sbin/policy-rc.d
+    restore_speedups
+    [ -n "${CHROME_PID:-}" ] && kill "$CHROME_PID" 2>/dev/null
     return 0
 }
 
@@ -147,21 +163,34 @@ x11-xserver-utils xdg-utils brightnessctl pipewire pipewire-pulse pipewire-alsa 
 fonts-dejavu-core fonts-noto-color-emoji papirus-icon-theme libx11-6 udisks2 upower"
 DESKTOP_FULL="kate gwenview okular ark kcalc plasma-systemmonitor partitionmanager"
 STORE="flatpak plasma-discover plasma-discover-backend-flatpak packagekit"
+# Google Chrome (~150 MB) downloads in the background while Plasma installs.
+CHROME_DEB=""
+CHROME_PID=""
+if [ "$WITH_CHROME" = "1" ] && [ "$PROFILE" != "minimal-console" ] \
+    && ! dpkg -s google-chrome-stable >/dev/null 2>&1; then
+    CHROME_DIR="$(mktemp -d)"
+    chmod 755 "$CHROME_DIR"
+    CHROME_DEB="$CHROME_DIR/google-chrome-stable_current_amd64.deb"
+    curl -fsSL --retry 3 -o "$CHROME_DEB" \
+        https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb &
+    CHROME_PID=$!
+fi
+
 if [ "$PROFILE" = "minimal-console" ]; then
     step "Desktop: skipped (console profile)"
-    STORE="flatpak"
+    # shellcheck disable=SC2046
+    $APT install --no-install-recommends $(available flatpak) || warn "Flatpak failed to install"
 else
-    step "Downloading and installing KDE Plasma 6 (this is the big download)"
-    PKGS="$DESKTOP_LITE"
+    step "Downloading and installing KDE Plasma 6 and the Seal Store (the big download)"
+    PKGS="$DESKTOP_LITE $STORE"
     [ "$PROFILE" = "plasma-full" ] && PKGS="$PKGS $DESKTOP_FULL"
+    # One apt run for the desktop and the store: one download, one unpack, one configure pass.
     # shellcheck disable=SC2046
     $APT install --no-install-recommends $(available $PKGS) || die "KDE Plasma failed to install. Run: sudo seal-setup-desktop"
 fi
 
 # ---------------------------------------------------------------------------------------------
 step "Setting up the Seal Store (Flatpak + Flathub + Discover)"
-# shellcheck disable=SC2046
-$APT install --no-install-recommends $(available $STORE) || warn "some Seal Store parts failed to install"
 if command -v flatpak >/dev/null 2>&1; then
     flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo \
         && info "Flathub added (seal-store install <app> or the Seal Store window)" \
@@ -212,17 +241,17 @@ step "Google Chrome"
 if [ "$WITH_CHROME" = "1" ] && [ "$PROFILE" != "minimal-console" ]; then
     if dpkg -s google-chrome-stable >/dev/null 2>&1; then
         info "already installed"
-    else
-        tmpd="$(mktemp -d)"
-        chmod 755 "$tmpd"
-        if curl -fL --retry 3 -o "$tmpd/google-chrome-stable_current_amd64.deb" \
-            https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb; then
-            chmod 644 "$tmpd/google-chrome-stable_current_amd64.deb"
-            $APT install "$tmpd/google-chrome-stable_current_amd64.deb" || warn "Google Chrome failed to install"
+    elif [ -n "$CHROME_PID" ]; then
+        info "waiting for the Chrome download to finish"
+        if wait "$CHROME_PID" && [ -s "$CHROME_DEB" ]; then
+            CHROME_PID=""
+            chmod 644 "$CHROME_DEB"
+            $APT install "$CHROME_DEB" || warn "Google Chrome failed to install"
         else
+            CHROME_PID=""
             warn "could not download Google Chrome; install it later with: install google-chrome"
         fi
-        rm -rf "$tmpd"
+        rm -rf "$(dirname "$CHROME_DEB")"
     fi
     if [ -f /usr/share/applications/google-chrome.desktop ]; then
         install -dm755 /etc/xdg
@@ -338,7 +367,9 @@ else
 fi
 $APT autoremove --purge >/dev/null 2>&1 || true
 $APT clean >/dev/null 2>&1 || true
+restore_speedups
 update-initramfs -u -k all >/dev/null 2>&1 || warn "update-initramfs failed"
+sync
 command -v update-grub >/dev/null 2>&1 && [ -d /boot/grub ] && update-grub >/dev/null 2>&1 || true
 cleanup
 

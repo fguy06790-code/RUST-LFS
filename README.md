@@ -72,6 +72,18 @@ An LFS/BLFS custom Linux stack featuring the **`seal`** Rust package manager, an
 If the download is interrupted, the system still boots to a console; log in and run
 `sudo seal-setup-desktop` to finish. Live test login on the ISO: `root` / `seal`.
 
+### Trying it in a virtual machine
+
+`tools/seal-vm.sh` runs Seal Linux in QEMU/KVM in a normal desktop window. On Windows it runs
+inside WSL 2 (the window appears through WSLg) and is several times faster than VirtualBox,
+which falls back to a slow mode while Hyper-V/WSL is on:
+
+```sh
+sudo sh tools/seal-vm.sh install seal-linux-1.0-installer-x86_64.iso   # install, then boots from its disk
+sudo sh tools/seal-vm.sh                                               # start the installed VM again
+sudo sh tools/seal-vm.sh reset                                         # delete the VM disk
+```
+
 ### Everyday commands
 
 | Command | What it does |
