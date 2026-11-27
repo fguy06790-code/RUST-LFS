@@ -1,16 +1,16 @@
-name: Build Lightweight Seal Linux Live ISO
+name: Build Seal Linux ISO
 
 on:
   workflow_dispatch:
     inputs:
       profile:
-        description: "Live ISO profile (plasma-lite = lightweight KDE Plasma, minimal-console = ~350MB CLI)"
+        description: "ISO profile (installer = boots to a terminal, sealinstall downloads the desktop; plasma-lite = live KDE Plasma desktop)"
         required: true
-        default: "plasma-lite"
+        default: "installer"
         type: choice
         options:
+          - installer
           - plasma-lite
-          - minimal-console
   push:
     tags:
       - "v*"
@@ -41,28 +41,29 @@ jobs:
         with:
           targets: x86_64-unknown-uefi
 
-      - name: Compile Seal Linux Rust stack (seal, sealinstall, sealstore, sealflash, sealboot, peloader, peloader-gui)
+      - name: Compile Seal Linux Rust stack (seal, sealinstall, sealstore, sealsettings, sealflash, sealboot, peloader, peloader-gui)
         run: |
           (cd seal && cargo build --release --offline)
           (cd sealinstall && cargo build --release --offline)
           (cd sealstore && cargo build --release --offline)
+          (cd sealsettings && cargo build --release --offline)
           (cd sealflash && cargo build --release --offline)
           (cd sealboot && cargo build --release --target x86_64-unknown-uefi --offline)
           (cd peloader && cargo build --release --offline)
           (cd peloader-gui && cargo build --release --offline)
           python3 tools/gen_test_pe.py tests
 
-      - name: Build lightweight bootable Seal Linux Live ISO
+      - name: Build bootable Seal Linux ISO
         run: |
-          PROFILE="${{ github.event.inputs.profile || 'plasma-lite' }}"
-          ISO_NAME="seal-linux-0.1.0-${PROFILE}-x86_64.iso"
+          PROFILE="${{ github.event.inputs.profile || 'installer' }}"
+          ISO_NAME="seal-linux-1.0-${PROFILE}-x86_64.iso"
           sudo ./live-iso/build-seal-iso.sh --profile "${PROFILE}" --out "${PWD}/${ISO_NAME}"
           echo "ISO_NAME=${ISO_NAME}" >> "$GITHUB_ENV"
 
-      - name: Upload bootable Seal Linux Live ISO artifact
+      - name: Upload bootable Seal Linux ISO artifact
         uses: actions/upload-artifact@v4
         with:
-          name: seal-linux-live-iso-${{ github.event.inputs.profile || 'plasma-lite' }}
+          name: seal-linux-iso-${{ github.event.inputs.profile || 'installer' }}
           path: |
             ${{ env.ISO_NAME }}
             ${{ env.ISO_NAME }}.sha256

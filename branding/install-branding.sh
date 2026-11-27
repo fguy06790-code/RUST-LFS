@@ -249,9 +249,22 @@ fi
 
 # 5. OS metadata, login banner, and KDE System Settings -> "About This System"
 install -vm644 "${SCRIPT_DIR}/os-release" "${DESTDIR}/etc/os-release"
+if [ -x "${DESTDIR}/usr/bin/dpkg" ]; then
+    # Seal Linux on a Debian base (live ISO / sealinstall): apt, Chrome's .deb and Flatpak
+    # look for ID_LIKE=debian and the release codename.
+    _codename="$(sed -n 's/^VERSION_CODENAME=//p' "${DESTDIR}/usr/lib/os-release" 2>/dev/null | head -n1)"
+    sed -i \
+        -e 's/^ID_LIKE=.*/ID_LIKE=debian/' \
+        -e 's/^PRETTY_NAME=.*/PRETTY_NAME="Seal Linux 1.0 (KDE Plasma 6 + Rust)"/' \
+        "${DESTDIR}/etc/os-release"
+    printf 'VERSION_CODENAME=%s\n' "${_codename:-trixie}" >> "${DESTDIR}/etc/os-release"
+    _issue_name="Seal Linux 1.0 (KDE Plasma 6 + Rust)"
+else
+    _issue_name="Seal Linux 1.0 (LFS + Modern KDE Plasma 6 + Rust)"
+fi
 install -vm644 "${SCRIPT_DIR}/seal-ascii.txt" "${DESTDIR}${PREFIX}/share/seal/seal-ascii.txt"
 install -vm644 "${SCRIPT_DIR}/seal-ascii.txt" "${DESTDIR}/etc/motd"
-printf 'Seal Linux 1.0 (LFS + Modern KDE Plasma 6 + Rust) \\n \\l\n\n' > "${DESTDIR}/etc/issue"
+printf '%s \\n \\l\n\n' "${_issue_name}" > "${DESTDIR}/etc/issue"
 
 cat > "${DESTDIR}/etc/xdg/kcm-about-distrorc" << EOF
 [General]

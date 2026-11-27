@@ -379,6 +379,14 @@ fn preflight(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
         }
         "erase-disk" => check_disk_target(&cfg.target_path)?,
         "partition" => {
+            if !uefi_booted() {
+                return Err(
+                    "installing next to Windows (partition mode) needs the computer started in UEFI \
+                     mode; restart, pick the UEFI entry of the USB stick in the boot menu, or use \
+                     erase-disk"
+                        .into(),
+                );
+            }
             check_partition_target(&cfg.target_path)?;
             check_efi_partition(&cfg.efi_partition, cfg.format_efi)?;
         }
@@ -578,6 +586,25 @@ fn secure_accounts(mount_root: &Path, mnt: &str, cfg: &InstallConfig) -> Result<
             .join(LIVE_USER)
             .join("Desktop/sealinstall.desktop"),
     );
+    // The installer ISO's root auto-login and welcome banner, the live desktop's shortcuts.
+    for live_file in [
+        "etc/systemd/system/getty@tty1.service.d/seal-live-autologin.conf",
+        "etc/systemd/system/serial-getty@ttyS0.service.d/seal-live-autologin.conf",
+        "etc/profile.d/seal-live.sh",
+        "usr/share/applications/sealinstall.desktop",
+        "etc/polkit-1/rules.d/49-seal-live.rules",
+    ] {
+        let p = mount_root.join(live_file);
+        if p.exists() && fs::remove_file(&p).is_ok() {
+            println!("==> [sealinstall] Removed live-session file /{}", live_file);
+        }
+    }
+    for dir in [
+        "etc/systemd/system/getty@tty1.service.d",
+        "etc/systemd/system/serial-getty@ttyS0.service.d",
+    ] {
+        let _ = fs::remove_dir(mount_root.join(dir));
+    }
     if cfg.init_system == "systemd" {
         // An empty machine-id makes systemd generate a unique one on first boot instead of
         // every install sharing the live image's ID.
@@ -851,29 +878,13 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
     };
 
     // 1. Partition (or reuse existing partitions in dual-boot `partition` mode)
+    stage(1, "Preparing the disk");
+    // Whole-disk installs get a BIOS boot partition too, so the disk boots on BIOS and UEFI.
+    let mut bios_disk: Option<String> = None;
     let (efi_part, root_part, should_format_efi) = match cfg.target_mode.as_str() {
         "image" => {
             run_step(dry_run, "truncate", &["-s", &cfg.image_size, &cfg.target_path])?;
-            run_step(dry_run, "parted", &["-s", &cfg.target_path, "mklabel", "gpt"])?;
-            run_step(
-                dry_run,
-                "parted",
-                &["-s", &cfg.target_path, "mkpart", "ESP", "fat32", "1MiB", "513MiB"],
-            )?;
-            run_step(dry_run, "parted", &["-s", &cfg.target_path, "set", "1", "esp", "on"])?;
-            run_step(
-                dry_run,
-                "parted",
-                &[
-                    "-s",
-                    &cfg.target_path,
-                    "mkpart",
-                    "SEALROOT",
-                    &cfg.filesystem,
-                    "513MiB",
-                    "100%",
-                ],
-            )?;
+            make_gpt_layout(dry_run, &cfg.target_path, &cfg.filesystem)?;
 
             let ldev = if dry_run {
                 println!("[dry-run] losetup --find --show --partscan {}", cfg.target_path);
@@ -883,34 +894,19 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
                 guard.loop_dev = Some(d.clone());
                 d
             };
-            (part_path(&ldev, 1), part_path(&ldev, 2), true)
+            bios_disk = Some(ldev.clone());
+            (part_path(&ldev, 2), part_path(&ldev, 3), true)
         }
         "erase-disk" => {
-            run_step(dry_run, "parted", &["-s", &cfg.target_path, "mklabel", "gpt"])?;
-            run_step(
-                dry_run,
-                "parted",
-                &["-s", &cfg.target_path, "mkpart", "ESP", "fat32", "1MiB", "513MiB"],
-            )?;
-            run_step(dry_run, "parted", &["-s", &cfg.target_path, "set", "1", "esp", "on"])?;
-            run_step(
-                dry_run,
-                "parted",
-                &[
-                    "-s",
-                    &cfg.target_path,
-                    "mkpart",
-                    "SEALROOT",
-                    &cfg.filesystem,
-                    "513MiB",
-                    "100%",
-                ],
-            )?;
+            // Old RAID/LVM/filesystem signatures would confuse the kernel and the new system.
+            let _ = run_step(dry_run, "wipefs", &["-a", &cfg.target_path]);
+            make_gpt_layout(dry_run, &cfg.target_path, &cfg.filesystem)?;
             let _ = run_step(dry_run, "partprobe", &[&cfg.target_path]);
             let _ = run_step(dry_run, "udevadm", &["settle"]);
+            bios_disk = Some(cfg.target_path.clone());
             (
-                part_path(&cfg.target_path, 1),
                 part_path(&cfg.target_path, 2),
+                part_path(&cfg.target_path, 3),
                 true,
             )
         }
@@ -964,7 +960,8 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
     }
 
     // 4. Populate rootfs
-    if cfg.install_source == "live-clone" {
+    stage(2, "Copying the Seal Linux base system to the disk");
+    if cfg.install_source == "live-clone" || cfg.install_source == "netinstall" {
         println!("==> [sealinstall] Deploying Seal Linux rootfs from live environment...");
         run_step(
             dry_run,
@@ -972,6 +969,7 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
             &[
                 "-aHAX",
                 "--numeric-ids",
+                "--info=progress2",
                 "--exclude=/dev/*",
                 "--exclude=/proc/*",
                 "--exclude=/sys/*",
@@ -980,7 +978,11 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
                 "--exclude=/mnt/*",
                 "--exclude=/media/*",
                 "--exclude=/lib/live/*",
+                "--exclude=/usr/lib/live/*",
                 "--exclude=/cdrom/*",
+                "--exclude=/swapfile",
+                "--exclude=/var/log/journal/*",
+                "--exclude=/var/cache/apt/archives/*.deb",
                 "/",
                 &format!("{}/", mnt_str),
             ],
@@ -1010,6 +1012,7 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
 
     // 5. Identify the new partitions. The kernel line uses root=PARTUUID=, which the kernel
     //    resolves by itself; root=UUID= only works when an initramfs is present (LFS has none).
+    stage(3, "Setting up your account, computer name, time zone and keyboard");
     let (efi_uuid, root_uuid, root_partuuid) = if dry_run {
         (
             "DRYRUN-EFI-UUID".to_string(),
@@ -1066,6 +1069,26 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
             }
         );
         println!("[dry-run] kernel command line: {}", kernel_opts);
+        println!("[dry-run] keyboard layout {} (console + desktop), locale {}", cfg.keyboard, cfg.locale);
+        if cfg.install_source == "netinstall" {
+            println!(
+                "[dry-run] chroot seal-setup-desktop --profile {}{}{}: KDE Plasma, Seal Store (Flatpak + Flathub + Discover){}{}",
+                cfg.profile,
+                if cfg.install_chrome { "" } else { " --no-chrome" },
+                if cfg.install_windows { "" } else { " --no-windows" },
+                if cfg.install_chrome { ", Google Chrome" } else { "" },
+                if cfg.install_windows { ", Windows support + LiberNT DLLs" } else { "" }
+            );
+        }
+        if !cfg.windows_dlls_from.is_empty() {
+            println!(
+                "[dry-run] copy the Windows DLLs from {} into /home/{}/.local/share/peloader/drive_c",
+                cfg.windows_dlls_from, cfg.username
+            );
+        }
+        if let Some(d) = &bios_disk {
+            println!("[dry-run] grub-install --target=i386-pc {} (BIOS) + --target=x86_64-efi --removable (UEFI), update-grub", d);
+        }
         if cfg.target_mode == "partition" {
             println!(
                 "[dry-run] install bootloader ({}) into shared EFI {} with --bootloader-id=SealLinux (preserves Windows Boot Manager & adds chainload entry if detected)",
@@ -1110,10 +1133,6 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
             cfg.hostname
         ),
     )?;
-    write_file(
-        &mount_root.join("etc/locale.conf"),
-        &format!("LANG={}\n", cfg.locale),
-    )?;
     cfg.without_secrets()
         .save(&mount_root.join("etc/sealinstall/installed.conf"))?;
 
@@ -1128,7 +1147,8 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
 
     // Virtual filesystems for the chroot steps. /sys is bound recursively so efivarfs is
     // visible and grub-install / bootctl can create UEFI boot entries.
-    run_step(false, "mount", &["--bind", "/dev", &format!("{}/dev", mnt_str)])?;
+    // --rbind so /dev/pts (terminals for apt and package scripts) is there too.
+    run_step(false, "mount", &["--rbind", "/dev", &format!("{}/dev", mnt_str)])?;
     run_step(false, "mount", &["-t", "proc", "proc", &format!("{}/proc", mnt_str)])?;
     run_step(false, "mount", &["--rbind", "/sys", &format!("{}/sys", mnt_str)])?;
     run_step(false, "mount", &["-t", "tmpfs", "tmpfs", &format!("{}/run", mnt_str)])?;
@@ -1146,6 +1166,41 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
 
     // Accounts: the user's own password, no live auto-login, no passwordless sudo.
     secure_accounts(&mount_root, &mnt_str, cfg)?;
+    configure_keyboard(&mount_root, cfg);
+
+    let mut warnings: Vec<String> = Vec::new();
+    let debian = is_debian_target(&mount_root);
+
+    // Download the desktop: KDE Plasma, Seal Store (Flatpak + Flathub + Discover), Chrome,
+    // Windows support. A failure here (no internet) still leaves a bootable console system.
+    if cfg.install_source == "netinstall" {
+        stage(4, "Downloading KDE Plasma, the Seal Store, Chrome and Windows support");
+        if debian {
+            if let Err(e) = run_desktop_setup(&mount_root, &mnt_str, cfg, bios_disk.as_deref()) {
+                warnings.push(format!(
+                    "the desktop download did not finish ({}). After restarting, log in and run: sudo seal-setup-desktop",
+                    e
+                ));
+            }
+        } else {
+            warnings.push("netinstall needs a Debian-based Seal ISO; the desktop was not downloaded".into());
+        }
+    } else {
+        stage(4, "Desktop download skipped (live-clone copies the running system as it is)");
+    }
+    configure_locale(&mount_root, &mnt_str, cfg, &mut warnings);
+
+    stage(5, "Windows program support");
+    if !cfg.windows_dlls_from.is_empty() {
+        if let Err(e) = import_windows_dlls(&mount_root, &mnt_str, cfg) {
+            warnings.push(format!(
+                "copying the Windows DLLs failed ({}); later run: seal-store windows import",
+                e
+            ));
+        }
+    } else {
+        println!("    No Windows installation to copy DLLs from (seal-store windows import does it later).");
+    }
 
     // Profile toggle (if minimal-console, disable SDDM so system boots ultra-lean)
     if cfg.profile == "minimal-console" && cfg.init_system == "systemd" {
@@ -1168,15 +1223,23 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
         kernel_opts,
         has_windows,
     };
+    stage(6, "Installing the boot loader");
     match cfg.bootloader.as_str() {
         "sealboot" => install_sealboot(&target)?,
         "systemd-boot" => install_systemd_boot(&target)?,
+        _ if debian => install_grub_debian(&target, bios_disk.as_deref(), &mut warnings)?,
         _ => install_grub(&target)?,
     }
 
+    stage(7, "Finishing");
+    let log_src = Path::new("/var/log/sealinstall.log");
+    if log_src.is_file() {
+        let _ = fs::copy(log_src, mount_root.join("var/log/sealinstall.log"));
+    }
     let _ = run_step(false, "sync", &[]);
     drop(guard);
 
+    println!();
     println!("==> [sealinstall] Seal Linux installation completed successfully!");
     println!(
         "    Log in as '{}' with the password you chose.",
@@ -1185,7 +1248,406 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
     if has_windows {
         println!("    Detected Windows Boot Manager and added it to the boot menu.");
     }
+    if !warnings.is_empty() {
+        println!();
+        println!("    Things to finish after restarting:");
+        for w in &warnings {
+            println!("      - {}", w);
+        }
+    }
     Ok(())
+}
+
+const STAGES: u32 = 7;
+
+fn stage(n: u32, msg: &str) {
+    println!();
+    println!("\x1b[1;36m==> [{}/{}] {}\x1b[0m", n, STAGES, msg);
+}
+
+/// GPT layout for whole-disk installs:
+///   1  1 MiB   BIOS boot (GRUB core image for BIOS/legacy computers)
+///   2  512 MiB EFI System Partition (UEFI computers)
+///   3  rest    Seal Linux root
+fn make_gpt_layout(dry_run: bool, dev: &str, fs_type: &str) -> Result<(), String> {
+    run_step(dry_run, "parted", &["-s", dev, "mklabel", "gpt"])?;
+    run_step(dry_run, "parted", &["-s", dev, "mkpart", "BIOSBOOT", "1MiB", "2MiB"])?;
+    run_step(dry_run, "parted", &["-s", dev, "set", "1", "bios_grub", "on"])?;
+    run_step(dry_run, "parted", &["-s", dev, "mkpart", "ESP", "fat32", "2MiB", "514MiB"])?;
+    run_step(dry_run, "parted", &["-s", dev, "set", "2", "esp", "on"])?;
+    run_step(dry_run, "parted", &["-s", dev, "mkpart", "SEALROOT", fs_type, "514MiB", "100%"])?;
+    Ok(())
+}
+
+/// Whether this live system was started through UEFI (as opposed to BIOS / CSM).
+pub fn uefi_booted() -> bool {
+    Path::new("/sys/firmware/efi").is_dir()
+}
+
+/// A Debian-based Seal system (live ISO copy) as opposed to an LFS build.
+fn is_debian_target(root: &Path) -> bool {
+    root.join("usr/bin/apt-get").is_file() && root.join("usr/bin/dpkg").is_file()
+}
+
+/// Stable /dev/disk/by-id name for `disk`, so GRUB updates find it even if /dev/sdX changes.
+fn disk_by_id(disk: &str) -> String {
+    let Ok(target) = fs::canonicalize(disk) else {
+        return disk.to_string();
+    };
+    let mut best: Option<String> = None;
+    if let Ok(rd) = fs::read_dir("/dev/disk/by-id") {
+        let mut names: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        names.sort();
+        for p in names {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+            if name.contains("-part") {
+                continue;
+            }
+            if fs::canonicalize(&p).ok().as_deref() == Some(target.as_path()) {
+                let preferred = !name.starts_with("wwn-") && !name.starts_with("nvme-eui");
+                if best.is_none() || preferred {
+                    best = Some(p.to_string_lossy().into_owned());
+                    if preferred {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    best.unwrap_or_else(|| disk.to_string())
+}
+
+/// Name resolution inside the chroot: the live system's resolv.conf may point into /run.
+fn copy_resolv_conf(mount_root: &Path) {
+    let Ok(text) = fs::read_to_string("/etc/resolv.conf") else {
+        return;
+    };
+    let dst = mount_root.join("etc/resolv.conf");
+    if fs::symlink_metadata(&dst).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        let _ = fs::remove_file(&dst);
+    }
+    let _ = fs::write(&dst, text);
+}
+
+/// Runs seal-setup-desktop inside the new system: KDE Plasma, Seal Store, Chrome, Windows.
+fn run_desktop_setup(
+    mount_root: &Path,
+    mnt: &str,
+    cfg: &InstallConfig,
+    bios_disk: Option<&str>,
+) -> Result<(), String> {
+    let script = mount_root.join("usr/bin/seal-setup-desktop");
+    if !script.is_file() {
+        return Err("seal-setup-desktop is missing from this ISO".into());
+    }
+    copy_resolv_conf(mount_root);
+    let grub_disk = bios_disk.map(disk_by_id);
+    let mut args: Vec<&str> = vec![
+        mnt,
+        "/usr/bin/seal-setup-desktop",
+        "--profile",
+        &cfg.profile,
+        "--user",
+        &cfg.username,
+    ];
+    if !cfg.install_chrome {
+        args.push("--no-chrome");
+    }
+    if !cfg.install_windows {
+        args.push("--no-windows");
+    }
+    if let Some(ref d) = grub_disk {
+        args.push("--grub-disk");
+        args.push(d);
+    }
+    run_step(false, "chroot", &args)
+}
+
+/// Keyboard layout for the text console and the desktop (X11 and Wayland read the same file).
+fn configure_keyboard(mount_root: &Path, cfg: &InstallConfig) {
+    let k = cfg.keyboard.as_str();
+    let _ = fs::create_dir_all(mount_root.join("etc/default"));
+    let _ = fs::write(
+        mount_root.join("etc/default/keyboard"),
+        format!(
+            "XKBMODEL=\"pc105\"\nXKBLAYOUT=\"{}\"\nXKBVARIANT=\"\"\nXKBOPTIONS=\"\"\nBACKSPACE=\"guess\"\n",
+            k
+        ),
+    );
+    let _ = fs::write(mount_root.join("etc/vconsole.conf"), format!("KEYMAP={}\n", k));
+    let xorg = mount_root.join("etc/X11/xorg.conf.d");
+    if fs::create_dir_all(&xorg).is_ok() {
+        let _ = fs::write(
+            xorg.join("00-keyboard.conf"),
+            format!(
+                "Section \"InputClass\"\n    Identifier \"system-keyboard\"\n    MatchIsKeyboard \"on\"\n    Option \"XkbLayout\" \"{}\"\nEndSection\n",
+                k
+            ),
+        );
+    }
+}
+
+/// LANG for the new system. C.UTF-8 always exists; other locales are generated when the
+/// `locales` package is there, otherwise the install falls back to C.UTF-8.
+fn configure_locale(mount_root: &Path, mnt: &str, cfg: &InstallConfig, warnings: &mut Vec<String>) {
+    let mut lang = cfg.locale.clone();
+    let wants_generated = !matches!(lang.as_str(), "C.UTF-8" | "C.utf8" | "C" | "POSIX");
+    if wants_generated {
+        let gen = mount_root.join("etc/locale.gen");
+        if mount_root.join("usr/sbin/locale-gen").is_file() {
+            let charset = lang.split('.').nth(1).unwrap_or("UTF-8").to_string();
+            let line = format!("{} {}", lang, charset);
+            let text = fs::read_to_string(&gen).unwrap_or_default();
+            let mut found = false;
+            let mut out = String::new();
+            for l in text.lines() {
+                if l.trim_start_matches('#').trim() == line {
+                    out.push_str(&line);
+                    found = true;
+                } else {
+                    out.push_str(l);
+                }
+                out.push('\n');
+            }
+            if !found {
+                out.push_str(&line);
+                out.push('\n');
+            }
+            let _ = fs::write(&gen, out);
+            if run_step(false, "chroot", &[mnt, "locale-gen"]).is_err() {
+                warnings.push(format!("could not generate locale {}; using C.UTF-8", lang));
+                lang = "C.UTF-8".into();
+            }
+        } else {
+            warnings.push(format!(
+                "locale {} needs the 'locales' package (sudo apt install locales); using C.UTF-8 for now",
+                lang
+            ));
+            lang = "C.UTF-8".into();
+        }
+    }
+    let _ = fs::write(mount_root.join("etc/locale.conf"), format!("LANG={}\n", lang));
+    let _ = fs::write(mount_root.join("etc/default/locale"), format!("LANG={}\n", lang));
+}
+
+/// Windows installations on this computer: (partition, label) for every NTFS partition that
+/// holds Windows\System32. The partitions are mounted read-only just long enough to look.
+pub fn detect_windows_partitions() -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let Ok(rows) = capture_cmd("lsblk", &["-pnr", "-o", "NAME,FSTYPE,TYPE,MOUNTPOINT,LABEL"]) else {
+        return found;
+    };
+    let probe = Path::new("/mnt/seal-winprobe");
+    for line in rows.lines() {
+        let cols: Vec<&str> = line.split(' ').collect();
+        if cols.len() < 3 || cols[1] != "ntfs" || cols[2] != "part" {
+            continue;
+        }
+        let dev = cols[0];
+        let label = cols.get(4).map(|s| s.replace("\\x20", " ")).unwrap_or_default();
+        if let Some(mp) = cols.get(3).filter(|m| !m.is_empty()) {
+            if find_system32(Path::new(&mp.replace("\\x20", " "))).is_some() {
+                found.push((dev.to_string(), label));
+            }
+            continue;
+        }
+        let _ = fs::create_dir_all(probe);
+        if mount_ntfs_ro(dev, probe) {
+            if find_system32(probe).is_some() {
+                found.push((dev.to_string(), label));
+            }
+            let _ = Command::new("umount").arg(probe).status();
+        }
+    }
+    let _ = fs::remove_dir(probe);
+    found
+}
+
+fn mount_ntfs_ro(dev: &str, at: &Path) -> bool {
+    let at_s = at.to_string_lossy();
+    for fstype in ["ntfs3", "ntfs-3g", "ntfs"] {
+        let ok = Command::new("mount")
+            .args(["-t", fstype, "-o", "ro", dev, &at_s])
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            return true;
+        }
+    }
+    false
+}
+
+/// `<root>/Windows/System32`, matching the folder names case-insensitively.
+fn find_system32(root: &Path) -> Option<PathBuf> {
+    let find = |dir: &Path, name: &str| -> Option<PathBuf> {
+        fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name))
+            .map(|e| e.path())
+    };
+    let windows = find(root, "Windows")?;
+    let sys32 = find(&windows, "System32")?;
+    if find(&sys32, "msvcrt.dll").is_some() {
+        Some(sys32)
+    } else {
+        None
+    }
+}
+
+/// Copies the user-mode DLLs of the user's own Windows into their peloader drive_c.
+fn import_windows_dlls(mount_root: &Path, mnt: &str, cfg: &InstallConfig) -> Result<(), String> {
+    let tool = mount_root.join("usr/bin/peloader-import-windows-dlls");
+    if !tool.is_file() {
+        return Err("peloader-import-windows-dlls is missing".into());
+    }
+    let src = cfg.windows_dlls_from.as_str();
+    let probe = Path::new("/mnt/seal-windows");
+    let mut mounted = false;
+    let sys32 = if src.starts_with("/dev/") {
+        fs::create_dir_all(probe).map_err(|e| format!("mkdir {}: {}", probe.display(), e))?;
+        if !mount_ntfs_ro(src, probe) {
+            return Err(format!("could not mount {} read-only", src));
+        }
+        mounted = true;
+        find_system32(probe)
+    } else {
+        let p = Path::new(src);
+        if p.join("msvcrt.dll").is_file() {
+            Some(p.to_path_buf())
+        } else {
+            find_system32(p)
+        }
+    };
+    let res = match sys32 {
+        None => Err(format!("no Windows\\System32 found on {}", src)),
+        Some(dir) => {
+            let home_rel = format!("home/{}", cfg.username);
+            let drive_c = mount_root.join(&home_rel).join(".local/share/peloader/drive_c");
+            println!(
+                "    Copying DLLs from {} (your own Windows; never redistributed)",
+                dir.display()
+            );
+            let status = Command::new("sh")
+                .arg(&tool)
+                .arg(&dir)
+                .env("PELOADER_DRIVE_C", &drive_c)
+                .status()
+                .map_err(|e| format!("failed to run the import tool: {}", e))?;
+            if status.success() {
+                let _ = run_step(
+                    false,
+                    "chroot",
+                    &[
+                        mnt,
+                        "chown",
+                        "-R",
+                        &format!("{}:{}", cfg.username, cfg.username),
+                        &format!("/{}/.local", home_rel),
+                    ],
+                );
+                Ok(())
+            } else {
+                Err("the import tool reported an error".into())
+            }
+        }
+    };
+    if mounted {
+        let _ = Command::new("umount").arg(probe).status();
+        let _ = fs::remove_dir(probe);
+    }
+    res
+}
+
+/// GRUB the Debian way: the new system's own grub-install + update-grub, so kernel updates
+/// regenerate the menu. Whole-disk installs get both the BIOS and the UEFI (removable path)
+/// boot loader, so the disk starts on any PC.
+fn install_grub_debian(
+    t: &BootTarget,
+    bios_disk: Option<&str>,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
+    let defaults = t.mount_root.join("etc/default/grub");
+    if !defaults.is_file() {
+        write_file(
+            &defaults,
+            "GRUB_DEFAULT=0\nGRUB_TIMEOUT=3\nGRUB_DISTRIBUTOR=\"Seal Linux\"\n\
+             GRUB_CMDLINE_LINUX_DEFAULT=\"loglevel=3\"\nGRUB_CMDLINE_LINUX=\"\"\n\
+             GRUB_DISABLE_OS_PROBER=false\n",
+        )?;
+    }
+    let uefi = uefi_booted();
+
+    if let Some(disk) = bios_disk {
+        let res = run_step(
+            false,
+            "chroot",
+            &[t.mnt, "grub-install", "--target=i386-pc", "--boot-directory=/boot", disk],
+        );
+        if let Err(e) = res {
+            if uefi {
+                warnings.push(format!("BIOS boot code was not installed ({}); the disk still boots on UEFI", e));
+            } else {
+                return Err(e);
+            }
+        }
+    }
+
+    let efi_res = if t.cfg.target_mode == "partition" {
+        // Dual-boot: \EFI\SealLinux next to \EFI\Microsoft, with a firmware boot entry.
+        run_step(
+            false,
+            "chroot",
+            &[
+                t.mnt,
+                "grub-install",
+                "--target=x86_64-efi",
+                "--efi-directory=/boot/efi",
+                "--boot-directory=/boot",
+                "--bootloader-id=SealLinux",
+            ],
+        )
+        .or_else(|_| {
+            warnings.push("no UEFI boot entry was created; add \\EFI\\SealLinux\\grubx64.efi in your firmware setup".into());
+            run_step(
+                false,
+                "chroot",
+                &[
+                    t.mnt,
+                    "grub-install",
+                    "--target=x86_64-efi",
+                    "--efi-directory=/boot/efi",
+                    "--boot-directory=/boot",
+                    "--bootloader-id=SealLinux",
+                    "--no-nvram",
+                ],
+            )
+        })
+    } else {
+        run_step(
+            false,
+            "chroot",
+            &[
+                t.mnt,
+                "grub-install",
+                "--target=x86_64-efi",
+                "--efi-directory=/boot/efi",
+                "--boot-directory=/boot",
+                "--removable",
+                "--no-nvram",
+            ],
+        )
+    };
+    if let Err(e) = efi_res {
+        if uefi {
+            return Err(e);
+        }
+        warnings.push(format!("UEFI boot loader was not installed ({}); the disk still boots on BIOS", e));
+    }
+
+    run_step(false, "chroot", &[t.mnt, "update-grub"])
 }
 
 #[cfg(test)]

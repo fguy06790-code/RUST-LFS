@@ -1,6 +1,6 @@
 [package]
 name = "sealinstall"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "sealinstall — Archinstall-style guided installer & configuration manager for Seal Linux"
 license = "MIT"

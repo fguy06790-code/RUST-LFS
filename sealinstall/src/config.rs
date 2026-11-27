@@ -13,7 +13,8 @@ pub struct InstallConfig {
     pub filesystem: String,         // "ext4" | "btrfs" | "xfs"
     pub hostname: String,           // default: "seal-linux"
     pub timezone: String,           // default: "UTC"
-    pub locale: String,             // default: "en_US.UTF-8"
+    pub locale: String,             // default: "C.UTF-8" (built into glibc, always available)
+    pub keyboard: String,           // XKB / console layout, default: "us"
     pub username: String,           // default: "seal"
     pub user_sudo: bool,            // default: true
     pub password: Option<String>,   // typed interactively; kept in memory only, never saved
@@ -24,7 +25,10 @@ pub struct InstallConfig {
     pub swap_mode: String,          // "zram" | "swapfile" | "none"
     pub enable_rust_userspace: bool,
     pub enable_peloader: bool,
-    pub install_source: String,     // "live-clone" | "lfs-from-source"
+    pub install_chrome: bool,       // netinstall: Google Chrome
+    pub install_windows: bool,      // netinstall: Windows support (peloader stack + LiberNT DLLs)
+    pub windows_dlls_from: String,  // partition (/dev/sda3) or System32 path to import DLLs from
+    pub install_source: String,     // "netinstall" | "live-clone" | "lfs-from-source"
 }
 
 impl Default for InstallConfig {
@@ -38,7 +42,8 @@ impl Default for InstallConfig {
             filesystem: "ext4".to_string(),
             hostname: "seal-linux".to_string(),
             timezone: "UTC".to_string(),
-            locale: "en_US.UTF-8".to_string(),
+            locale: "C.UTF-8".to_string(),
+            keyboard: "us".to_string(),
             username: "seal".to_string(),
             user_sudo: true,
             password: None,
@@ -49,7 +54,10 @@ impl Default for InstallConfig {
             swap_mode: "zram".to_string(),
             enable_rust_userspace: true,
             enable_peloader: true,
-            install_source: "live-clone".to_string(),
+            install_chrome: true,
+            install_windows: true,
+            windows_dlls_from: String::new(),
+            install_source: "netinstall".to_string(),
         }
     }
 }
@@ -75,6 +83,7 @@ impl InstallConfig {
         out.push_str(&format!("hostname={}\n", self.hostname));
         out.push_str(&format!("timezone={}\n", self.timezone));
         out.push_str(&format!("locale={}\n", self.locale));
+        out.push_str(&format!("keyboard={}\n", self.keyboard));
         out.push_str(&format!("username={}\n", self.username));
         out.push_str(&format!("user_sudo={}\n", self.user_sudo));
         out.push_str("# password_hash: crypt(3) hash of the user's password, needed for --silent\n");
@@ -89,7 +98,13 @@ impl InstallConfig {
             self.enable_rust_userspace
         ));
         out.push_str(&format!("enable_peloader={}\n", self.enable_peloader));
+        out.push_str("# netinstall: base system from the ISO, then KDE Plasma, Seal Store, Chrome and\n");
+        out.push_str("# Windows support are downloaded. live-clone: copy the running system only.\n");
         out.push_str(&format!("install_source={}\n", self.install_source));
+        out.push_str(&format!("install_chrome={}\n", self.install_chrome));
+        out.push_str(&format!("install_windows={}\n", self.install_windows));
+        out.push_str("# windows_dlls_from: a Windows partition (/dev/sda3) or System32 folder to copy DLLs from\n");
+        out.push_str(&format!("windows_dlls_from={}\n", self.windows_dlls_from));
         out
     }
 
@@ -132,6 +147,10 @@ impl InstallConfig {
                     "hostname" => cfg.hostname = v.to_string(),
                     "timezone" => cfg.timezone = v.to_string(),
                     "locale" => cfg.locale = v.to_string(),
+                    "keyboard" => cfg.keyboard = v.to_string(),
+                    "install_chrome" => cfg.install_chrome = parse_bool(v),
+                    "install_windows" => cfg.install_windows = parse_bool(v),
+                    "windows_dlls_from" => cfg.windows_dlls_from = v.to_string(),
                     "username" => cfg.username = v.to_string(),
                     "user_sudo" => cfg.user_sudo = parse_bool(v),
                     "password_hash" => cfg.password_hash = v.to_string(),
@@ -164,9 +183,9 @@ impl InstallConfig {
 
     pub fn profile_description(&self) -> &'static str {
         match self.profile.as_str() {
-            "minimal-console" => "Ultra-lightweight TTY + seal + Rust stack (~350 MB)",
-            "plasma-lite" => "Lightweight KDE Plasma + Konsole + Dolphin + SDDM (no bloat)",
-            "plasma-full" => "KDE Plasma + Kate + Gwenview + Ark + extra desktop tools",
+            "minimal-console" => "Console only: terminal, Seal tools, Flatpak, Windows support",
+            "plasma-lite" => "Seal Desktop: lightweight KDE Plasma 6, Konsole, Dolphin, Seal Store",
+            "plasma-full" => "Seal Desktop Full: adds Kate, Gwenview, Okular, Ark, Calculator",
             _ => "Custom profile",
         }
     }
@@ -250,9 +269,17 @@ impl InstallConfig {
         if !matches!(self.swap_mode.as_str(), "zram" | "swapfile" | "none") {
             return Err(format!("invalid swap_mode '{}'", self.swap_mode));
         }
+        if self.keyboard.trim().is_empty()
+            || !self
+                .keyboard
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(format!("invalid keyboard layout '{}'", self.keyboard));
+        }
         if !matches!(
             self.install_source.as_str(),
-            "live-clone" | "lfs-from-source"
+            "netinstall" | "live-clone" | "lfs-from-source"
         ) {
             return Err(format!(
                 "invalid install_source '{}'",

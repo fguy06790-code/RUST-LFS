@@ -25,8 +25,8 @@ An LFS/BLFS custom Linux stack featuring the **`seal`** Rust package manager, an
 5. **`seal` (`seal-0.1.0`)** *(Custom Rust package manager for LFS/BLFS)*
    - See [seal/README.md](seal/README.md) — zero-dependency Rust package manager (`pack`, `build`, `build-tree`, `install`, `remove`, `list`, `info`, `files`, `owns`, `verify`, `resolve`) with pure-Rust SHA-256 verification, LFS merged-`/usr` safe extraction, `Sealfile` recipes, and topological dependency resolution.
 
-6. **`sealinstall` (`sealinstall-0.1.0`)** *(Archinstall-style guided installer & config manager)*
-   - Zero-dependency Rust TUI installer ([sealinstall/](sealinstall/)) with interactive menus for target disk/loopback `.img`, filesystem (`ext4`/`btrfs`/`xfs`), hostname, timezone/locale, user+sudo, lightweight desktop profiles (`plasma-lite` / `minimal-console` / `plasma-full`), Rust/PE32+ toggles, bootloader (`grub-efi`/`systemd-boot`), `zram` swap, and `--config` save/load + `--silent` / `--dry-run`.
+6. **`sealinstall` (`sealinstall-0.2.0`)** *(Guided installer & config manager)*
+   - Zero-dependency Rust installer ([sealinstall/](sealinstall/)). `sudo sealinstall` asks six questions (internet, disk, computer name + account, time zone + keyboard, desktop + extras, confirm), copies the base system, then downloads KDE Plasma 6, the Seal Store (Flatpak + Flathub + Discover), Google Chrome and Windows support (`seal-setup-desktop`). Whole-disk installs boot on both BIOS and UEFI; `--advanced` opens the full menu (dual boot into a partition, filesystem `ext4`/`btrfs`/`xfs`, bootloader, swap, `--config` save/load, `--silent`, `--dry-run`).
 
 7. **`sealflash` (`sealflash-0.1.0`)** *(Cross-platform Rust bootable USB creator — Linux & Windows `sealflash.exe`)*
    - Zero-dependency ISO/IMG USB flasher ([sealflash/](sealflash/)) with removable-USB safety lock, 4 MiB chunked writing + live MB/s progress bar, and SHA-256 readback verification (`sealflash`, `sealflash list`, `sealflash write`, `sealflash verify`). Prebuilt `sealflash.exe` for Windows is uploaded automatically by GitHub Actions CI!
@@ -34,11 +34,53 @@ An LFS/BLFS custom Linux stack featuring the **`seal`** Rust package manager, an
 8. **`sealboot` (`sealboot-0.1.0`)** *(Custom `#![no_std]` Rust x86-64 UEFI Bootloader — `BOOTX64.EFI`)*
    - Zero-dependency UEFI 2.10 bootloader ([sealboot/](sealboot/)) targeting `x86_64-unknown-uefi` with a GOP graphical Seal Linux hexagonal crest, interactive menu + countdown timer, `\EFI\SealBoot\sealboot.conf` parser, native Linux EFI Stub kernel booting (`LoadImage` + UTF-16 `load_options`), and automatic Windows Boot Manager chainloading! Prebuilt `sealboot.efi` is uploaded automatically by GitHub Actions CI!
 
-9. **Lightweight Bootable Seal Linux Live ISO (`live-iso/build-seal-iso.sh` & GitHub Actions)**
-   - Builds a lean hybrid BIOS+UEFI Live ISO from Debian 13 "trixie" (`plasma-lite`: Plasma 6 with `--no-install-recommends`, the lightweight profile and zstd squashfs, or `minimal-console` ~350 MB) preloaded with `seal`, `sealinstall`, `peloader`, `peloader-gui`, and Seal Linux branding. Trigger directly from the GitHub **Actions -> Build Lightweight Seal Linux Live ISO -> Run workflow** button!
+9. **Bootable Seal Linux ISO (`live-iso/build-seal-iso.sh` & GitHub Actions)**
+   - Hybrid BIOS+UEFI ISO from Debian 13 "trixie". The default `installer` profile boots from GRUB straight into a black terminal (already logged in) where you type `sealinstall`; the desktop is downloaded during installation, so the ISO stays small. The `plasma-lite` profile is a live Plasma 6 desktop instead. Both ship `seal`, `sealinstall`, `seal-store`, `seal-settings`, `sealflash`, `peloader` + `peloader-gui`, `/help` and the Seal branding. Trigger it from **Actions -> Build Seal Linux ISO -> Run workflow**.
+
+10. **`seal-store` (`0.2.0`) and `seal-settings` (`0.2.0`)**
+   - `seal-store`: search, install, remove and update Debian packages and Flathub apps in one place (`install firefox`, `update`), the Discover app window, and Windows support (`seal-store windows setup|import|search|get`). `seal-settings`: display, sound, Wi-Fi, Bluetooth, power, look and feel, boot menu, system.
 
 8. **Single All-in-One Script — `build-lfs-plasma-all-in-one.sh`**
    - Combines everything above (host dependencies -> LFS -> BLFS dependencies -> KDE Frameworks 6 -> KDE Plasma 6 + SDDM + branding -> `seal` + `sealinstall` -> Rust-heavy LFS -> embedded Rust PE32+ loader + X11 GUI plugin -> `--loop-build` / `--make-image` bootable disk/ISO creator) into one self-contained plaintext shell script with zero external file dependencies (regenerated via `make bundle` / `tools/bundle_all_in_one.py`).
+
+---
+
+## Installing Seal Linux
+
+1. Build the installer ISO (`sudo ./live-iso/build-seal-iso.sh`) or download it from the
+   **Build Seal Linux ISO** workflow, then flash it to a USB stick (`sealflash`) or boot it in a VM.
+2. Pick **Seal Linux Installer** in GRUB. It boots into a terminal that is already logged in.
+3. Connect to the internet (cable works by itself; `nmtui` for Wi-Fi) and type:
+
+   ```sh
+   sealinstall
+   ```
+
+   Answer the questions (disk, computer name, user and password, time zone, keyboard,
+   desktop). The installer then:
+   - partitions the disk (BIOS boot + EFI + root, so it starts on old and new PCs) and copies
+     the base system;
+   - downloads **KDE Plasma 6** (lightweight profile), the **Seal Store** (Flatpak + Flathub +
+     Discover), **Google Chrome**, and **Windows support** (peloader, `.exe` double-click,
+     LiberNT DLLs; DLLs from a Windows install on the same PC are offered too);
+   - installs GRUB the Debian way, so kernel updates keep the boot menu current.
+4. Restart, log in, and type `/help` in a terminal for every command.
+
+If the download is interrupted, the system still boots to a console; log in and run
+`sudo seal-setup-desktop` to finish. Live test login on the ISO: `root` / `seal`.
+
+### Everyday commands
+
+| Command | What it does |
+| --- | --- |
+| `/help` (or `help`) | Every Seal command with a one-line explanation (`help windows` filters) |
+| `install <app>` / `remove <app>` | Install or uninstall apps (Debian or Flathub) through the Seal Store |
+| `search <words>` | Search Debian packages and Flathub apps |
+| `update` | Update the system, Chrome and Flathub apps |
+| `seal-store` | Store window on the desktop, menu in a terminal |
+| `seal-settings` | Settings menu (display, sound, Wi-Fi, Bluetooth, power, look, boot menu) |
+| `peloader program.exe` | Run a Windows program (or double-click it) |
+| `seal-store windows import` | Copy DLLs from your own Windows installation |
 
 ---
 

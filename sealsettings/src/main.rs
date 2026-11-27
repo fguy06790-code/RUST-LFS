@@ -7,9 +7,21 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::{self, Command};
 
-const VERSION: &str = "0.1.0";
+const VERSION: &str = "0.2.0";
+
+/// Exit quietly when the reader of our output goes away (`seal-settings info | head`).
+fn default_sigpipe() {
+    extern "C" {
+        fn signal(signum: i32, handler: usize) -> usize;
+    }
+    // SIGPIPE = 13, SIG_DFL = 0 on Linux.
+    unsafe {
+        signal(13, 0);
+    }
+}
 
 fn main() {
+    default_sigpipe();
     let args: Vec<String> = env::args().collect();
     if args.len() == 1 {
         run_interactive_menu();
@@ -329,8 +341,9 @@ fn cmd_display(args: &[String]) -> i32 {
                         .and_then(|s| s.trim().parse::<u64>().ok())
                         .unwrap_or(100);
                     let target = (max * pct) / 100;
-                    if let Err(err) = fs::write(e.path().join("brightness"), format!("{}\n", target)) {
-                        eprintln!("seal-settings: failed setting brightness (try sudo): {}", err);
+                    let p = e.path().join("brightness");
+                    if !write_root(&p.to_string_lossy(), &format!("{}\n", target)) {
+                        eprintln!("seal-settings: failed setting brightness (try sudo)");
                         return 1;
                     }
                     println!("Brightness set to {}%", pct);
@@ -360,7 +373,8 @@ fn cmd_display(args: &[String]) -> i32 {
                 &["--file", "kwinrc", "--group", "NightColor", "--key", "Active", val],
             );
             if rc == 0 {
-                println!("KDE Night Light Active={}", val);
+                kwin_reconfigure();
+                println!("Night Light {}.", if val == "true" { "on" } else { "off" });
             }
             rc
         }
@@ -518,17 +532,49 @@ fn cmd_bluetooth(args: &[String]) -> i32 {
     if sub == "gui" {
         return cmd_gui(Some("bluetooth"));
     }
+    println!("=== Bluetooth ===");
     if !has_cmd("bluetoothctl") {
-        println!("Bluetooth (`bluetoothctl` / BlueZ) is not installed in this session.");
+        println!("  Bluetooth (`bluetoothctl` / BlueZ) is not installed (sudo apt install bluez).");
         return 0;
     }
+    // Without an adapter bluetoothctl waits forever for one; check sysfs first.
+    let adapters: Vec<String> = fs::read_dir("/sys/class/bluetooth")
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("hci") && !n.contains(':'))
+                .collect()
+        })
+        .unwrap_or_default();
+    if adapters.is_empty() {
+        println!("  No Bluetooth adapter found on this computer.");
+        return 0;
+    }
+    if matches!(sub, "on" | "off") && has_cmd("rfkill") {
+        let _ = Command::new("rfkill")
+            .args([if sub == "on" { "unblock" } else { "block" }, "bluetooth"])
+            .status();
+    }
+    let bt = |args: &[&str]| -> i32 {
+        let mut full = vec!["15", "bluetoothctl"];
+        full.extend_from_slice(args);
+        if has_cmd("timeout") {
+            run_cmd("timeout", &full)
+        } else {
+            run_cmd("bluetoothctl", args)
+        }
+    };
     match sub {
-        "status" => run_cmd("bluetoothctl", &["show"]),
-        "on" => run_cmd("bluetoothctl", &["power", "on"]),
-        "off" => run_cmd("bluetoothctl", &["power", "off"]),
-        "scan" => run_cmd("bluetoothctl", &["--timeout", "8", "scan", "on"]),
+        "status" => {
+            println!("  Adapters: {}", adapters.join(", "));
+            bt(&["show"])
+        }
+        "on" => bt(&["power", "on"]),
+        "off" => bt(&["power", "off"]),
+        "scan" => bt(&["--timeout", "10", "scan", "on"]),
+        "devices" => bt(&["devices"]),
         _ => {
-            eprintln!("Usage: seal-settings bluetooth [status|on|off|scan|gui]");
+            eprintln!("Usage: seal-settings bluetooth [status|on|off|scan|devices|gui]");
             2
         }
     }
@@ -594,20 +640,26 @@ fn cmd_power(args: &[String]) -> i32 {
                     return 2;
                 }
             };
-            let mut applied = 0usize;
-            if let Ok(entries) = fs::read_dir("/sys/devices/system/cpu") {
-                for e in entries.flatten() {
-                    let p = e.path().join("cpufreq/scaling_governor");
-                    if p.exists() && fs::write(&p, format!("{}\n", gov)).is_ok() {
-                        applied += 1;
-                    }
-                }
+            let govs: Vec<String> = fs::read_dir("/sys/devices/system/cpu")
+                .map(|rd| {
+                    rd.flatten()
+                        .map(|e| e.path().join("cpufreq/scaling_governor"))
+                        .filter(|p| p.exists())
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if govs.is_empty() {
+                eprintln!("seal-settings: this computer (or VM) does not let Linux change the CPU speed policy.");
+                eprintln!("Install power profiles for laptops/desktops with: seal-store install power-profiles-daemon");
+                return 1;
             }
+            let applied = govs.iter().filter(|p| write_root(p, &format!("{}\n", gov))).count();
             if applied > 0 {
                 println!("Set CPU governor '{}' on {} cores.", gov, applied);
                 0
             } else {
-                eprintln!("seal-settings: unable to set governor '{}' (try sudo or install power-profiles-daemon).", gov);
+                eprintln!("seal-settings: unable to set governor '{}' (try sudo).", gov);
                 1
             }
         }
@@ -648,39 +700,110 @@ fn eval_plasma_js(js: &str) -> i32 {
     )
 }
 
+fn desktop_file_exists(name: &str) -> bool {
+    let mut dirs = vec![
+        "/usr/share/applications".to_string(),
+        "/usr/local/share/applications".to_string(),
+        "/var/lib/flatpak/exports/share/applications".to_string(),
+    ];
+    if let Ok(home) = env::var("HOME") {
+        dirs.push(format!("{}/.local/share/applications", home));
+        dirs.push(format!("{}/.local/share/flatpak/exports/share/applications", home));
+    }
+    dirs.iter().any(|d| Path::new(d).join(name).is_file())
+}
+
+/// Sets the web-browser MIME defaults in mimeapps.list text, keeping every other line.
+fn set_default_apps(text: &str, desk: &str) -> String {
+    const KEYS: [&str; 4] = [
+        "text/html",
+        "application/xhtml+xml",
+        "x-scheme-handler/http",
+        "x-scheme-handler/https",
+    ];
+    let mut out = Vec::new();
+    let mut in_defaults = false;
+    let mut wrote = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            if in_defaults && !wrote {
+                out.extend(KEYS.iter().map(|k| format!("{}={}", k, desk)));
+                wrote = true;
+            }
+            in_defaults = t == "[Default Applications]";
+        } else if in_defaults && KEYS.iter().any(|k| t.starts_with(&format!("{}=", k))) {
+            continue;
+        }
+        out.push(line.to_string());
+    }
+    if in_defaults && !wrote {
+        out.extend(KEYS.iter().map(|k| format!("{}={}", k, desk)));
+        wrote = true;
+    }
+    if !wrote {
+        if !out.is_empty() {
+            out.push(String::new());
+        }
+        out.push("[Default Applications]".into());
+        out.extend(KEYS.iter().map(|k| format!("{}={}", k, desk)));
+    }
+    out.join("\n") + "\n"
+}
+
+fn kread(file: &str, group: &str, key: &str) -> Option<String> {
+    let bin = ["kreadconfig6", "kreadconfig5"].into_iter().find(|b| has_cmd(b))?;
+    capture_cmd(bin, &["--file", file, "--group", group, "--key", key])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn kwin_reconfigure() {
+    if let Some(q) = find_qdbus() {
+        let _ = Command::new(q)
+            .args(["org.kde.KWin", "/KWin", "reconfigure"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
 fn cmd_appearance(args: &[String]) -> i32 {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
     match sub {
         "status" => {
             println!("=== Customize Desktop, Widgets, Dock & Default Browser ===");
-            println!("  Color Scheme    : SealArctic (Cyan/Frost Dark)");
-            println!("  Icon Theme      : Papirus-Dark");
-            println!("  Desktop Layout  : Top Menu Launcher + Centered Floating App Dock (Widgets optional)");
-            println!("  Default Browser : Google Chrome (google-chrome.desktop)");
+            println!(
+                "  Color scheme    : {}",
+                kread("kdeglobals", "General", "ColorScheme").unwrap_or_else(|| "default".into())
+            );
+            println!(
+                "  Icon theme      : {}",
+                kread("kdeglobals", "Icons", "Theme").unwrap_or_else(|| "default".into())
+            );
+            println!(
+                "  Look and feel   : {}",
+                kread("kdeglobals", "KDE", "LookAndFeelPackage").unwrap_or_else(|| "default".into())
+            );
+            let browser = capture_cmd("xdg-settings", &["get", "default-web-browser"])
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| kread("kdeglobals", "General", "BrowserApplication"))
+                .unwrap_or_else(|| "not set".into());
+            println!("  Default browser : {}", browser);
             println!(
                 "  Google Chrome   : {}",
                 if Path::new("/opt/google/chrome/chrome").is_file() || has_cmd("google-chrome") {
-                    "installed (/usr/bin/google-chrome)"
+                    "installed"
                 } else {
-                    "not installed (run /usr/share/seal/google-chrome.sh)"
+                    "not installed (seal-store install chrome)"
                 }
             );
-            println!(
-                "  Papirus Path    : {}",
-                if Path::new("/usr/share/icons/Papirus-Dark").is_dir() {
-                    "installed (/usr/share/icons/Papirus-Dark)"
-                } else {
-                    "not installed yet (run /usr/share/seal/papirus-icons.sh)"
-                }
-            );
-            println!(
-                "  Logo Image      : {}",
-                if Path::new("/usr/share/pixmaps/seal-logo.jpg").is_file() {
-                    "/usr/share/pixmaps/seal-logo.jpg"
-                } else {
-                    "not installed"
-                }
-            );
+            let effects = capture_cmd("seal-effects", &["status"])
+                .map(|s| s.trim().trim_start_matches("effects: ").to_string())
+                .unwrap_or_else(|| "unknown".into());
+            println!("  Desktop effects : {}", effects);
+            println!("  Change: widgets on|off | dock bottom|left|right | browser <app> | icons <theme> | theme dark|light | effects lite|full");
             0
         }
         "widgets" => {
@@ -774,14 +897,19 @@ if (allDesktops.length > 0) {
             } else {
                 format!("{}.desktop", desktop)
             };
+            if !desktop_file_exists(&desk_file) {
+                eprintln!(
+                    "seal-settings: '{}' is not installed (look in /usr/share/applications for the right name)",
+                    desk_file
+                );
+                return 1;
+            }
             if let Ok(home) = env::var("HOME") {
                 let cfg_dir = format!("{}/.config", home);
                 let _ = fs::create_dir_all(&cfg_dir);
-                let mime = format!(
-                    "[Default Applications]\ntext/html={d}\napplication/xhtml+xml={d}\nx-scheme-handler/http={d}\nx-scheme-handler/https={d}\n",
-                    d = desk_file
-                );
-                let _ = fs::write(format!("{}/mimeapps.list", cfg_dir), mime);
+                let path = format!("{}/mimeapps.list", cfg_dir);
+                let old = fs::read_to_string(&path).unwrap_or_default();
+                let _ = fs::write(&path, set_default_apps(&old, &desk_file));
             }
             let kwrite = if Path::new("/opt/kf6/bin/kwriteconfig6").is_file() {
                 "/opt/kf6/bin/kwriteconfig6"
@@ -829,10 +957,14 @@ if (allDesktops.length > 0) {
         }
         "theme" => {
             let mode = args.get(1).map(|s| s.as_str()).unwrap_or("dark");
-            let lnf = if mode == "light" {
-                "org.kde.breeze.desktop"
-            } else {
-                "org.kde.breezedark.desktop"
+            let seal = ["/usr/share/plasma/look-and-feel/org.kde.seal.arctic", "/opt/kf6/share/plasma/look-and-feel/org.kde.seal.arctic"]
+                .iter()
+                .any(|p| Path::new(p).is_dir());
+            let lnf = match mode {
+                "light" => "org.kde.breeze.desktop",
+                "breeze-dark" => "org.kde.breezedark.desktop",
+                _ if seal => "org.kde.seal.arctic",
+                _ => "org.kde.breezedark.desktop",
             };
             if Path::new("/opt/kf6/bin/plasma-apply-lookandfeel").is_file() {
                 return run_cmd("/opt/kf6/bin/plasma-apply-lookandfeel", &["-a", lnf]);
@@ -943,8 +1075,8 @@ fn cmd_system(args: &[String]) -> i32 {
             if has_cmd("hostnamectl") {
                 return run_cmd("hostnamectl", &["set-hostname", name]);
             }
-            if let Err(e) = fs::write("/etc/hostname", format!("{}\n", name)) {
-                eprintln!("seal-settings: failed updating /etc/hostname (try sudo): {}", e);
+            if !write_root("/etc/hostname", &format!("{}\n", name)) {
+                eprintln!("seal-settings: failed updating /etc/hostname (try sudo)");
                 return 1;
             }
             println!("Hostname updated to '{}'", name);
@@ -1026,11 +1158,175 @@ fn find_sealboot_conf() -> Option<&'static str> {
     None
 }
 
+fn is_root() -> bool {
+    capture_cmd("id", &["-u"]).map(|s| s.trim() == "0").unwrap_or(false)
+}
+
+/// Runs a command as root (directly, or through sudo which asks for the password).
+fn run_root(prog: &str, args: &[&str]) -> i32 {
+    if is_root() {
+        run_cmd(prog, args)
+    } else if has_cmd("sudo") {
+        let mut full = vec![prog];
+        full.extend_from_slice(args);
+        run_cmd("sudo", &full)
+    } else {
+        eprintln!("seal-settings: '{}' needs administrator rights (run as root)", prog);
+        1
+    }
+}
+
+/// Writes a root-owned file, going through `sudo tee` when not root.
+fn write_root(path: &str, content: &str) -> bool {
+    if fs::write(path, content).is_ok() {
+        return true;
+    }
+    if !has_cmd("sudo") {
+        return false;
+    }
+    let child = Command::new("sudo")
+        .args(["tee", path])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else { return false };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(content.as_bytes());
+    }
+    child.wait().map(|s| s.success()).unwrap_or(false)
+}
+
+/// Replaces (or appends) `KEY=value` lines in shell-style config text.
+fn set_kv(text: &str, key: &str, value: &str) -> String {
+    let prefix = format!("{}=", key);
+    let mut out = Vec::new();
+    let mut done = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with(&prefix) {
+            if !done {
+                out.push(format!("{}{}", prefix, value));
+                done = true;
+            }
+        } else {
+            out.push(line.to_string());
+        }
+    }
+    if !done {
+        out.push(format!("{}{}", prefix, value));
+    }
+    out.join("\n") + "\n"
+}
+
+fn grub_menu_entries() -> Vec<String> {
+    fs::read_to_string("/boot/grub/grub.cfg")
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.trim_start().starts_with("menuentry ") && !l.starts_with(' ') && !l.starts_with('\t'))
+        .filter_map(|l| l.split(['\'', '"']).nth(1).map(|s| s.to_string()))
+        .collect()
+}
+
+fn cmd_grub(sub: &str, val: Option<&String>) -> i32 {
+    let path = "/etc/default/grub";
+    let text = fs::read_to_string(path).unwrap_or_default();
+    match sub {
+        "status" => {
+            println!("=== Boot menu (GRUB) ===");
+            let get = |k: &str| {
+                text.lines()
+                    .find_map(|l| l.strip_prefix(&format!("{}=", k)))
+                    .map(|v| v.trim_matches('"').to_string())
+                    .unwrap_or_else(|| "-".into())
+            };
+            println!("  Wait time (timeout) : {} s", get("GRUB_TIMEOUT"));
+            println!("  Default entry       : {}", get("GRUB_DEFAULT"));
+            println!("  Kernel options      : {}", get("GRUB_CMDLINE_LINUX_DEFAULT"));
+            let entries = grub_menu_entries();
+            if entries.is_empty() {
+                println!("  Menu entries        : (only root can read /boot/grub/grub.cfg: sudo seal-settings bootloader)");
+            } else {
+                println!("  Menu entries:");
+                for (i, e) in entries.iter().enumerate() {
+                    println!("    {}) {}", i, e);
+                }
+            }
+            println!("  Change: seal-settings bootloader timeout <seconds> | default <number>");
+            0
+        }
+        "timeout" | "default" => {
+            let Some(v) = val else {
+                eprintln!("Usage: seal-settings bootloader {} <number>", sub);
+                return 2;
+            };
+            if v.parse::<u32>().is_err() {
+                eprintln!("seal-settings: {} must be a whole number", sub);
+                return 2;
+            }
+            let key = if sub == "timeout" { "GRUB_TIMEOUT" } else { "GRUB_DEFAULT" };
+            if !write_root(path, &set_kv(&text, key, v)) {
+                eprintln!("seal-settings: could not write {} (try with sudo)", path);
+                return 1;
+            }
+            let rc = run_root("update-grub", &[]);
+            if rc == 0 {
+                println!("Boot menu {} set to {}.", sub, v);
+            }
+            rc
+        }
+        _ => {
+            eprintln!("Usage: seal-settings bootloader [status|timeout <sec>|default <idx>]");
+            2
+        }
+    }
+}
+
 fn cmd_bootloader(args: &[String]) -> i32 {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+    // GRUB (what sealinstall sets up) first, then systemd-boot, then SealBoot.
+    if Path::new("/etc/default/grub").is_file() {
+        return cmd_grub(sub, args.get(1));
+    }
+    let sdboot = ["/boot/efi/loader/loader.conf", "/efi/loader/loader.conf", "/boot/loader/loader.conf"]
+        .into_iter()
+        .find(|p| Path::new(p).is_file());
+    if let Some(conf) = sdboot {
+        let text = fs::read_to_string(conf).unwrap_or_default();
+        return match sub {
+            "status" => {
+                println!("=== Boot menu (systemd-boot: {}) ===", conf);
+                print!("{}", text);
+                0
+            }
+            "timeout" => match args.get(1).filter(|v| v.parse::<u32>().is_ok()) {
+                Some(v) => {
+                    let new: String = text
+                        .lines()
+                        .filter(|l| !l.trim_start().starts_with("timeout"))
+                        .map(|l| format!("{}\n", l))
+                        .collect::<String>()
+                        + &format!("timeout {}\n", v);
+                    if write_root(conf, &new) {
+                        println!("Boot menu timeout set to {}.", v);
+                        0
+                    } else {
+                        eprintln!("seal-settings: could not write {}", conf);
+                        1
+                    }
+                }
+                None => {
+                    eprintln!("Usage: seal-settings bootloader timeout <seconds>");
+                    2
+                }
+            },
+            _ => {
+                eprintln!("seal-settings: systemd-boot supports: status, timeout <sec>");
+                2
+            }
+        };
+    }
     let Some(conf_path) = find_sealboot_conf() else {
-        println!("=== SealBoot UEFI Bootloader ===");
-        println!("  sealboot.conf not found on /boot/efi (EFI partition may not be mounted).");
+        println!("=== Boot menu ===");
+        println!("  No GRUB, systemd-boot or SealBoot configuration found (is /boot/efi mounted?).");
         return 0;
     };
 
@@ -1069,8 +1365,8 @@ fn cmd_bootloader(args: &[String]) -> i32 {
             if !replaced {
                 out.insert(0, format!("{}{}", key_prefix, val));
             }
-            if let Err(e) = fs::write(conf_path, out.join("\n") + "\n") {
-                eprintln!("seal-settings: failed writing {} (try sudo): {}", conf_path, e);
+            if !write_root(conf_path, &(out.join("\n") + "\n")) {
+                eprintln!("seal-settings: failed writing {} (try sudo)", conf_path);
                 return 1;
             }
             println!("Updated {} -> {}={}", conf_path, sub, val);
@@ -1188,12 +1484,31 @@ fn cmd_info() {
         })
         .unwrap_or_else(|| "unknown".to_string());
 
+    let desktop = capture_cmd("plasmashell", &["--version"])
+        .map(|s| s.trim().replace("plasmashell", "KDE Plasma"))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "none (console)".into())
+        });
+    let session = env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "tty".into());
+    let disk = capture_cmd("df", &["-h", "--output=used,size", "/"])
+        .and_then(|s| s.lines().nth(1).map(|l| l.split_whitespace().collect::<Vec<_>>().join(" used of ")))
+        .unwrap_or_else(|| "unknown".into());
+
     println!("  OS          : {}", os_name);
     println!("  Kernel      : {}", kernel);
     println!("  CPU         : {}", cpu);
     println!("  Memory      : {}", mem_mib);
-    println!("  Icons       : Papirus-Dark");
-    println!("  Desktop     : KDE Plasma 6 (SealArctic Rice)");
+    println!("  Disk (/)    : {}", disk);
+    println!("  Desktop     : {} ({})", desktop, session);
+    println!(
+        "  Icons       : {}",
+        kread("kdeglobals", "Icons", "Theme").unwrap_or_else(|| "default".into())
+    );
+}
+
+fn pause() {
+    let _ = prompt("\nPress Enter to go back to the menu ");
 }
 
 // ---------------------------------------------------------------------------
@@ -1213,7 +1528,7 @@ fn run_interactive_menu() {
         println!("  [5] Power, CPU Profile & zram Swap");
         println!("  [6] Customize Desktop (Widgets On/Off, App Dock, Default Browser, Theme, Icons)");
         println!("  [7] System (Hostname, Timezone, Keyboard, Storage, Services)");
-        println!("  [8] SealBoot UEFI Bootloader (Default OS & Timeout)");
+        println!("  [8] Boot Menu (GRUB / SealBoot: wait time & default entry)");
         println!("  [9] Windows .exe Compatibility (peloader & LiberNT DLLs)");
         println!("  [0] About This System (Hardware & Seal Info)");
         println!("  [g] Open KDE System Settings GUI");
@@ -1221,6 +1536,7 @@ fn run_interactive_menu() {
         println!();
 
         let choice = prompt("Select a settings panel [0-9, g, q]: ");
+        let wait = !matches!(choice.as_str(), "q" | "Q" | "" | "g" | "G");
         match choice.as_str() {
             "1" => {
                 let _ = cmd_display(&["list".into()]);
@@ -1301,5 +1617,36 @@ fn run_interactive_menu() {
             "q" | "Q" | "" => break,
             _ => println!("Unknown selection."),
         }
+        if wait {
+            pause();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_browser_keeps_other_entries() {
+        let old = "[Default Applications]\ntext/plain=org.kde.kate.desktop\ntext/html=firefox.desktop\n\n[Added Associations]\nimage/png=org.kde.gwenview.desktop\n";
+        let new = set_default_apps(old, "google-chrome.desktop");
+        assert!(new.contains("text/plain=org.kde.kate.desktop"));
+        assert!(new.contains("image/png=org.kde.gwenview.desktop"));
+        assert!(new.contains("text/html=google-chrome.desktop"));
+        assert!(new.contains("x-scheme-handler/https=google-chrome.desktop"));
+        assert!(!new.contains("firefox.desktop"));
+        let fresh = set_default_apps("", "firefox.desktop");
+        assert!(fresh.starts_with("[Default Applications]\n"));
+        assert_eq!(fresh.matches("firefox.desktop").count(), 4);
+    }
+
+    #[test]
+    fn grub_key_replace_and_append() {
+        let t = "GRUB_DEFAULT=0\nGRUB_TIMEOUT=5\n";
+        let n = set_kv(t, "GRUB_TIMEOUT", "2");
+        assert_eq!(n, "GRUB_DEFAULT=0\nGRUB_TIMEOUT=2\n");
+        let a = set_kv(t, "GRUB_DISABLE_OS_PROBER", "false");
+        assert!(a.ends_with("GRUB_DISABLE_OS_PROBER=false\n"));
     }
 }

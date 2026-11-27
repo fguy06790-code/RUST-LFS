@@ -10,7 +10,7 @@ use std::process;
 
 use config::InstallConfig;
 
-const VERSION: &str = "0.1.0";
+const VERSION: &str = "0.2.0";
 
 fn print_usage() {
     println!(
@@ -19,9 +19,12 @@ fn print_usage() {
     );
     println!();
     println!("USAGE:");
-    println!("    sealinstall [OPTIONS]");
+    println!("    sudo sealinstall               Guided install: disk, name, password, desktop, then it");
+    println!("                                   downloads KDE Plasma, Seal Store, Chrome and Windows support");
+    println!("    sudo sealinstall --advanced    Menu with every option (dual boot, filesystem, bootloader, ...)");
     println!();
     println!("OPTIONS:");
+    println!("    --advanced             Open the full configuration menu instead of the guided install");
     println!("    --config <file>        Load configuration file (like archinstall --config)");
     println!("    --save-default <file>  Write default Seal Linux config file and exit");
     println!("    --silent               Run installation non-interactively using --config");
@@ -36,6 +39,7 @@ fn main() {
     let mut save_default: Option<PathBuf> = None;
     let mut silent = false;
     let mut dry_run = false;
+    let mut advanced = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -57,6 +61,7 @@ fn main() {
                 save_default = Some(PathBuf::from(&args[i]));
             }
             "--silent" => silent = true,
+            "--advanced" | "--menu" => advanced = true,
             "--dry-run" => dry_run = true,
             "-V" | "--version" => {
                 println!("sealinstall {}", VERSION);
@@ -88,6 +93,8 @@ fn main() {
         }
     }
 
+    // A loaded config is edited in the menu; a fresh install starts the guided questions.
+    let guided = !advanced && cfg_path.is_none();
     let cfg = match cfg_path {
         Some(p) => match InstallConfig::load(&p) {
             Ok(c) => c,
@@ -101,6 +108,8 @@ fn main() {
 
     let res = if silent {
         installer::run_install(&cfg, dry_run)
+    } else if guided {
+        ui::run_guided(cfg, dry_run)
     } else {
         ui::run_interactive(cfg, dry_run)
     };

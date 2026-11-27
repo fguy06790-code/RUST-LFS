@@ -108,16 +108,23 @@ jobs:
 
       - name: Build and smoke-test seal-store (unified Linux + Windows catalog)
         run: |
-          (cd sealstore && cargo build --release --offline)
+          (cd sealstore && cargo test --offline && cargo build --release --offline)
           ./sealstore/target/release/seal-store --version
           ./sealstore/target/release/seal-store --help
           ./sealstore/target/release/seal-store list
+          ./sealstore/target/release/seal-store windows status
+          ./sealstore/target/release/seal-store search firefox
           sh lfs-pkg/libernt-dlls.sh --dry-run
+          sh lfs-pkg/seal-help.sh
+          sh lfs-pkg/seal-help.sh windows
+          sh -n lfs-pkg/seal-setup-desktop.sh && bash -n lfs-pkg/seal-shell.sh
 
       - name: Build and smoke-test seal-settings (Display, Audio, Network, Power, System Settings)
         run: |
-          (cd sealsettings && cargo build --release --offline)
+          (cd sealsettings && cargo test --offline && cargo build --release --offline)
           ./sealsettings/target/release/seal-settings --version
+          ./sealsettings/target/release/seal-settings bluetooth status
+          ./sealsettings/target/release/seal-settings bootloader status
           ./sealsettings/target/release/seal-settings --help
           ./sealsettings/target/release/seal-settings info
           ./sealsettings/target/release/seal-settings display list

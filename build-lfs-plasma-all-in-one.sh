@@ -952,6 +952,12 @@ build_zero_dep_crate sealsettings seal-settings
 if [ -f "${SRC_ROOT}/lfs-pkg/seal-settings.desktop" ]; then
     install -vm644 "${SRC_ROOT}/lfs-pkg/seal-settings.desktop" "${DESTDIR}${PREFIX}/share/applications/seal-settings.desktop"
 fi
+# `/help` (or `help`, `seal-help`) lists every Seal command; shell shortcuts install/remove/search/update.
+install -vm755 "${SRC_ROOT}/lfs-pkg/seal-help.sh" "${DESTDIR}${PREFIX}/bin/seal-help"
+ln -sfn "${PREFIX}/bin/seal-help" "${DESTDIR}/help"
+install -vdm755 "${DESTDIR}/etc/seal" "${DESTDIR}/etc/profile.d"
+install -vm644 "${SRC_ROOT}/lfs-pkg/seal-shell.sh" "${DESTDIR}/etc/seal/shell.sh"
+printf '[ -n "${BASH_VERSION:-}" ] && [ -r /etc/seal/shell.sh ] && . /etc/seal/shell.sh\n' > "${DESTDIR}/etc/profile.d/seal-shell.sh"
 cp -a "${SRC_ROOT}/seal/recipes/." "${DESTDIR}${PREFIX}/share/seal/recipes/"
 install -vm755 "${SRC_ROOT}/lfs-pkg/libernt-dlls.sh" "${DESTDIR}${PREFIX}/share/seal/libernt-dlls.sh"
 install -vm755 "${SRC_ROOT}/lfs-pkg/papirus-icons.sh" "${DESTDIR}${PREFIX}/share/seal/papirus-icons.sh"
@@ -1303,7 +1309,7 @@ stage_image() {
 extract_embedded_sources() {
     _ees_dst="$1"
     if [ "${DRY_RUN}" = "1" ]; then
-        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 102 "${_ees_dst}"
+        printf '[dry-run] extract %d embedded Rust/PE-loader/kernel files -> %s\n' 105 "${_ees_dst}"
         return 0
     fi
     mkdir -p "${_ees_dst}"
@@ -3317,7 +3323,7 @@ __LFS_AIO_EOF__
     cat > "${_ees_dst}/sealstore/Cargo.toml" << '__LFS_AIO_EOF__'
 [package]
 name = "sealstore"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "seal-store — Unified Software Manager for Seal Linux (KDE Discover/Flathub + seal recipes + Microsoft winget-pkgs + LiberNT DLLs)"
 license = "MIT"
@@ -3335,43 +3341,88 @@ panic = "abort"
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/sealstore/src"
     cat > "${_ees_dst}/sealstore/src/main.rs" << '__LFS_AIO_EOF__'
-//! `seal-store` — Unified Linux & Windows Software Center for Seal Linux.
+//! `seal-store` — the Seal Linux app store.
 //!
-//! Bridges:
-//!   - Linux GUI Software Manager (KDE Discover + Flatpak / Flathub)
-//!   - Native `seal` LFS/BLFS package recipes (/usr/share/seal/recipes)
-//!   - Windows Win32 app catalog via Microsoft's public `microsoft/winget-pkgs` repository
-//!   - LiberNT x86-64 DLLs (/usr/lib/peloader/sys32) for `peloader`
+//! One place to find, install, remove and update software:
+//!   - Debian packages (apt) — the system and thousands of desktop apps
+//!   - Flathub apps (Flatpak) — the newest versions of popular desktop apps
+//!   - Windows programs — peloader support, LiberNT DLLs, your own Windows DLLs,
+//!     and the public winget catalog of Windows apps
+//!
+//! On the desktop, `seal-store` (or the Seal Store icon) opens KDE Discover with the apt and
+//! Flathub backends; in a terminal it shows a menu. Every command also works directly.
 
 use std::env;
-use std::io::{self, Write};
-use std::path::Path;
-use std::process::{self, Command};
+use std::io::{self, IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use std::process::{self, Command, Stdio};
 
-const VERSION: &str = "0.1.0";
+const VERSION: &str = "0.2.0";
+const HELPER_PY: &str = include_str!("store_helper.py");
+const FLATHUB_URL: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";
+
 const CYAN: &str = "\x1b[38;2;56;189;248m";
 const ORANGE: &str = "\x1b[38;2;249;115;22m";
+const GREEN: &str = "\x1b[32m";
 const DIM: &str = "\x1b[2m";
 const BOLD: &str = "\x1b[1m";
 const RESET: &str = "\x1b[0m";
 
+/// Popular apps that Debian does not package (or packages old versions of): name -> source.
+const ALIASES: &[(&str, &str)] = &[
+    ("chrome", "chrome"),
+    ("google-chrome", "chrome"),
+    ("google-chrome-stable", "chrome"),
+    ("firefox", "flathub:org.mozilla.firefox"),
+    ("discord", "flathub:com.discordapp.Discord"),
+    ("spotify", "flathub:com.spotify.Client"),
+    ("steam", "flathub:com.valvesoftware.Steam"),
+    ("vscode", "flathub:com.visualstudio.code"),
+    ("code", "flathub:com.visualstudio.code"),
+    ("visual-studio-code", "flathub:com.visualstudio.code"),
+    ("obs", "flathub:com.obsproject.Studio"),
+    ("obs-studio", "flathub:com.obsproject.Studio"),
+    ("zoom", "flathub:us.zoom.Zoom"),
+    ("telegram", "flathub:org.telegram.desktop"),
+    ("signal", "flathub:org.signal.Signal"),
+    ("slack", "flathub:com.slack.Slack"),
+    ("brave", "flathub:com.brave.Browser"),
+    ("edge", "flathub:com.microsoft.Edge"),
+    ("microsoft-edge", "flathub:com.microsoft.Edge"),
+    ("minecraft", "flathub:com.mojang.Minecraft"),
+    ("prismlauncher", "flathub:org.prismlauncher.PrismLauncher"),
+    ("bottles", "flathub:com.usebottles.bottles"),
+    ("heroic", "flathub:com.heroicgameslauncher.hgl"),
+    ("lutris", "flathub:net.lutris.Lutris"),
+];
+
 fn print_usage() {
-    println!(
-        "seal-store {} — Unified Software Center (Linux Discover/Flathub + seal + Windows winget-pkgs)",
-        VERSION
-    );
+    println!("{}{}Seal Store {}{} — apps for Seal Linux (Debian packages, Flathub, Windows)", BOLD, CYAN, VERSION, RESET);
     println!();
     println!("USAGE:");
-    println!("    seal-store                        Launch interactive Software Center menu");
-    println!("    seal-store gui                    Launch Linux Software Manager (KDE Discover)");
-    println!("    seal-store search <query>         Search Flathub + seal recipes + winget-pkgs");
-    println!("    seal-store install-linux <id>     Install a Linux app from Flathub (Flatpak)");
-    println!("    seal-store install-seal <pkg>     Build & install a native Seal recipe");
-    println!("    seal-store search-win <query>     Search Microsoft's public winget-pkgs catalog");
-    println!("    seal-store install-libernt        Fetch & install LiberNT x86-64 DLLs for peloader");
-    println!("    seal-store list                   List installed seal & Flatpak apps");
-    println!("    seal-store -V | --version         Show version");
+    println!("    seal-store                       Open the store (window on the desktop, menu in a terminal)");
+    println!("    seal-store search <words>        Search Debian packages and Flathub apps");
+    println!("    seal-store install <app>...      Install apps: a name (firefox), a Debian package, or a Flathub ID");
+    println!("    seal-store remove <app>...       Uninstall apps");
+    println!("    seal-store update                Update the whole system and every app");
+    println!("    seal-store list                  Show installed apps");
+    println!("    seal-store info <app>            Details about an app");
+    println!("    seal-store gui                   Open the Seal Store window (KDE Discover)");
+    println!("    seal-store menu                  Terminal menu");
+    println!();
+    println!("  Windows programs:");
+    println!("    seal-store windows               Status: peloader, .exe double-click, DLLs");
+    println!("    seal-store windows setup         Install or repair Windows support + LiberNT DLLs");
+    println!("    seal-store windows import [src]  Copy DLLs from your own Windows (partition or System32 folder)");
+    println!("    seal-store windows search <q>    Search the Windows app catalog (winget)");
+    println!("    seal-store windows get <id>      Download a Windows app's installer to ~/Downloads/Windows");
+    println!();
+    println!("  Shortcuts in the terminal: install <app>, remove <app>, search <words>, update");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------------------------
 
 fn prompt(msg: &str) -> String {
     print!("{}", msg);
@@ -3381,292 +3432,858 @@ fn prompt(msg: &str) -> String {
     s.trim().to_string()
 }
 
+fn interactive() -> bool {
+    io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
+fn confirm(msg: &str) -> bool {
+    if !interactive() {
+        return true;
+    }
+    let a = prompt(&format!("{} [Y/n]: ", msg)).to_ascii_lowercase();
+    a.is_empty() || a == "y" || a == "yes"
+}
+
 fn cmd_exists(name: &str) -> bool {
     if name.contains('/') {
         return Path::new(name).is_file();
     }
-    if let Some(paths) = env::var_os("PATH") {
-        for dir in env::split_paths(&paths) {
-            if dir.join(name).is_file() {
-                return true;
-            }
-        }
-    }
-    false
+    env::var_os("PATH")
+        .map(|paths| env::split_paths(&paths).any(|d| d.join(name).is_file()))
+        .unwrap_or(false)
 }
 
-fn ensure_flathub() {
-    if cmd_exists("flatpak") {
-        let _ = Command::new("flatpak")
-            .args([
-                "remote-add",
-                "--if-not-exists",
-                "flathub",
-                "https://dl.flathub.org/repo/flathub.flatpakrepo",
-            ])
-            .status();
-    }
+fn is_root() -> bool {
+    capture("id", &["-u"]).map(|s| s.trim() == "0").unwrap_or(false)
 }
 
-fn launch_gui_store() -> Result<(), String> {
-    if cmd_exists("plasma-discover") {
-        println!("==> Launching KDE Discover (Linux Software Manager)...");
-        Command::new("plasma-discover")
-            .spawn()
-            .map_err(|e| format!("failed launching plasma-discover: {}", e))?;
-        Ok(())
-    } else if cmd_exists("gnome-software") {
-        Command::new("gnome-software")
-            .spawn()
-            .map_err(|e| format!("failed launching gnome-software: {}", e))?;
-        Ok(())
+fn capture(prog: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(prog).args(args).stderr(Stdio::null()).output().ok()?;
+    if out.status.success() {
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
-        Err("KDE Discover (plasma-discover) is not installed on this system.".into())
+        None
     }
 }
 
-fn search_linux(query: &str) {
-    println!("\n{}{}=== Linux Apps (Flathub / Flatpak) ==={}", BOLD, CYAN, RESET);
-    if cmd_exists("flatpak") {
-        ensure_flathub();
-        let _ = Command::new("flatpak").args(["search", query]).status();
-    } else {
-        println!("  (flatpak not installed — install flatpak + plasma-discover for Flathub)");
-    }
+fn quiet_ok(prog: &str, args: &[&str]) -> bool {
+    Command::new(prog)
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
 
-    println!("\n{}{}=== Native Seal Recipes (/usr/share/seal/recipes) ==={}", BOLD, CYAN, RESET);
-    let mut found = 0;
-    for dir in ["/usr/share/seal/recipes", "seal/recipes"] {
-        if let Ok(rd) = std::fs::read_dir(dir) {
-            for e in rd.flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                if query.is_empty()
-                    || name.to_ascii_lowercase().contains(&query.to_ascii_lowercase())
-                {
-                    println!("  seal recipe: {}", name);
-                    found += 1;
+/// Runs `prog` as root: directly when already root, otherwise through sudo (asks the password).
+fn run_root(prog: &str, args: &[&str]) -> Result<(), String> {
+    let status = if is_root() {
+        Command::new(prog).args(args).status()
+    } else if cmd_exists("sudo") {
+        Command::new("sudo").arg(prog).args(args).status()
+    } else {
+        return Err(format!("'{}' needs administrator rights and sudo is not installed", prog));
+    };
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("{} {} failed (exit {:?})", prog, args.join(" "), s.code())),
+        Err(e) => Err(format!("failed to run {}: {}", prog, e)),
+    }
+}
+
+fn run_user(prog: &str, args: &[&str]) -> Result<(), String> {
+    match Command::new(prog).args(args).status() {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("{} failed (exit {:?})", prog, s.code())),
+        Err(e) => Err(format!("failed to run {}: {}", prog, e)),
+    }
+}
+
+fn helper(args: &[&str]) -> Result<String, String> {
+    if !cmd_exists("python3") {
+        return Err("python3 is needed for online search (sudo apt install python3)".into());
+    }
+    let out = Command::new("python3")
+        .arg("-I")
+        .arg("-c")
+        .arg(HELPER_PY)
+        .args(args)
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| format!("python3 failed: {}", e))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err("online lookup failed".into())
+    }
+}
+
+fn section(title: &str) {
+    println!("\n{}{}{}{}", BOLD, CYAN, title, RESET);
+}
+
+fn home() -> PathBuf {
+    PathBuf::from(env::var("HOME").unwrap_or_else(|_| "/root".into()))
+}
+
+// ---------------------------------------------------------------------------------------------
+// apt (Debian packages)
+// ---------------------------------------------------------------------------------------------
+
+fn has_apt() -> bool {
+    cmd_exists("apt-get") && cmd_exists("apt-cache")
+}
+
+fn apt_lists_ready() -> bool {
+    std::fs::read_dir("/var/lib/apt/lists")
+        .map(|rd| rd.flatten().any(|e| e.file_name().to_string_lossy().ends_with("_Packages")))
+        .unwrap_or(false)
+}
+
+fn ensure_apt_lists() -> Result<(), String> {
+    if !has_apt() {
+        return Err("apt is not available on this system".into());
+    }
+    if !apt_lists_ready() {
+        println!("{}Downloading the package lists (first time only)...{}", DIM, RESET);
+        run_root("apt-get", &["update"])?;
+    }
+    Ok(())
+}
+
+fn apt_has(pkg: &str) -> bool {
+    capture("apt-cache", &["show", "--no-all-versions", pkg])
+        .map(|s| s.contains("Package:"))
+        .unwrap_or(false)
+}
+
+fn dpkg_installed(pkg: &str) -> bool {
+    capture("dpkg-query", &["-W", "-f=${db:Status-Abbrev}", pkg])
+        .map(|s| s.starts_with("ii"))
+        .unwrap_or(false)
+}
+
+fn apt_search(query: &str) -> Vec<(String, String)> {
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let mut args = vec!["search", "--names-only"];
+    args.extend(words.iter().copied());
+    fn add(rows: &mut Vec<(String, String)>, text: Option<String>) {
+        for line in text.unwrap_or_default().lines() {
+            if let Some((n, d)) = line.split_once(" - ") {
+                if !rows.iter().any(|(x, _)| x == n) {
+                    rows.push((n.to_string(), d.to_string()));
                 }
             }
-            if found > 0 {
-                break;
+        }
+    }
+    let mut rows: Vec<(String, String)> = Vec::new();
+    add(&mut rows, capture("apt-cache", &args));
+    if rows.len() < 8 {
+        let mut full = vec!["search"];
+        full.extend(words.iter().copied());
+        add(&mut rows, capture("apt-cache", &full));
+    }
+    let ql = query.to_ascii_lowercase();
+    rows.sort_by_key(|(n, _)| (n != &ql, !n.starts_with(&ql), n.len()));
+    rows.truncate(12);
+    rows
+}
+
+fn install_chrome() -> Result<(), String> {
+    if dpkg_installed("google-chrome-stable") {
+        println!("Google Chrome is already installed.");
+        return Ok(());
+    }
+    let dir = env::temp_dir().join(format!("seal-store-chrome-{}", process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let deb = dir.join("google-chrome-stable_current_amd64.deb");
+    println!("Downloading Google Chrome from dl.google.com ...");
+    run_user(
+        "curl",
+        &[
+            "-fL",
+            "--retry",
+            "3",
+            "-o",
+            &deb.to_string_lossy(),
+            "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb",
+        ],
+    )?;
+    let _ = Command::new("chmod").args(["755", &dir.to_string_lossy()]).status();
+    let res = run_root("apt-get", &["install", "-y", &deb.to_string_lossy()]);
+    let _ = std::fs::remove_dir_all(&dir);
+    res
+}
+
+// ---------------------------------------------------------------------------------------------
+// Flatpak / Flathub
+// ---------------------------------------------------------------------------------------------
+
+fn ensure_flathub() -> Result<(), String> {
+    if !cmd_exists("flatpak") {
+        println!("Flatpak is not installed yet; installing it...");
+        ensure_apt_lists()?;
+        run_root("apt-get", &["install", "-y", "flatpak"])?;
+    }
+    let remotes = capture("flatpak", &["remotes", "--columns=name"]).unwrap_or_default();
+    if !remotes.lines().any(|l| l.trim() == "flathub") {
+        println!("Adding Flathub...");
+        run_root("flatpak", &["remote-add", "--if-not-exists", "flathub", FLATHUB_URL])?;
+    }
+    Ok(())
+}
+
+fn looks_like_flatpak_id(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    parts.len() >= 3
+        && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+}
+
+fn flathub_search(query: &str) -> Vec<(String, String, String)> {
+    match helper(&["flathub-search", query]) {
+        Ok(text) => text
+            .lines()
+            .filter_map(|l| {
+                let mut c = l.splitn(3, '\t');
+                Some((c.next()?.to_string(), c.next()?.to_string(), c.next().unwrap_or("").to_string()))
+            })
+            .collect(),
+        Err(_) => {
+            // Offline fallback: flatpak's own (possibly older) copy of the Flathub catalog.
+            capture("flatpak", &["search", "--columns=application,name,description", query])
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| {
+                    let mut c = l.splitn(3, '\t');
+                    Some((c.next()?.to_string(), c.next()?.to_string(), c.next().unwrap_or("").to_string()))
+                })
+                .filter(|(id, _, _)| looks_like_flatpak_id(id))
+                .take(12)
+                .collect()
+        }
+    }
+}
+
+fn flatpak_installed() -> Vec<(String, String, String)> {
+    capture("flatpak", &["list", "--app", "--columns=application,name,version"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let mut c = l.split('\t');
+            Some((c.next()?.to_string(), c.next().unwrap_or("").to_string(), c.next().unwrap_or("").to_string()))
+        })
+        .collect()
+}
+
+fn flatpak_install(id: &str) -> Result<(), String> {
+    ensure_flathub()?;
+    println!("Installing {} from Flathub...", id);
+    run_root("flatpak", &["install", "-y", "--noninteractive", "flathub", id])
+}
+
+// ---------------------------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------------------------
+
+fn search(query: &str) -> Result<(), String> {
+    if query.trim().is_empty() {
+        return Err("usage: seal-store search <words>".into());
+    }
+    section(&format!("Debian packages matching \"{}\"", query));
+    if has_apt() {
+        ensure_apt_lists()?;
+        let rows = apt_search(query);
+        if rows.is_empty() {
+            println!("  (none)");
+        }
+        for (name, desc) in rows {
+            let mark = if dpkg_installed(&name) { format!(" {}[installed]{}", GREEN, RESET) } else { String::new() };
+            println!("  {}{:<28}{} {}{}", ORANGE, name, RESET, desc, mark);
+        }
+    } else {
+        println!("  (apt is not available here)");
+    }
+
+    section(&format!("Flathub apps matching \"{}\"", query));
+    let installed = flatpak_installed();
+    let hits = flathub_search(query);
+    if hits.is_empty() {
+        println!("  (none, or no internet connection)");
+    }
+    for (id, name, summary) in hits.iter().take(10) {
+        let mark = if installed.iter().any(|(i, _, _)| i == id) { format!(" {}[installed]{}", GREEN, RESET) } else { String::new() };
+        println!("  {}{:<28}{} {} — {}{}", ORANGE, id, RESET, name, summary, mark);
+    }
+    println!("\n{}Install with: seal-store install <name or id>   (or just: install <name>){}", DIM, RESET);
+    Ok(())
+}
+
+fn install_one(app: &str) -> Result<(), String> {
+    let lower = app.to_ascii_lowercase();
+    if let Some((_, target)) = ALIASES.iter().find(|(a, _)| *a == lower) {
+        if *target == "chrome" {
+            return install_chrome();
+        }
+        if let Some(id) = target.strip_prefix("flathub:") {
+            return flatpak_install(id);
+        }
+    }
+    if looks_like_flatpak_id(app) {
+        return flatpak_install(app);
+    }
+    if has_apt() {
+        ensure_apt_lists()?;
+        if apt_has(app) {
+            if dpkg_installed(app) {
+                println!("{} is already installed.", app);
+                return Ok(());
+            }
+            println!("Installing the Debian package {}...", app);
+            return run_root("apt-get", &["install", "-y", app]);
+        }
+    }
+    // Not a Debian package: look it up on Flathub by name.
+    let hits = flathub_search(app);
+    let exact: Vec<&(String, String, String)> = hits
+        .iter()
+        .filter(|(id, name, _)| {
+            name.eq_ignore_ascii_case(app)
+                || id.rsplit('.').next().map(|l| l.eq_ignore_ascii_case(app)).unwrap_or(false)
+        })
+        .collect();
+    if let Some((id, name, summary)) = exact.first() {
+        if confirm(&format!("Install {} ({}) — {} from Flathub?", name, id, summary)) {
+            return flatpak_install(id);
+        }
+        return Err("cancelled".into());
+    }
+    if !hits.is_empty() && interactive() {
+        println!("No app is called exactly \"{}\". Did you mean:", app);
+        for (i, (id, name, summary)) in hits.iter().take(6).enumerate() {
+            println!("  {}) {} ({}) — {}", i + 1, name, id, summary);
+        }
+        let a = prompt("Number to install (Enter to cancel): ");
+        if let Ok(n) = a.parse::<usize>() {
+            if n >= 1 && n <= hits.len().min(6) {
+                return flatpak_install(&hits[n - 1].0);
+            }
+        }
+        return Err("cancelled".into());
+    }
+    Err(format!("no app called \"{}\" was found; try: seal-store search {}", app, app))
+}
+
+fn install(apps: &[String]) -> Result<(), String> {
+    if apps.is_empty() {
+        return Err("usage: seal-store install <app>...".into());
+    }
+    let mut failed = Vec::new();
+    for app in apps {
+        if let Err(e) = install_one(app) {
+            eprintln!("{}seal-store:{} {}: {}", ORANGE, RESET, app, e);
+            failed.push(app.clone());
+        } else {
+            println!("{}Installed {}.{}", GREEN, app, RESET);
+        }
+    }
+    if failed.is_empty() { Ok(()) } else { Err(format!("not installed: {}", failed.join(", "))) }
+}
+
+fn remove_one(app: &str) -> Result<(), String> {
+    let lower = app.to_ascii_lowercase();
+    let mut target = app.to_string();
+    if let Some((_, t)) = ALIASES.iter().find(|(a, _)| *a == lower) {
+        if *t == "chrome" {
+            target = "google-chrome-stable".into();
+        } else if let Some(id) = t.strip_prefix("flathub:") {
+            target = id.to_string();
+        }
+    }
+    let flatpaks = flatpak_installed();
+    if let Some((id, _, _)) = flatpaks
+        .iter()
+        .find(|(id, name, _)| id == &target || name.eq_ignore_ascii_case(&target))
+    {
+        return run_root("flatpak", &["uninstall", "-y", "--noninteractive", id]);
+    }
+    if dpkg_installed(&target) {
+        return run_root("apt-get", &["remove", "-y", &target]);
+    }
+    Err(format!("\"{}\" is not installed (see: seal-store list)", app))
+}
+
+fn remove(apps: &[String]) -> Result<(), String> {
+    if apps.is_empty() {
+        return Err("usage: seal-store remove <app>...".into());
+    }
+    let mut failed = Vec::new();
+    for app in apps {
+        match remove_one(app) {
+            Ok(()) => println!("{}Removed {}.{}", GREEN, app, RESET),
+            Err(e) => {
+                eprintln!("{}seal-store:{} {}", ORANGE, RESET, e);
+                failed.push(app.clone());
             }
         }
     }
-    if found == 0 {
-        println!("  (no matching local seal recipes)");
-    }
+    if failed.is_empty() { Ok(()) } else { Err(format!("not removed: {}", failed.join(", "))) }
 }
 
-fn search_windows_winget(query: &str) {
-    println!(
-        "\n{}{}=== Windows Win32 Catalog (microsoft/winget-pkgs) ==={}",
-        BOLD, ORANGE, RESET
-    );
-    println!(
-        "{}Note: Official Microsoft Store UWP/MSIX DRM apps require Windows; searching open Win32 winget-pkgs manifests.{}",
-        DIM, RESET
-    );
-    if !cmd_exists("python3") {
-        println!("  (python3 required to query winget-pkgs GitHub catalog)");
-        return;
+fn update() -> Result<(), String> {
+    let mut problems = Vec::new();
+    if has_apt() {
+        section("Updating the system (Debian packages, Google Chrome)");
+        if let Err(e) = run_root("apt-get", &["update"]) {
+            problems.push(e);
+        } else if let Err(e) = run_root("apt-get", &["full-upgrade", "-y"]) {
+            problems.push(e);
+        }
+        let _ = run_root("apt-get", &["autoremove", "-y"]);
     }
-
-    let py = r#"
-import json, sys, urllib.parse, urllib.request
-q = urllib.parse.quote(sys.argv[1])
-url = f"https://api.github.com/search/code?q={q}+repo:microsoft/winget-pkgs+path:manifests+extension:yaml&per_page=10"
-req = urllib.request.Request(url, headers={"User-Agent": "seal-store/0.1"})
-try:
-    with urllib.request.urlopen(req, timeout=12) as r:
-        data = json.loads(r.read())
-    seen = set()
-    for item in data.get("items", []):
-        parts = item.get("path", "").split("/")
-        if len(parts) >= 4:
-            pkg_id = f"{parts[2]}.{parts[3]}"
-            if pkg_id not in seen:
-                seen.add(pkg_id)
-                print(f"  {pkg_id:38s}  https://github.com/microsoft/winget-pkgs/tree/master/{'/'.join(parts[:4])}")
-    if not seen:
-        print("  (no winget-pkgs matches — GitHub search API may require auth or try a broader term)")
-except Exception as e:
-    print(f"  Browse Windows catalog online: https://winget.run/search?query={q}")
-    print(f"  (GitHub API note: {e})")
-"#;
-    let _ = Command::new("python3").args(["-c", py, query]).status();
-}
-
-fn install_linux_flatpak(app_id: &str) -> Result<(), String> {
-    if !cmd_exists("flatpak") {
-        return Err("flatpak is not installed".into());
-    }
-    ensure_flathub();
-    let status = Command::new("flatpak")
-        .args(["install", "-y", "flathub", app_id])
-        .status()
-        .map_err(|e| format!("flatpak failed: {}", e))?;
-    if !status.success() {
-        return Err(format!("flatpak install failed for '{}'", app_id));
-    }
-    Ok(())
-}
-
-fn install_seal_pkg(pkg: &str) -> Result<(), String> {
-    if !cmd_exists("seal") {
-        return Err("seal package manager is not installed".into());
-    }
-    let recipes_dir = if Path::new("/usr/share/seal/recipes").is_dir() {
-        "/usr/share/seal/recipes"
-    } else {
-        "seal/recipes"
-    };
-    let status = Command::new("seal")
-        .args([
-            "build-tree",
-            recipes_dir,
-            pkg,
-            "--out-dir",
-            "/var/cache/seal",
-            "--install",
-        ])
-        .status()
-        .map_err(|e| format!("seal failed: {}", e))?;
-    if !status.success() {
-        return Err(format!("seal build-tree failed for '{}'", pkg));
-    }
-    Ok(())
-}
-
-fn install_libernt_dlls() -> Result<(), String> {
-    let script = if Path::new("/usr/share/seal/libernt-dlls.sh").is_file() {
-        "/usr/share/seal/libernt-dlls.sh"
-    } else if Path::new("lfs-pkg/libernt-dlls.sh").is_file() {
-        "lfs-pkg/libernt-dlls.sh"
-    } else {
-        return Err("libernt-dlls.sh helper not found".into());
-    };
-    let status = Command::new("sh")
-        .arg(script)
-        .status()
-        .map_err(|e| format!("failed launching libernt-dlls.sh: {}", e))?;
-    if !status.success() {
-        return Err("libernt-dlls.sh failed".into());
-    }
-    Ok(())
-}
-
-fn list_installed() {
-    println!("{}{}=== Installed Seal Packages ==={}", BOLD, CYAN, RESET);
-    if cmd_exists("seal") {
-        let _ = Command::new("seal").arg("list").status();
-    } else {
-        println!("  (seal not in PATH)");
-    }
-
-    println!("\n{}{}=== Installed Flatpak / Flathub Apps ==={}", BOLD, CYAN, RESET);
     if cmd_exists("flatpak") {
-        let _ = Command::new("flatpak").args(["list", "--app"]).status();
-    } else {
-        println!("  (flatpak not installed)");
+        section("Updating Flathub apps");
+        if let Err(e) = run_root("flatpak", &["update", "-y", "--noninteractive"]) {
+            problems.push(e);
+        }
+        let _ = run_root("flatpak", &["uninstall", "--unused", "-y", "--noninteractive"]);
     }
+    if problems.is_empty() {
+        println!("\n{}Everything is up to date.{}", GREEN, RESET);
+        Ok(())
+    } else {
+        Err(problems.join("; "))
+    }
+}
 
-    let sys32 = Path::new("/usr/lib/peloader/sys32");
-    let dll_count = std::fs::read_dir(sys32)
+fn desktop_apps() -> Vec<String> {
+    let mut names = Vec::new();
+    for dir in ["/usr/share/applications", "/usr/local/share/applications"] {
+        let Ok(rd) = std::fs::read_dir(dir) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().map(|x| x != "desktop").unwrap_or(true) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&p) else { continue };
+            if text.lines().any(|l| l.trim() == "NoDisplay=true" || l.trim() == "Hidden=true") {
+                continue;
+            }
+            if let Some(n) = text.lines().find_map(|l| l.strip_prefix("Name=")) {
+                if !names.iter().any(|x: &String| x == n) {
+                    names.push(n.to_string());
+                }
+            }
+        }
+    }
+    names.sort_by_key(|n| n.to_ascii_lowercase());
+    names
+}
+
+fn list() -> Result<(), String> {
+    section("Desktop apps");
+    let apps = desktop_apps();
+    if apps.is_empty() {
+        println!("  (none)");
+    } else {
+        for chunk in apps.chunks(4) {
+            println!("  {}", chunk.iter().map(|s| format!("{:<26}", s)).collect::<String>());
+        }
+    }
+    section("Flathub apps");
+    let flatpaks = flatpak_installed();
+    if flatpaks.is_empty() {
+        println!("  (none yet — try: seal-store install firefox)");
+    }
+    for (id, name, ver) in flatpaks {
+        println!("  {:<28} {} {}", id, name, ver);
+    }
+    if let Some(n) = capture("dpkg-query", &["-f", ".\n", "-W"]) {
+        section("System");
+        println!("  {} Debian packages installed", n.lines().count());
+    }
+    let dlls = count_dlls(Path::new("/usr/lib/peloader/sys32"));
+    let own = count_dlls(&home().join(".local/share/peloader/drive_c/windows/system32"));
+    println!("  Windows support: {} LiberNT DLLs, {} DLLs from your Windows", dlls, own);
+    Ok(())
+}
+
+fn info(app: &str) -> Result<(), String> {
+    if looks_like_flatpak_id(app) {
+        ensure_flathub()?;
+        return run_user("flatpak", &["remote-info", "flathub", app]);
+    }
+    if has_apt() {
+        ensure_apt_lists()?;
+        if let Some(text) = capture("apt-cache", &["show", "--no-all-versions", app]) {
+            let keep = ["Package:", "Version:", "Installed-Size:", "Homepage:", "Description:"];
+            for line in text.lines() {
+                if keep.iter().any(|k| line.starts_with(k)) || line.starts_with(' ') {
+                    println!("{}", line);
+                }
+            }
+            println!(
+                "Status: {}",
+                if dpkg_installed(app) { "installed" } else { "not installed (seal-store install it)" }
+            );
+            return Ok(());
+        }
+    }
+    let hits = flathub_search(app);
+    if let Some((id, name, summary)) = hits.first() {
+        println!("{} ({}) on Flathub — {}", name, id, summary);
+        println!("More: seal-store info {}", id);
+        return Ok(());
+    }
+    Err(format!("nothing found for \"{}\"", app))
+}
+
+fn gui() -> Result<(), String> {
+    let graphical = env::var_os("WAYLAND_DISPLAY").is_some() || env::var_os("DISPLAY").is_some();
+    if graphical && cmd_exists("plasma-discover") {
+        Command::new("plasma-discover")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to open the Seal Store window: {}", e))?;
+        return Ok(());
+    }
+    if graphical && !interactive() && cmd_exists("konsole") {
+        Command::new("konsole")
+            .args(["-e", "seal-store", "menu"])
+            .spawn()
+            .map_err(|e| format!("failed to open konsole: {}", e))?;
+        return Ok(());
+    }
+    if !cmd_exists("plasma-discover") {
+        println!("{}The Seal Store window (KDE Discover) is not installed; using the terminal store.{}", DIM, RESET);
+        println!("{}Install it with: seal-store install plasma-discover{}", DIM, RESET);
+    }
+    menu();
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Windows support
+// ---------------------------------------------------------------------------------------------
+
+fn count_dlls(dir: &Path) -> usize {
+    std::fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
-                .filter(|e| {
-                    e.file_name()
-                        .to_string_lossy()
-                        .to_ascii_lowercase()
-                        .ends_with(".dll")
-                })
+                .filter(|e| e.file_name().to_string_lossy().to_ascii_lowercase().ends_with(".dll"))
                 .count()
         })
-        .unwrap_or(0);
-    println!(
-        "\n{}{}=== LiberNT / Windows DLLs (/usr/lib/peloader/sys32) ==={}\n  {} PE32+ DLL(s) installed",
-        BOLD, ORANGE, RESET, dll_count
-    );
+        .unwrap_or(0)
 }
 
-fn run_interactive() {
+fn windows_status() -> Result<(), String> {
+    section("Windows program support");
+    let pel = capture("peloader", &["--version"]).map(|s| s.lines().next().unwrap_or("").to_string());
+    match pel {
+        Some(v) => println!("  peloader          : {}{}{}", GREEN, v.trim(), RESET),
+        None => println!("  peloader          : {}not installed{} (seal-store windows setup)", ORANGE, RESET),
+    }
+    println!(
+        "  Windows windows   : {}",
+        if Path::new("/usr/lib/peloader/libpeloader_gui.so").is_file() { "yes (GUI backend installed)" } else { "no GUI backend" }
+    );
+    let binfmt = Path::new("/proc/sys/fs/binfmt_misc/PE64").exists() || Path::new("/proc/sys/fs/binfmt_misc/peloader").exists();
+    println!(
+        "  .exe double-click : {}",
+        if binfmt { "on" } else { "off (seal-store windows setup turns it on)" }
+    );
+    println!("  LiberNT DLLs      : {} in /usr/lib/peloader/sys32", count_dlls(Path::new("/usr/lib/peloader/sys32")));
+    let own = home().join(".local/share/peloader/drive_c/windows/system32");
+    println!("  Your Windows DLLs : {} in {}", count_dlls(&own), own.display());
+    println!("\n{}Run a program: peloader program.exe   (or double-click it in Dolphin){}", DIM, RESET);
+    Ok(())
+}
+
+fn windows_setup() -> Result<(), String> {
+    section("Setting up Windows program support");
+    if has_apt() {
+        ensure_apt_lists()?;
+        let need: Vec<&str> = ["cabextract", "p7zip-full", "python3", "curl"]
+            .into_iter()
+            .filter(|p| !dpkg_installed(p))
+            .collect();
+        if !need.is_empty() {
+            let mut args = vec!["install", "-y"];
+            args.extend(need.iter().copied());
+            run_root("apt-get", &args)?;
+        }
+    }
+    if !cmd_exists("peloader") {
+        return Err("peloader is missing; reinstall it with: sudo seal-setup-desktop".into());
+    }
+    if !Path::new("/usr/lib/binfmt.d/peloader.conf").is_file() {
+        run_root(
+            "sh",
+            &[
+                "-c",
+                "mkdir -p /usr/lib/binfmt.d && printf ':PE64:M::MZ::/usr/bin/peloader:\\n' > /usr/lib/binfmt.d/peloader.conf",
+            ],
+        )?;
+    }
+    let _ = run_root("systemctl", &["restart", "systemd-binfmt"]);
+    let script = "/usr/share/seal/libernt-dlls.sh";
+    if Path::new(script).is_file() {
+        println!("Downloading the LiberNT DLLs (open-source Windows libraries)...");
+        run_root("sh", &[script])?;
+    } else {
+        println!("{}libernt-dlls.sh is not on this system; skipping the LiberNT download.{}", DIM, RESET);
+    }
+    windows_status()
+}
+
+fn find_system32(root: &Path) -> Option<PathBuf> {
+    let find = |dir: &Path, name: &str| -> Option<PathBuf> {
+        std::fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name))
+            .map(|e| e.path())
+    };
+    if find(root, "msvcrt.dll").is_some() {
+        return Some(root.to_path_buf());
+    }
+    let sys32 = find(&find(root, "Windows")?, "System32")?;
+    find(&sys32, "msvcrt.dll").map(|_| sys32)
+}
+
+fn windows_import(src: Option<&str>) -> Result<(), String> {
+    let tool = "peloader-import-windows-dlls";
+    if !cmd_exists(tool) {
+        return Err(format!("{} is not installed", tool));
+    }
+    println!("{}These DLLs belong to Microsoft: use only your own licensed Windows, on this computer.{}", DIM, RESET);
+    // A folder: import from it directly.
+    if let Some(s) = src.filter(|s| !s.starts_with("/dev/")) {
+        let dir = find_system32(Path::new(s)).ok_or_else(|| format!("no Windows System32 folder found in {}", s))?;
+        return run_user(tool, &[&dir.to_string_lossy()]);
+    }
+    // Already-mounted Windows (Dolphin mounts NTFS under /media/<user>/...)?
+    if src.is_none() && quiet_ok(tool, &["--list"]) {
+        return run_user(tool, &[]);
+    }
+    // A partition: mount it read-only, import, unmount.
+    let parts: Vec<String> = match src {
+        Some(dev) => vec![dev.to_string()],
+        None => capture("lsblk", &["-pnr", "-o", "NAME,FSTYPE,TYPE"])
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| {
+                let c: Vec<&str> = l.split(' ').collect();
+                (c.len() >= 3 && c[1] == "ntfs" && c[2] == "part").then(|| c[0].to_string())
+            })
+            .collect(),
+    };
+    if parts.is_empty() {
+        return Err("no Windows partition found; plug in the disk or pass a folder: seal-store windows import /path/to/Windows/System32".into());
+    }
+    let mnt = "/mnt/seal-windows";
+    for dev in parts {
+        println!("Looking for Windows on {}...", dev);
+        let _ = run_root("mkdir", &["-p", mnt]);
+        let mounted = run_root("mount", &["-t", "ntfs3", "-o", "ro", &dev, mnt]).is_ok()
+            || run_root("mount", &["-t", "ntfs-3g", "-o", "ro", &dev, mnt]).is_ok();
+        if !mounted {
+            continue;
+        }
+        let res = match find_system32(Path::new(mnt)) {
+            Some(dir) => Some(run_user(tool, &[&dir.to_string_lossy()])),
+            None => None,
+        };
+        let _ = run_root("umount", &[mnt]);
+        if let Some(r) = res {
+            return r;
+        }
+    }
+    Err("none of the NTFS partitions has a Windows\\System32 folder".into())
+}
+
+fn windows_search(query: &str) -> Result<(), String> {
+    if query.trim().is_empty() {
+        return Err("usage: seal-store windows search <words>".into());
+    }
+    section(&format!("Windows apps matching \"{}\" (winget catalog)", query));
+    let text = helper(&["winget-search", query])?;
+    if text.trim().is_empty() {
+        println!("  (none)");
+    }
+    for line in text.lines() {
+        let c: Vec<&str> = line.splitn(3, '\t').collect();
+        if c.len() == 3 {
+            println!("  {}{:<36}{} {} {}", ORANGE, c[0], RESET, c[1], c[2]);
+        }
+    }
+    println!("\n{}Download one with: seal-store windows get <id>{}", DIM, RESET);
+    Ok(())
+}
+
+fn windows_get(id: &str) -> Result<(), String> {
+    let out = home().join("Downloads/Windows");
+    let text = helper(&["winget-get", id, &out.to_string_lossy()])?;
+    let path = text.lines().last().unwrap_or("").trim().to_string();
+    println!("{}Saved {}{}", GREEN, path, RESET);
+    println!("Run it with: peloader \"{}\"", path);
+    println!(
+        "{}peloader runs many simple and portable Windows programs; big installers and apps that need\n\
+         drivers, DirectX 12 or anti-cheat may not work yet.{}",
+        DIM, RESET
+    );
+    Ok(())
+}
+
+fn windows(args: &[String]) -> Result<(), String> {
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+    match sub {
+        "status" => windows_status(),
+        "setup" | "repair" | "install" => windows_setup(),
+        "import" => windows_import(args.get(1).map(|s| s.as_str())),
+        "search" => windows_search(&args[1.min(args.len())..].join(" ")),
+        "get" | "download" => match args.get(1) {
+            Some(id) => windows_get(id),
+            None => Err("usage: seal-store windows get <id>  (find ids with: seal-store windows search <name>)".into()),
+        },
+        other => Err(format!("unknown windows command '{}' (status, setup, import, search, get)", other)),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Terminal menu
+// ---------------------------------------------------------------------------------------------
+
+fn pause() {
+    let _ = prompt(&format!("\n{}Press Enter to go back to the menu{}", DIM, RESET));
+}
+
+fn report(res: Result<(), String>) {
+    if let Err(e) = res {
+        eprintln!("{}seal-store:{} {}", ORANGE, RESET, e);
+    }
+}
+
+fn menu() {
     loop {
         println!();
-        println!(
-            "{}{}================================================================{}",
-            BOLD, CYAN, RESET
-        );
-        println!(
-            "{}{}  SEAL STORE {} — Linux Software Manager & Windows App Catalog{}",
-            BOLD, CYAN, VERSION, RESET
-        );
-        println!(
-            "{}{}================================================================{}",
-            BOLD, CYAN, RESET
-        );
-        println!("  [1] Open Linux Software Manager GUI (KDE Discover + Flathub)");
-        println!("  [2] Search Linux apps (Flathub + Seal recipes)");
-        println!("  [3] Install a Linux app from Flathub (Flatpak ID)");
-        println!("  [4] Install a native Seal package (seal recipes)");
-        println!("  [5] Search Windows apps (Microsoft winget-pkgs catalog)");
-        println!("  [6] Install / Update LiberNT x86-64 DLLs (/usr/lib/peloader/sys32)");
-        println!("  [7] List installed apps & DLL count");
-        println!("  [q] Quit");
-        println!();
-
-        match prompt("seal-store> ").as_str() {
+        println!("{}{}================================================================{}", BOLD, CYAN, RESET);
+        println!("{}{}  SEAL STORE {}{}", BOLD, CYAN, VERSION, RESET);
+        println!("{}{}================================================================{}", BOLD, CYAN, RESET);
+        println!("  1) Search apps");
+        println!("  2) Install an app");
+        println!("  3) Remove an app");
+        println!("  4) Update everything");
+        println!("  5) Installed apps");
+        println!("  6) Open the Seal Store window (Discover)");
+        println!("  7) Windows support: status, set up, copy DLLs from your Windows");
+        println!("  8) Search Windows apps (winget catalog)");
+        println!("  q) Quit");
+        let choice = prompt("seal-store> ");
+        match choice.as_str() {
             "1" => {
-                if let Err(e) = launch_gui_store() {
-                    eprintln!("Error: {}", e);
+                let q = prompt("Search for: ");
+                if !q.is_empty() {
+                    report(search(&q));
+                    pause();
                 }
             }
             "2" => {
-                let q = prompt("Search Linux apps: ");
-                if !q.is_empty() {
-                    search_linux(&q);
+                let a = prompt("App to install (name, Debian package or Flathub ID): ");
+                if !a.is_empty() {
+                    report(install(&a.split_whitespace().map(String::from).collect::<Vec<_>>()));
+                    pause();
                 }
             }
             "3" => {
-                let id = prompt("Flathub Application ID (e.g. org.mozilla.firefox): ");
-                if !id.is_empty() {
-                    if let Err(e) = install_linux_flatpak(&id) {
-                        eprintln!("Error: {}", e);
-                    }
+                let a = prompt("App to remove: ");
+                if !a.is_empty() {
+                    report(remove(&a.split_whitespace().map(String::from).collect::<Vec<_>>()));
+                    pause();
                 }
             }
             "4" => {
-                let pkg = prompt("Seal recipe name (e.g. peloader-gui, libernt-dlls): ");
-                if !pkg.is_empty() {
-                    if let Err(e) = install_seal_pkg(&pkg) {
-                        eprintln!("Error: {}", e);
-                    }
-                }
+                report(update());
+                pause();
             }
             "5" => {
-                let q = prompt("Search Windows winget-pkgs (e.g. 7zip, notepad++): ");
-                if !q.is_empty() {
-                    search_windows_winget(&q);
-                }
+                report(list());
+                pause();
             }
             "6" => {
-                if let Err(e) = install_libernt_dlls() {
-                    eprintln!("Error: {}", e);
+                if cmd_exists("plasma-discover") {
+                    report(gui());
+                } else {
+                    println!("The Seal Store window (KDE Discover) is not installed. Install it with option 2: plasma-discover");
+                    pause();
                 }
             }
-            "7" => list_installed(),
-            "q" | "Q" => break,
-            _ => println!("Choose 1-7 or q."),
+            "7" => {
+                report(windows_status());
+                println!("\n  s) Set up / repair Windows support   i) Copy DLLs from your Windows   Enter) back");
+                match prompt("> ").as_str() {
+                    "s" | "S" => report(windows_setup()),
+                    "i" | "I" => {
+                        let src = prompt("Windows partition or System32 folder (Enter = find it): ");
+                        report(windows_import(if src.is_empty() { None } else { Some(&src) }));
+                    }
+                    _ => continue,
+                }
+                pause();
+            }
+            "8" => {
+                let q = prompt("Search Windows apps for: ");
+                if !q.is_empty() {
+                    report(windows_search(&q));
+                    let id = prompt("ID to download (Enter to skip): ");
+                    if !id.is_empty() {
+                        report(windows_get(&id));
+                    }
+                    pause();
+                }
+            }
+            "q" | "Q" | "" => break,
+            _ => println!("Choose 1-8 or q."),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+
+fn install_seal_recipe(pkg: &str) -> Result<(), String> {
+    if !cmd_exists("seal") {
+        return Err("the seal package manager is not installed".into());
+    }
+    let recipes = if Path::new("/usr/share/seal/recipes").is_dir() { "/usr/share/seal/recipes" } else { "seal/recipes" };
+    run_root("seal", &["build-tree", recipes, pkg, "--out-dir", "/var/cache/seal", "--install"])
+}
+
+/// Exit quietly when the reader of our output goes away (`seal-store search x | head`)
+/// instead of panicking on a broken pipe.
+fn default_sigpipe() {
+    extern "C" {
+        fn signal(signum: i32, handler: usize) -> usize;
+    }
+    // SIGPIPE = 13, SIG_DFL = 0 on Linux.
+    unsafe {
+        signal(13, 0);
     }
 }
 
 fn main() {
+    default_sigpipe();
     let args: Vec<String> = env::args().collect();
     if args.len() == 1 {
-        run_interactive();
+        let res = if interactive() { menu(); Ok(()) } else { gui() };
+        if let Err(e) = res {
+            eprintln!("seal-store: {}", e);
+            process::exit(1);
+        }
         return;
     }
-
+    let rest = &args[2..];
     let res = match args[1].as_str() {
         "-h" | "--help" | "help" => {
             print_usage();
@@ -3676,50 +4293,57 @@ fn main() {
             println!("seal-store {}", VERSION);
             Ok(())
         }
-        "gui" => launch_gui_store(),
-        "list" | "ls" => {
-            list_installed();
+        "gui" | "open" | "window" => gui(),
+        "menu" => {
+            menu();
             Ok(())
         }
-        "search" => {
-            if args.len() < 3 {
-                Err("usage: seal-store search <query>".into())
-            } else {
-                let q = args[2..].join(" ");
-                search_linux(&q);
-                search_windows_winget(&q);
-                Ok(())
-            }
-        }
-        "search-win" => {
-            if args.len() < 3 {
-                Err("usage: seal-store search-win <query>".into())
-            } else {
-                search_windows_winget(&args[2..].join(" "));
-                Ok(())
-            }
-        }
-        "install-linux" => {
-            if args.len() != 3 {
-                Err("usage: seal-store install-linux <flathub_app_id>".into())
-            } else {
-                install_linux_flatpak(&args[2])
-            }
-        }
-        "install-seal" => {
-            if args.len() != 3 {
-                Err("usage: seal-store install-seal <recipe_name>".into())
-            } else {
-                install_seal_pkg(&args[2])
-            }
-        }
-        "install-libernt" => install_libernt_dlls(),
-        other => Err(format!("unknown command '{}' (try 'seal-store --help')", other)),
+        "search" | "find" => search(&rest.join(" ")),
+        "install" | "add" | "get" => install(rest),
+        "remove" | "uninstall" | "delete" => remove(rest),
+        "update" | "upgrade" => update(),
+        "list" | "ls" | "installed" => list(),
+        "info" | "show" => match rest.first() {
+            Some(a) => info(a),
+            None => Err("usage: seal-store info <app>".into()),
+        },
+        "windows" | "win" | "exe" => windows(rest),
+        // Older command names keep working.
+        "install-linux" => install(rest),
+        "search-win" => windows_search(&rest.join(" ")),
+        "install-libernt" => windows_setup(),
+        "install-seal" => match rest.first() {
+            Some(p) => install_seal_recipe(p),
+            None => Err("usage: seal-store install-seal <recipe>".into()),
+        },
+        other => Err(format!("unknown command '{}' (try: seal-store --help)", other)),
     };
-
     if let Err(e) = res {
-        eprintln!("seal-store: {}", e);
+        eprintln!("{}seal-store:{} {}", ORANGE, RESET, e);
         process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flatpak_ids() {
+        assert!(looks_like_flatpak_id("org.mozilla.firefox"));
+        assert!(looks_like_flatpak_id("com.visualstudio.code"));
+        assert!(!looks_like_flatpak_id("firefox"));
+        assert!(!looks_like_flatpak_id("libreoffice-writer"));
+        assert!(!looks_like_flatpak_id("a..b"));
+        assert!(!looks_like_flatpak_id("python3.13"));
+    }
+
+    #[test]
+    fn aliases_resolve() {
+        assert!(ALIASES.iter().any(|(a, t)| *a == "chrome" && *t == "chrome"));
+        for (_, t) in ALIASES {
+            assert!(*t == "chrome" || looks_like_flatpak_id(t.trim_start_matches("flathub:")));
+        }
     }
 }
 __LFS_AIO_EOF__
@@ -3727,7 +4351,7 @@ __LFS_AIO_EOF__
     cat > "${_ees_dst}/sealsettings/Cargo.toml" << '__LFS_AIO_EOF__'
 [package]
 name = "sealsettings"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Lightweight Seal Linux System Settings CLI/TUI & KDE System Settings launcher (Display, Audio, Network, Power, Appearance, Bootloader, Win32)"
 license = "MIT"
@@ -3754,9 +4378,21 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::{self, Command};
 
-const VERSION: &str = "0.1.0";
+const VERSION: &str = "0.2.0";
+
+/// Exit quietly when the reader of our output goes away (`seal-settings info | head`).
+fn default_sigpipe() {
+    extern "C" {
+        fn signal(signum: i32, handler: usize) -> usize;
+    }
+    // SIGPIPE = 13, SIG_DFL = 0 on Linux.
+    unsafe {
+        signal(13, 0);
+    }
+}
 
 fn main() {
+    default_sigpipe();
     let args: Vec<String> = env::args().collect();
     if args.len() == 1 {
         run_interactive_menu();
@@ -4076,8 +4712,9 @@ fn cmd_display(args: &[String]) -> i32 {
                         .and_then(|s| s.trim().parse::<u64>().ok())
                         .unwrap_or(100);
                     let target = (max * pct) / 100;
-                    if let Err(err) = fs::write(e.path().join("brightness"), format!("{}\n", target)) {
-                        eprintln!("seal-settings: failed setting brightness (try sudo): {}", err);
+                    let p = e.path().join("brightness");
+                    if !write_root(&p.to_string_lossy(), &format!("{}\n", target)) {
+                        eprintln!("seal-settings: failed setting brightness (try sudo)");
                         return 1;
                     }
                     println!("Brightness set to {}%", pct);
@@ -4107,7 +4744,8 @@ fn cmd_display(args: &[String]) -> i32 {
                 &["--file", "kwinrc", "--group", "NightColor", "--key", "Active", val],
             );
             if rc == 0 {
-                println!("KDE Night Light Active={}", val);
+                kwin_reconfigure();
+                println!("Night Light {}.", if val == "true" { "on" } else { "off" });
             }
             rc
         }
@@ -4265,17 +4903,49 @@ fn cmd_bluetooth(args: &[String]) -> i32 {
     if sub == "gui" {
         return cmd_gui(Some("bluetooth"));
     }
+    println!("=== Bluetooth ===");
     if !has_cmd("bluetoothctl") {
-        println!("Bluetooth (`bluetoothctl` / BlueZ) is not installed in this session.");
+        println!("  Bluetooth (`bluetoothctl` / BlueZ) is not installed (sudo apt install bluez).");
         return 0;
     }
+    // Without an adapter bluetoothctl waits forever for one; check sysfs first.
+    let adapters: Vec<String> = fs::read_dir("/sys/class/bluetooth")
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("hci") && !n.contains(':'))
+                .collect()
+        })
+        .unwrap_or_default();
+    if adapters.is_empty() {
+        println!("  No Bluetooth adapter found on this computer.");
+        return 0;
+    }
+    if matches!(sub, "on" | "off") && has_cmd("rfkill") {
+        let _ = Command::new("rfkill")
+            .args([if sub == "on" { "unblock" } else { "block" }, "bluetooth"])
+            .status();
+    }
+    let bt = |args: &[&str]| -> i32 {
+        let mut full = vec!["15", "bluetoothctl"];
+        full.extend_from_slice(args);
+        if has_cmd("timeout") {
+            run_cmd("timeout", &full)
+        } else {
+            run_cmd("bluetoothctl", args)
+        }
+    };
     match sub {
-        "status" => run_cmd("bluetoothctl", &["show"]),
-        "on" => run_cmd("bluetoothctl", &["power", "on"]),
-        "off" => run_cmd("bluetoothctl", &["power", "off"]),
-        "scan" => run_cmd("bluetoothctl", &["--timeout", "8", "scan", "on"]),
+        "status" => {
+            println!("  Adapters: {}", adapters.join(", "));
+            bt(&["show"])
+        }
+        "on" => bt(&["power", "on"]),
+        "off" => bt(&["power", "off"]),
+        "scan" => bt(&["--timeout", "10", "scan", "on"]),
+        "devices" => bt(&["devices"]),
         _ => {
-            eprintln!("Usage: seal-settings bluetooth [status|on|off|scan|gui]");
+            eprintln!("Usage: seal-settings bluetooth [status|on|off|scan|devices|gui]");
             2
         }
     }
@@ -4341,20 +5011,26 @@ fn cmd_power(args: &[String]) -> i32 {
                     return 2;
                 }
             };
-            let mut applied = 0usize;
-            if let Ok(entries) = fs::read_dir("/sys/devices/system/cpu") {
-                for e in entries.flatten() {
-                    let p = e.path().join("cpufreq/scaling_governor");
-                    if p.exists() && fs::write(&p, format!("{}\n", gov)).is_ok() {
-                        applied += 1;
-                    }
-                }
+            let govs: Vec<String> = fs::read_dir("/sys/devices/system/cpu")
+                .map(|rd| {
+                    rd.flatten()
+                        .map(|e| e.path().join("cpufreq/scaling_governor"))
+                        .filter(|p| p.exists())
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if govs.is_empty() {
+                eprintln!("seal-settings: this computer (or VM) does not let Linux change the CPU speed policy.");
+                eprintln!("Install power profiles for laptops/desktops with: seal-store install power-profiles-daemon");
+                return 1;
             }
+            let applied = govs.iter().filter(|p| write_root(p, &format!("{}\n", gov))).count();
             if applied > 0 {
                 println!("Set CPU governor '{}' on {} cores.", gov, applied);
                 0
             } else {
-                eprintln!("seal-settings: unable to set governor '{}' (try sudo or install power-profiles-daemon).", gov);
+                eprintln!("seal-settings: unable to set governor '{}' (try sudo).", gov);
                 1
             }
         }
@@ -4395,39 +5071,110 @@ fn eval_plasma_js(js: &str) -> i32 {
     )
 }
 
+fn desktop_file_exists(name: &str) -> bool {
+    let mut dirs = vec![
+        "/usr/share/applications".to_string(),
+        "/usr/local/share/applications".to_string(),
+        "/var/lib/flatpak/exports/share/applications".to_string(),
+    ];
+    if let Ok(home) = env::var("HOME") {
+        dirs.push(format!("{}/.local/share/applications", home));
+        dirs.push(format!("{}/.local/share/flatpak/exports/share/applications", home));
+    }
+    dirs.iter().any(|d| Path::new(d).join(name).is_file())
+}
+
+/// Sets the web-browser MIME defaults in mimeapps.list text, keeping every other line.
+fn set_default_apps(text: &str, desk: &str) -> String {
+    const KEYS: [&str; 4] = [
+        "text/html",
+        "application/xhtml+xml",
+        "x-scheme-handler/http",
+        "x-scheme-handler/https",
+    ];
+    let mut out = Vec::new();
+    let mut in_defaults = false;
+    let mut wrote = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            if in_defaults && !wrote {
+                out.extend(KEYS.iter().map(|k| format!("{}={}", k, desk)));
+                wrote = true;
+            }
+            in_defaults = t == "[Default Applications]";
+        } else if in_defaults && KEYS.iter().any(|k| t.starts_with(&format!("{}=", k))) {
+            continue;
+        }
+        out.push(line.to_string());
+    }
+    if in_defaults && !wrote {
+        out.extend(KEYS.iter().map(|k| format!("{}={}", k, desk)));
+        wrote = true;
+    }
+    if !wrote {
+        if !out.is_empty() {
+            out.push(String::new());
+        }
+        out.push("[Default Applications]".into());
+        out.extend(KEYS.iter().map(|k| format!("{}={}", k, desk)));
+    }
+    out.join("\n") + "\n"
+}
+
+fn kread(file: &str, group: &str, key: &str) -> Option<String> {
+    let bin = ["kreadconfig6", "kreadconfig5"].into_iter().find(|b| has_cmd(b))?;
+    capture_cmd(bin, &["--file", file, "--group", group, "--key", key])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn kwin_reconfigure() {
+    if let Some(q) = find_qdbus() {
+        let _ = Command::new(q)
+            .args(["org.kde.KWin", "/KWin", "reconfigure"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
 fn cmd_appearance(args: &[String]) -> i32 {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
     match sub {
         "status" => {
             println!("=== Customize Desktop, Widgets, Dock & Default Browser ===");
-            println!("  Color Scheme    : SealArctic (Cyan/Frost Dark)");
-            println!("  Icon Theme      : Papirus-Dark");
-            println!("  Desktop Layout  : Top Menu Launcher + Centered Floating App Dock (Widgets optional)");
-            println!("  Default Browser : Google Chrome (google-chrome.desktop)");
+            println!(
+                "  Color scheme    : {}",
+                kread("kdeglobals", "General", "ColorScheme").unwrap_or_else(|| "default".into())
+            );
+            println!(
+                "  Icon theme      : {}",
+                kread("kdeglobals", "Icons", "Theme").unwrap_or_else(|| "default".into())
+            );
+            println!(
+                "  Look and feel   : {}",
+                kread("kdeglobals", "KDE", "LookAndFeelPackage").unwrap_or_else(|| "default".into())
+            );
+            let browser = capture_cmd("xdg-settings", &["get", "default-web-browser"])
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| kread("kdeglobals", "General", "BrowserApplication"))
+                .unwrap_or_else(|| "not set".into());
+            println!("  Default browser : {}", browser);
             println!(
                 "  Google Chrome   : {}",
                 if Path::new("/opt/google/chrome/chrome").is_file() || has_cmd("google-chrome") {
-                    "installed (/usr/bin/google-chrome)"
+                    "installed"
                 } else {
-                    "not installed (run /usr/share/seal/google-chrome.sh)"
+                    "not installed (seal-store install chrome)"
                 }
             );
-            println!(
-                "  Papirus Path    : {}",
-                if Path::new("/usr/share/icons/Papirus-Dark").is_dir() {
-                    "installed (/usr/share/icons/Papirus-Dark)"
-                } else {
-                    "not installed yet (run /usr/share/seal/papirus-icons.sh)"
-                }
-            );
-            println!(
-                "  Logo Image      : {}",
-                if Path::new("/usr/share/pixmaps/seal-logo.jpg").is_file() {
-                    "/usr/share/pixmaps/seal-logo.jpg"
-                } else {
-                    "not installed"
-                }
-            );
+            let effects = capture_cmd("seal-effects", &["status"])
+                .map(|s| s.trim().trim_start_matches("effects: ").to_string())
+                .unwrap_or_else(|| "unknown".into());
+            println!("  Desktop effects : {}", effects);
+            println!("  Change: widgets on|off | dock bottom|left|right | browser <app> | icons <theme> | theme dark|light | effects lite|full");
             0
         }
         "widgets" => {
@@ -4521,14 +5268,19 @@ if (allDesktops.length > 0) {
             } else {
                 format!("{}.desktop", desktop)
             };
+            if !desktop_file_exists(&desk_file) {
+                eprintln!(
+                    "seal-settings: '{}' is not installed (look in /usr/share/applications for the right name)",
+                    desk_file
+                );
+                return 1;
+            }
             if let Ok(home) = env::var("HOME") {
                 let cfg_dir = format!("{}/.config", home);
                 let _ = fs::create_dir_all(&cfg_dir);
-                let mime = format!(
-                    "[Default Applications]\ntext/html={d}\napplication/xhtml+xml={d}\nx-scheme-handler/http={d}\nx-scheme-handler/https={d}\n",
-                    d = desk_file
-                );
-                let _ = fs::write(format!("{}/mimeapps.list", cfg_dir), mime);
+                let path = format!("{}/mimeapps.list", cfg_dir);
+                let old = fs::read_to_string(&path).unwrap_or_default();
+                let _ = fs::write(&path, set_default_apps(&old, &desk_file));
             }
             let kwrite = if Path::new("/opt/kf6/bin/kwriteconfig6").is_file() {
                 "/opt/kf6/bin/kwriteconfig6"
@@ -4576,10 +5328,14 @@ if (allDesktops.length > 0) {
         }
         "theme" => {
             let mode = args.get(1).map(|s| s.as_str()).unwrap_or("dark");
-            let lnf = if mode == "light" {
-                "org.kde.breeze.desktop"
-            } else {
-                "org.kde.breezedark.desktop"
+            let seal = ["/usr/share/plasma/look-and-feel/org.kde.seal.arctic", "/opt/kf6/share/plasma/look-and-feel/org.kde.seal.arctic"]
+                .iter()
+                .any(|p| Path::new(p).is_dir());
+            let lnf = match mode {
+                "light" => "org.kde.breeze.desktop",
+                "breeze-dark" => "org.kde.breezedark.desktop",
+                _ if seal => "org.kde.seal.arctic",
+                _ => "org.kde.breezedark.desktop",
             };
             if Path::new("/opt/kf6/bin/plasma-apply-lookandfeel").is_file() {
                 return run_cmd("/opt/kf6/bin/plasma-apply-lookandfeel", &["-a", lnf]);
@@ -4690,8 +5446,8 @@ fn cmd_system(args: &[String]) -> i32 {
             if has_cmd("hostnamectl") {
                 return run_cmd("hostnamectl", &["set-hostname", name]);
             }
-            if let Err(e) = fs::write("/etc/hostname", format!("{}\n", name)) {
-                eprintln!("seal-settings: failed updating /etc/hostname (try sudo): {}", e);
+            if !write_root("/etc/hostname", &format!("{}\n", name)) {
+                eprintln!("seal-settings: failed updating /etc/hostname (try sudo)");
                 return 1;
             }
             println!("Hostname updated to '{}'", name);
@@ -4773,11 +5529,175 @@ fn find_sealboot_conf() -> Option<&'static str> {
     None
 }
 
+fn is_root() -> bool {
+    capture_cmd("id", &["-u"]).map(|s| s.trim() == "0").unwrap_or(false)
+}
+
+/// Runs a command as root (directly, or through sudo which asks for the password).
+fn run_root(prog: &str, args: &[&str]) -> i32 {
+    if is_root() {
+        run_cmd(prog, args)
+    } else if has_cmd("sudo") {
+        let mut full = vec![prog];
+        full.extend_from_slice(args);
+        run_cmd("sudo", &full)
+    } else {
+        eprintln!("seal-settings: '{}' needs administrator rights (run as root)", prog);
+        1
+    }
+}
+
+/// Writes a root-owned file, going through `sudo tee` when not root.
+fn write_root(path: &str, content: &str) -> bool {
+    if fs::write(path, content).is_ok() {
+        return true;
+    }
+    if !has_cmd("sudo") {
+        return false;
+    }
+    let child = Command::new("sudo")
+        .args(["tee", path])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else { return false };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(content.as_bytes());
+    }
+    child.wait().map(|s| s.success()).unwrap_or(false)
+}
+
+/// Replaces (or appends) `KEY=value` lines in shell-style config text.
+fn set_kv(text: &str, key: &str, value: &str) -> String {
+    let prefix = format!("{}=", key);
+    let mut out = Vec::new();
+    let mut done = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with(&prefix) {
+            if !done {
+                out.push(format!("{}{}", prefix, value));
+                done = true;
+            }
+        } else {
+            out.push(line.to_string());
+        }
+    }
+    if !done {
+        out.push(format!("{}{}", prefix, value));
+    }
+    out.join("\n") + "\n"
+}
+
+fn grub_menu_entries() -> Vec<String> {
+    fs::read_to_string("/boot/grub/grub.cfg")
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.trim_start().starts_with("menuentry ") && !l.starts_with(' ') && !l.starts_with('\t'))
+        .filter_map(|l| l.split(['\'', '"']).nth(1).map(|s| s.to_string()))
+        .collect()
+}
+
+fn cmd_grub(sub: &str, val: Option<&String>) -> i32 {
+    let path = "/etc/default/grub";
+    let text = fs::read_to_string(path).unwrap_or_default();
+    match sub {
+        "status" => {
+            println!("=== Boot menu (GRUB) ===");
+            let get = |k: &str| {
+                text.lines()
+                    .find_map(|l| l.strip_prefix(&format!("{}=", k)))
+                    .map(|v| v.trim_matches('"').to_string())
+                    .unwrap_or_else(|| "-".into())
+            };
+            println!("  Wait time (timeout) : {} s", get("GRUB_TIMEOUT"));
+            println!("  Default entry       : {}", get("GRUB_DEFAULT"));
+            println!("  Kernel options      : {}", get("GRUB_CMDLINE_LINUX_DEFAULT"));
+            let entries = grub_menu_entries();
+            if entries.is_empty() {
+                println!("  Menu entries        : (only root can read /boot/grub/grub.cfg: sudo seal-settings bootloader)");
+            } else {
+                println!("  Menu entries:");
+                for (i, e) in entries.iter().enumerate() {
+                    println!("    {}) {}", i, e);
+                }
+            }
+            println!("  Change: seal-settings bootloader timeout <seconds> | default <number>");
+            0
+        }
+        "timeout" | "default" => {
+            let Some(v) = val else {
+                eprintln!("Usage: seal-settings bootloader {} <number>", sub);
+                return 2;
+            };
+            if v.parse::<u32>().is_err() {
+                eprintln!("seal-settings: {} must be a whole number", sub);
+                return 2;
+            }
+            let key = if sub == "timeout" { "GRUB_TIMEOUT" } else { "GRUB_DEFAULT" };
+            if !write_root(path, &set_kv(&text, key, v)) {
+                eprintln!("seal-settings: could not write {} (try with sudo)", path);
+                return 1;
+            }
+            let rc = run_root("update-grub", &[]);
+            if rc == 0 {
+                println!("Boot menu {} set to {}.", sub, v);
+            }
+            rc
+        }
+        _ => {
+            eprintln!("Usage: seal-settings bootloader [status|timeout <sec>|default <idx>]");
+            2
+        }
+    }
+}
+
 fn cmd_bootloader(args: &[String]) -> i32 {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+    // GRUB (what sealinstall sets up) first, then systemd-boot, then SealBoot.
+    if Path::new("/etc/default/grub").is_file() {
+        return cmd_grub(sub, args.get(1));
+    }
+    let sdboot = ["/boot/efi/loader/loader.conf", "/efi/loader/loader.conf", "/boot/loader/loader.conf"]
+        .into_iter()
+        .find(|p| Path::new(p).is_file());
+    if let Some(conf) = sdboot {
+        let text = fs::read_to_string(conf).unwrap_or_default();
+        return match sub {
+            "status" => {
+                println!("=== Boot menu (systemd-boot: {}) ===", conf);
+                print!("{}", text);
+                0
+            }
+            "timeout" => match args.get(1).filter(|v| v.parse::<u32>().is_ok()) {
+                Some(v) => {
+                    let new: String = text
+                        .lines()
+                        .filter(|l| !l.trim_start().starts_with("timeout"))
+                        .map(|l| format!("{}\n", l))
+                        .collect::<String>()
+                        + &format!("timeout {}\n", v);
+                    if write_root(conf, &new) {
+                        println!("Boot menu timeout set to {}.", v);
+                        0
+                    } else {
+                        eprintln!("seal-settings: could not write {}", conf);
+                        1
+                    }
+                }
+                None => {
+                    eprintln!("Usage: seal-settings bootloader timeout <seconds>");
+                    2
+                }
+            },
+            _ => {
+                eprintln!("seal-settings: systemd-boot supports: status, timeout <sec>");
+                2
+            }
+        };
+    }
     let Some(conf_path) = find_sealboot_conf() else {
-        println!("=== SealBoot UEFI Bootloader ===");
-        println!("  sealboot.conf not found on /boot/efi (EFI partition may not be mounted).");
+        println!("=== Boot menu ===");
+        println!("  No GRUB, systemd-boot or SealBoot configuration found (is /boot/efi mounted?).");
         return 0;
     };
 
@@ -4816,8 +5736,8 @@ fn cmd_bootloader(args: &[String]) -> i32 {
             if !replaced {
                 out.insert(0, format!("{}{}", key_prefix, val));
             }
-            if let Err(e) = fs::write(conf_path, out.join("\n") + "\n") {
-                eprintln!("seal-settings: failed writing {} (try sudo): {}", conf_path, e);
+            if !write_root(conf_path, &(out.join("\n") + "\n")) {
+                eprintln!("seal-settings: failed writing {} (try sudo)", conf_path);
                 return 1;
             }
             println!("Updated {} -> {}={}", conf_path, sub, val);
@@ -4935,12 +5855,31 @@ fn cmd_info() {
         })
         .unwrap_or_else(|| "unknown".to_string());
 
+    let desktop = capture_cmd("plasmashell", &["--version"])
+        .map(|s| s.trim().replace("plasmashell", "KDE Plasma"))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "none (console)".into())
+        });
+    let session = env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "tty".into());
+    let disk = capture_cmd("df", &["-h", "--output=used,size", "/"])
+        .and_then(|s| s.lines().nth(1).map(|l| l.split_whitespace().collect::<Vec<_>>().join(" used of ")))
+        .unwrap_or_else(|| "unknown".into());
+
     println!("  OS          : {}", os_name);
     println!("  Kernel      : {}", kernel);
     println!("  CPU         : {}", cpu);
     println!("  Memory      : {}", mem_mib);
-    println!("  Icons       : Papirus-Dark");
-    println!("  Desktop     : KDE Plasma 6 (SealArctic Rice)");
+    println!("  Disk (/)    : {}", disk);
+    println!("  Desktop     : {} ({})", desktop, session);
+    println!(
+        "  Icons       : {}",
+        kread("kdeglobals", "Icons", "Theme").unwrap_or_else(|| "default".into())
+    );
+}
+
+fn pause() {
+    let _ = prompt("\nPress Enter to go back to the menu ");
 }
 
 // ---------------------------------------------------------------------------
@@ -4960,7 +5899,7 @@ fn run_interactive_menu() {
         println!("  [5] Power, CPU Profile & zram Swap");
         println!("  [6] Customize Desktop (Widgets On/Off, App Dock, Default Browser, Theme, Icons)");
         println!("  [7] System (Hostname, Timezone, Keyboard, Storage, Services)");
-        println!("  [8] SealBoot UEFI Bootloader (Default OS & Timeout)");
+        println!("  [8] Boot Menu (GRUB / SealBoot: wait time & default entry)");
         println!("  [9] Windows .exe Compatibility (peloader & LiberNT DLLs)");
         println!("  [0] About This System (Hardware & Seal Info)");
         println!("  [g] Open KDE System Settings GUI");
@@ -4968,6 +5907,7 @@ fn run_interactive_menu() {
         println!();
 
         let choice = prompt("Select a settings panel [0-9, g, q]: ");
+        let wait = !matches!(choice.as_str(), "q" | "Q" | "" | "g" | "G");
         match choice.as_str() {
             "1" => {
                 let _ = cmd_display(&["list".into()]);
@@ -5048,6 +5988,37 @@ fn run_interactive_menu() {
             "q" | "Q" | "" => break,
             _ => println!("Unknown selection."),
         }
+        if wait {
+            pause();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_browser_keeps_other_entries() {
+        let old = "[Default Applications]\ntext/plain=org.kde.kate.desktop\ntext/html=firefox.desktop\n\n[Added Associations]\nimage/png=org.kde.gwenview.desktop\n";
+        let new = set_default_apps(old, "google-chrome.desktop");
+        assert!(new.contains("text/plain=org.kde.kate.desktop"));
+        assert!(new.contains("image/png=org.kde.gwenview.desktop"));
+        assert!(new.contains("text/html=google-chrome.desktop"));
+        assert!(new.contains("x-scheme-handler/https=google-chrome.desktop"));
+        assert!(!new.contains("firefox.desktop"));
+        let fresh = set_default_apps("", "firefox.desktop");
+        assert!(fresh.starts_with("[Default Applications]\n"));
+        assert_eq!(fresh.matches("firefox.desktop").count(), 4);
+    }
+
+    #[test]
+    fn grub_key_replace_and_append() {
+        let t = "GRUB_DEFAULT=0\nGRUB_TIMEOUT=5\n";
+        let n = set_kv(t, "GRUB_TIMEOUT", "2");
+        assert_eq!(n, "GRUB_DEFAULT=0\nGRUB_TIMEOUT=2\n");
+        let a = set_kv(t, "GRUB_DISABLE_OS_PROBER", "false");
+        assert!(a.ends_with("GRUB_DISABLE_OS_PROBER=false\n"));
     }
 }
 __LFS_AIO_EOF__
@@ -5055,13 +6026,147 @@ __LFS_AIO_EOF__
     cat > "${_ees_dst}/lfs-pkg/seal-settings.desktop" << '__LFS_AIO_EOF__'
 [Desktop Entry]
 Type=Application
-Name=Seal Settings Center
-Comment=Configure Display, Audio, Network, Bluetooth, Power, Appearance, System, Bootloader, and Win32
-Exec=/opt/kf6/bin/konsole -e /usr/bin/seal-settings
+Name=Seal Settings
+GenericName=Settings
+Comment=Display, sound, Wi-Fi, Bluetooth, power, look and feel, system and Windows support
+Exec=seal-settings
 Icon=preferences-desktop-tweaks
-Terminal=false
+Terminal=true
 Categories=Settings;System;
-Keywords=display;monitor;resolution;refresh;scale;brightness;audio;wifi;bluetooth;power;settings;
+Keywords=display;monitor;resolution;refresh;scale;brightness;audio;volume;wifi;bluetooth;power;theme;settings;
+__LFS_AIO_EOF__
+    mkdir -p "${_ees_dst}/lfs-pkg"
+    cat > "${_ees_dst}/lfs-pkg/seal-help.sh" << '__LFS_AIO_EOF__'
+#!/bin/sh
+# seal-help — every Seal Linux terminal command and what it does.
+# Installed as /usr/bin/seal-help and /help, so typing `/help` (or `help`) shows it.
+#   seal-help            all commands
+#   seal-help <word>     only the lines that mention <word> (e.g. `seal-help windows`)
+
+FILTER="${1:-}"
+
+if [ -t 1 ]; then
+    B="$(printf '\033[1m')"; C="$(printf '\033[38;2;56;189;248m')"; O="$(printf '\033[38;2;249;115;22m')"
+    D="$(printf '\033[2m')"; R="$(printf '\033[0m')"
+else
+    B=""; C=""; O=""; D=""; R=""
+fi
+
+LIVE=0
+grep -q 'boot=live' /proc/cmdline 2>/dev/null && LIVE=1
+
+section() { [ -z "$FILTER" ] && printf '\n%s%s%s%s\n' "$B" "$C" "$1" "$R"; }
+cmd() {
+    # cmd <command> <description> [needs-command]
+    if [ -n "${3:-}" ] && ! command -v "$3" >/dev/null 2>&1; then
+        return 0
+    fi
+    if [ -n "$FILTER" ]; then
+        printf '%s %s\n' "$1" "$2" | grep -qi -- "$FILTER" || return 0
+    fi
+    printf '  %s%-38s%s %s\n' "$O" "$1" "$R" "$2"
+}
+
+[ -z "$FILTER" ] && printf '%s%sSeal Linux commands%s   %s(type a command and press Enter; seal-help <word> searches)%s\n' "$B" "$C" "$R" "$D" "$R"
+
+if [ "$LIVE" = "1" ]; then
+    section "Install Seal Linux"
+    cmd "sealinstall" "Install Seal Linux to a disk (guided: disk, name, password, desktop)" sealinstall
+    cmd "sealinstall --advanced" "Installer menu with every option (dual-boot partition, filesystem, ...)" sealinstall
+    cmd "nmtui" "Connect to Wi-Fi or set up the network before installing" nmtui
+    cmd "lsblk" "List disks and partitions" lsblk
+fi
+
+section "Apps (Seal Store)"
+cmd "seal-store" "Open the Seal Store (app window on the desktop, menu in a terminal)" seal-store
+cmd "install <app>" "Install an app, e.g. install firefox  (same as seal-store install)" seal-store
+cmd "remove <app>" "Uninstall an app (same as seal-store remove)" seal-store
+cmd "search <words>" "Search Debian packages and Flathub apps (seal-store search)" seal-store
+cmd "update" "Update the whole system and all apps (seal-store update)" seal-store
+cmd "seal-store list" "Show installed apps" seal-store
+cmd "seal-store info <app>" "Details about an app before installing it" seal-store
+cmd "flatpak install flathub <id>" "Install a Flathub app directly (e.g. org.mozilla.firefox)" flatpak
+cmd "sudo apt install <package>" "Install a Debian package directly" apt
+
+section "Windows programs (.exe)"
+cmd "peloader program.exe" "Run a Windows program (or just double-click the .exe)" peloader
+cmd "seal-store windows" "Status of Windows support (peloader, DLLs, .exe double-click)" seal-store
+cmd "seal-store windows setup" "Install or repair Windows support and the LiberNT DLLs" seal-store
+cmd "seal-store windows import" "Copy DLLs from your own Windows install (dual-boot or USB disk)" seal-store
+cmd "seal-store windows search <words>" "Search the Windows app catalog (winget)" seal-store
+cmd "seal-store windows get <id>" "Download a Windows app's installer to ~/Downloads/Windows" seal-store
+
+section "Settings"
+cmd "seal-settings" "Settings menu: display, sound, Wi-Fi, Bluetooth, power, look, system" seal-settings
+cmd "seal-settings display" "Screens: resolution, scale, rotation, brightness, night light" seal-settings
+cmd "seal-settings audio volume 50" "Set the volume (mute toggles mute)" seal-settings
+cmd "seal-settings network scan" "List Wi-Fi networks (network connect <name> <password>)" seal-settings
+cmd "seal-settings bluetooth on" "Turn Bluetooth on or off, scan for devices" seal-settings
+cmd "seal-settings power profile balanced" "Power mode: performance, balanced or power-saver" seal-settings
+cmd "seal-settings customize" "Theme, icons, dock position, widgets, default browser, effects" seal-settings
+cmd "seal-settings system" "Computer name, time zone, keyboard layout, disks" seal-settings
+cmd "seal-settings bootloader timeout 5" "Boot menu wait time and default entry" seal-settings
+cmd "seal-settings gui" "Open KDE System Settings" seal-settings
+cmd "seal-effects lite|full" "Desktop effects: lite (fast) or full (blur and glass)" seal-effects
+
+section "System"
+cmd "update" "Install all updates (Debian, Flathub apps, Chrome)" seal-store
+cmd "seal-setup-desktop" "Re-run desktop setup: Plasma, store, Chrome, Windows support" seal-setup-desktop
+cmd "sealfetch" "System info with the Seal logo" sealfetch
+cmd "sealflash" "Write an ISO to a USB stick (sealflash list shows sticks)" sealflash
+cmd "seal" "Seal source-package manager (build and install Seal recipes)" seal
+cmd "sudo reboot" "Restart the computer" reboot
+cmd "sudo poweroff" "Shut down the computer" poweroff
+
+section "Terminal basics"
+cmd "ls" "List files in this folder (ls -l for details)"
+cmd "cd <folder>" "Go into a folder (cd .. goes back up, cd alone goes home)"
+cmd "pwd" "Show which folder you are in"
+cmd "cp <from> <to>" "Copy a file (cp -r for folders)"
+cmd "mv <from> <to>" "Move or rename a file"
+cmd "rm <file>" "Delete a file (there is no undo)"
+cmd "mkdir <name>" "Make a new folder"
+cmd "nano <file>" "Edit a text file (Ctrl+O saves, Ctrl+X quits)" nano
+cmd "man <command>" "Manual for a command (q quits)" man
+cmd "sudo <command>" "Run a command as administrator (asks your password)" sudo
+cmd "clear" "Clear the screen"
+
+[ -z "$FILTER" ] && printf '\n%sMore help for one command: <command> --help%s\n' "$D" "$R"
+exit 0
+__LFS_AIO_EOF__
+    chmod 755 "${_ees_dst}/lfs-pkg/seal-help.sh"
+    mkdir -p "${_ees_dst}/lfs-pkg"
+    cat > "${_ees_dst}/lfs-pkg/seal-shell.sh" << '__LFS_AIO_EOF__'
+# Seal Linux interactive shell shortcuts (sourced from /etc/bash.bashrc).
+# Only plain interactive use is affected: scripts never see these functions.
+#   help                 -> seal-help (bash's own help still works: help <builtin>)
+#   install <app>...     -> seal-store install, unless it looks like coreutils `install`
+#   remove / search / update / upgrade -> seal-store
+
+case $- in *i*) ;; *) return 0 2>/dev/null ;; esac
+
+help() {
+    if [ $# -eq 0 ]; then seal-help; else builtin help "$@" 2>/dev/null || seal-help "$@"; fi
+}
+
+install() {
+    # coreutils install always has an option or an existing source file; an app name has neither.
+    _seal_files=0
+    for _a in "$@"; do
+        case "$_a" in -*) _seal_files=1 ;; esac
+        [ -e "$_a" ] && _seal_files=1
+    done
+    if [ $# -gt 0 ] && [ "$_seal_files" = 0 ] && command -v seal-store >/dev/null 2>&1; then
+        seal-store install "$@"
+    else
+        command install "$@"
+    fi
+}
+
+remove()  { seal-store remove "$@"; }
+search()  { seal-store search "$@"; }
+update()  { seal-store update "$@"; }
+upgrade() { seal-store update "$@"; }
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/lfs-pkg"
     cat > "${_ees_dst}/lfs-pkg/libernt-dlls.sh" << '__LFS_AIO_EOF__'
@@ -6511,7 +7616,7 @@ __LFS_AIO_EOF__
     cat > "${_ees_dst}/sealinstall/Cargo.toml" << '__LFS_AIO_EOF__'
 [package]
 name = "sealinstall"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "sealinstall — Archinstall-style guided installer & configuration manager for Seal Linux"
 license = "MIT"
@@ -6541,7 +7646,7 @@ use std::process;
 
 use config::InstallConfig;
 
-const VERSION: &str = "0.1.0";
+const VERSION: &str = "0.2.0";
 
 fn print_usage() {
     println!(
@@ -6550,9 +7655,12 @@ fn print_usage() {
     );
     println!();
     println!("USAGE:");
-    println!("    sealinstall [OPTIONS]");
+    println!("    sudo sealinstall               Guided install: disk, name, password, desktop, then it");
+    println!("                                   downloads KDE Plasma, Seal Store, Chrome and Windows support");
+    println!("    sudo sealinstall --advanced    Menu with every option (dual boot, filesystem, bootloader, ...)");
     println!();
     println!("OPTIONS:");
+    println!("    --advanced             Open the full configuration menu instead of the guided install");
     println!("    --config <file>        Load configuration file (like archinstall --config)");
     println!("    --save-default <file>  Write default Seal Linux config file and exit");
     println!("    --silent               Run installation non-interactively using --config");
@@ -6567,6 +7675,7 @@ fn main() {
     let mut save_default: Option<PathBuf> = None;
     let mut silent = false;
     let mut dry_run = false;
+    let mut advanced = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -6588,6 +7697,7 @@ fn main() {
                 save_default = Some(PathBuf::from(&args[i]));
             }
             "--silent" => silent = true,
+            "--advanced" | "--menu" => advanced = true,
             "--dry-run" => dry_run = true,
             "-V" | "--version" => {
                 println!("sealinstall {}", VERSION);
@@ -6619,6 +7729,8 @@ fn main() {
         }
     }
 
+    // A loaded config is edited in the menu; a fresh install starts the guided questions.
+    let guided = !advanced && cfg_path.is_none();
     let cfg = match cfg_path {
         Some(p) => match InstallConfig::load(&p) {
             Ok(c) => c,
@@ -6632,6 +7744,8 @@ fn main() {
 
     let res = if silent {
         installer::run_install(&cfg, dry_run)
+    } else if guided {
+        ui::run_guided(cfg, dry_run)
     } else {
         ui::run_interactive(cfg, dry_run)
     };
@@ -6659,7 +7773,8 @@ pub struct InstallConfig {
     pub filesystem: String,         // "ext4" | "btrfs" | "xfs"
     pub hostname: String,           // default: "seal-linux"
     pub timezone: String,           // default: "UTC"
-    pub locale: String,             // default: "en_US.UTF-8"
+    pub locale: String,             // default: "C.UTF-8" (built into glibc, always available)
+    pub keyboard: String,           // XKB / console layout, default: "us"
     pub username: String,           // default: "seal"
     pub user_sudo: bool,            // default: true
     pub password: Option<String>,   // typed interactively; kept in memory only, never saved
@@ -6670,7 +7785,10 @@ pub struct InstallConfig {
     pub swap_mode: String,          // "zram" | "swapfile" | "none"
     pub enable_rust_userspace: bool,
     pub enable_peloader: bool,
-    pub install_source: String,     // "live-clone" | "lfs-from-source"
+    pub install_chrome: bool,       // netinstall: Google Chrome
+    pub install_windows: bool,      // netinstall: Windows support (peloader stack + LiberNT DLLs)
+    pub windows_dlls_from: String,  // partition (/dev/sda3) or System32 path to import DLLs from
+    pub install_source: String,     // "netinstall" | "live-clone" | "lfs-from-source"
 }
 
 impl Default for InstallConfig {
@@ -6684,7 +7802,8 @@ impl Default for InstallConfig {
             filesystem: "ext4".to_string(),
             hostname: "seal-linux".to_string(),
             timezone: "UTC".to_string(),
-            locale: "en_US.UTF-8".to_string(),
+            locale: "C.UTF-8".to_string(),
+            keyboard: "us".to_string(),
             username: "seal".to_string(),
             user_sudo: true,
             password: None,
@@ -6695,7 +7814,10 @@ impl Default for InstallConfig {
             swap_mode: "zram".to_string(),
             enable_rust_userspace: true,
             enable_peloader: true,
-            install_source: "live-clone".to_string(),
+            install_chrome: true,
+            install_windows: true,
+            windows_dlls_from: String::new(),
+            install_source: "netinstall".to_string(),
         }
     }
 }
@@ -6721,6 +7843,7 @@ impl InstallConfig {
         out.push_str(&format!("hostname={}\n", self.hostname));
         out.push_str(&format!("timezone={}\n", self.timezone));
         out.push_str(&format!("locale={}\n", self.locale));
+        out.push_str(&format!("keyboard={}\n", self.keyboard));
         out.push_str(&format!("username={}\n", self.username));
         out.push_str(&format!("user_sudo={}\n", self.user_sudo));
         out.push_str("# password_hash: crypt(3) hash of the user's password, needed for --silent\n");
@@ -6735,7 +7858,13 @@ impl InstallConfig {
             self.enable_rust_userspace
         ));
         out.push_str(&format!("enable_peloader={}\n", self.enable_peloader));
+        out.push_str("# netinstall: base system from the ISO, then KDE Plasma, Seal Store, Chrome and\n");
+        out.push_str("# Windows support are downloaded. live-clone: copy the running system only.\n");
         out.push_str(&format!("install_source={}\n", self.install_source));
+        out.push_str(&format!("install_chrome={}\n", self.install_chrome));
+        out.push_str(&format!("install_windows={}\n", self.install_windows));
+        out.push_str("# windows_dlls_from: a Windows partition (/dev/sda3) or System32 folder to copy DLLs from\n");
+        out.push_str(&format!("windows_dlls_from={}\n", self.windows_dlls_from));
         out
     }
 
@@ -6778,6 +7907,10 @@ impl InstallConfig {
                     "hostname" => cfg.hostname = v.to_string(),
                     "timezone" => cfg.timezone = v.to_string(),
                     "locale" => cfg.locale = v.to_string(),
+                    "keyboard" => cfg.keyboard = v.to_string(),
+                    "install_chrome" => cfg.install_chrome = parse_bool(v),
+                    "install_windows" => cfg.install_windows = parse_bool(v),
+                    "windows_dlls_from" => cfg.windows_dlls_from = v.to_string(),
                     "username" => cfg.username = v.to_string(),
                     "user_sudo" => cfg.user_sudo = parse_bool(v),
                     "password_hash" => cfg.password_hash = v.to_string(),
@@ -6810,9 +7943,9 @@ impl InstallConfig {
 
     pub fn profile_description(&self) -> &'static str {
         match self.profile.as_str() {
-            "minimal-console" => "Ultra-lightweight TTY + seal + Rust stack (~350 MB)",
-            "plasma-lite" => "Lightweight KDE Plasma + Konsole + Dolphin + SDDM (no bloat)",
-            "plasma-full" => "KDE Plasma + Kate + Gwenview + Ark + extra desktop tools",
+            "minimal-console" => "Console only: terminal, Seal tools, Flatpak, Windows support",
+            "plasma-lite" => "Seal Desktop: lightweight KDE Plasma 6, Konsole, Dolphin, Seal Store",
+            "plasma-full" => "Seal Desktop Full: adds Kate, Gwenview, Okular, Ark, Calculator",
             _ => "Custom profile",
         }
     }
@@ -6896,9 +8029,17 @@ impl InstallConfig {
         if !matches!(self.swap_mode.as_str(), "zram" | "swapfile" | "none") {
             return Err(format!("invalid swap_mode '{}'", self.swap_mode));
         }
+        if self.keyboard.trim().is_empty()
+            || !self
+                .keyboard
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(format!("invalid keyboard layout '{}'", self.keyboard));
+        }
         if !matches!(
             self.install_source.as_str(),
-            "live-clone" | "lfs-from-source"
+            "netinstall" | "live-clone" | "lfs-from-source"
         ) {
             return Err(format!(
                 "invalid install_source '{}'",
@@ -7048,7 +8189,7 @@ fn render_menu(cfg: &InstallConfig) {
         BOLD, CYAN, RESET
     );
     println!(
-        "{}{}  SEAL LINUX — Guided Installer & Config Manager (sealinstall){}",
+        "{}{}  SEAL LINUX - Guided Installer & Config Manager (sealinstall){}",
         BOLD, CYAN, RESET
     );
     println!(
@@ -7081,7 +8222,14 @@ fn render_menu(cfg: &InstallConfig) {
         }
     };
     let stack_disp = format!(
-        "seal + rust-userspace={} + peloader/gui={}",
+        "chrome={} windows={}{} | lfs: rust-userspace={} peloader={}",
+        if cfg.install_chrome { "yes" } else { "no" },
+        if cfg.install_windows { "yes" } else { "no" },
+        if cfg.windows_dlls_from.is_empty() {
+            String::new()
+        } else {
+            format!(" (dlls from {})", cfg.windows_dlls_from)
+        },
         if cfg.enable_rust_userspace { "yes" } else { "no" },
         if cfg.enable_peloader { "yes" } else { "no" }
     );
@@ -7089,7 +8237,10 @@ fn render_menu(cfg: &InstallConfig) {
     println!("  [1]  Install Target Mode  : {}", target_disp);
     println!("  [2]  Filesystem           : {}", cfg.filesystem);
     println!("  [3]  Hostname             : {}", cfg.hostname);
-    println!("  [4]  Timezone & Locale    : {} / {}", cfg.timezone, cfg.locale);
+    println!(
+        "  [4]  Timezone, Locale, Kbd: {} / {} / {}",
+        cfg.timezone, cfg.locale, cfg.keyboard
+    );
     println!(
         "  [5]  User Account & Sudo  : {} (sudo: {}, password: {})",
         cfg.username,
@@ -7101,7 +8252,7 @@ fn render_menu(cfg: &InstallConfig) {
         }
     );
     println!(
-        "  [6]  Desktop Profile      : {} — {}",
+        "  [6]  Desktop Profile      : {} - {}",
         cfg.profile,
         cfg.profile_description()
     );
@@ -7121,7 +8272,7 @@ fn render_menu(cfg: &InstallConfig) {
 fn edit_target(cfg: &mut InstallConfig) {
     println!("\nChoose installation target mode:");
     println!("  1) Erase entire disk         (wipes whole disk & creates GPT EFI + root)");
-    println!("  2) Install into a partition  (dual-boot safe — preserves Windows & other partitions)");
+    println!("  2) Install into a partition  (dual-boot safe - preserves Windows & other partitions)");
     println!("  3) Sparse loopback .img file (safe virtual disk image, touches no real disks)");
     match prompt("Select [1-3]: ").as_str() {
         "1" => {
@@ -7191,7 +8342,7 @@ fn edit_target(cfg: &mut InstallConfig) {
             }
 
             let fmt_efi = prompt(
-                "Format EFI partition? [y/N — choose 'n' to keep Windows Boot Manager intact!]: ",
+                "Format EFI partition? [y/N - choose 'n' to keep Windows Boot Manager intact!]: ",
             );
             cfg.format_efi = fmt_efi.eq_ignore_ascii_case("y") || fmt_efi.eq_ignore_ascii_case("yes");
         }
@@ -7233,9 +8384,13 @@ fn edit_timezone_locale(cfg: &mut InstallConfig) {
     if !tz.is_empty() {
         cfg.timezone = tz;
     }
-    let loc = prompt(&format!("Locale [{}]: ", cfg.locale));
+    let loc = prompt(&format!("Locale (C.UTF-8 always works, e.g. en_US.UTF-8) [{}]: ", cfg.locale));
     if !loc.is_empty() {
         cfg.locale = loc;
+    }
+    let kb = prompt(&format!("Keyboard layout (us, gb, de, fr, ...) [{}]: ", cfg.keyboard));
+    if !kb.is_empty() {
+        cfg.keyboard = kb;
     }
 }
 
@@ -7256,9 +8411,9 @@ fn edit_user(cfg: &mut InstallConfig) {
 
 fn edit_profile(cfg: &mut InstallConfig) {
     println!("\nSelect desktop profile:");
-    println!("  1) plasma-lite     — Lightweight KDE Plasma + Konsole + Dolphin + SDDM (Recommended)");
-    println!("  2) minimal-console — Ultra-lightweight CLI only (~350 MB)");
-    println!("  3) plasma-full     — KDE Plasma + Kate + Gwenview + Ark");
+    println!("  1) plasma-lite     - Lightweight KDE Plasma + Konsole + Dolphin + SDDM (Recommended)");
+    println!("  2) minimal-console - Ultra-lightweight CLI only (~350 MB)");
+    println!("  3) plasma-full     - KDE Plasma + Kate + Gwenview + Ark");
     match prompt("Select [1-3]: ").as_str() {
         "1" => cfg.profile = "plasma-lite".to_string(),
         "2" => cfg.profile = "minimal-console".to_string(),
@@ -7281,6 +8436,20 @@ fn edit_stack(cfg: &mut InstallConfig) {
     ));
     if !p.is_empty() {
         cfg.enable_peloader = p.eq_ignore_ascii_case("y") || p.eq_ignore_ascii_case("yes");
+    }
+    cfg.install_chrome = ask_yes_no("netinstall: install Google Chrome?", cfg.install_chrome);
+    cfg.install_windows = ask_yes_no(
+        "netinstall: install Windows support (peloader + LiberNT DLLs)?",
+        cfg.install_windows,
+    );
+    let w = prompt(&format!(
+        "Copy DLLs from your Windows (partition like /dev/sda3, '-' for none) [{}]: ",
+        if cfg.windows_dlls_from.is_empty() { "none" } else { &cfg.windows_dlls_from }
+    ));
+    if w == "-" {
+        cfg.windows_dlls_from.clear();
+    } else if !w.is_empty() {
+        cfg.windows_dlls_from = w;
     }
 }
 
@@ -7316,7 +8485,7 @@ fn edit_boot_init(cfg: &mut InstallConfig) {
 
 fn edit_swap(cfg: &mut InstallConfig) {
     println!("\nSwap configuration:");
-    println!("  1) zram     (lightweight compressed RAM swap, zero disk wear — Recommended)");
+    println!("  1) zram     (lightweight compressed RAM swap, zero disk wear - Recommended)");
     println!("  2) swapfile (4G /swapfile)");
     println!("  3) none");
     match prompt("Select [1-3]: ").as_str() {
@@ -7329,13 +8498,381 @@ fn edit_swap(cfg: &mut InstallConfig) {
 
 fn edit_source(cfg: &mut InstallConfig) {
     println!("\nInstallation source:");
-    println!("  1) live-clone      — Fast (~2 min) install from running Seal Linux Live ISO");
-    println!("  2) lfs-from-source — Full from-scratch LFS + KDE Plasma compile (hours)");
-    match prompt("Select [1-2]: ").as_str() {
-        "1" => cfg.install_source = "live-clone".to_string(),
-        "2" => cfg.install_source = "lfs-from-source".to_string(),
+    println!("  1) netinstall      - Copy the base system, then download KDE Plasma, Seal Store, Chrome, Windows support (recommended)");
+    println!("  2) live-clone      - Copy the running system exactly as it is (no downloads)");
+    println!("  3) lfs-from-source - Full from-scratch LFS + KDE Plasma compile (hours)");
+    match prompt("Select [1-3]: ").as_str() {
+        "1" => cfg.install_source = "netinstall".to_string(),
+        "2" => cfg.install_source = "live-clone".to_string(),
+        "3" => cfg.install_source = "lfs-from-source".to_string(),
         _ => {}
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Guided installer (default): a few questions, then everything is downloaded and set up.
+// ---------------------------------------------------------------------------------------------
+
+fn header(step: u32, total: u32, title: &str) {
+    println!();
+    println!("{}{}[{}/{}] {}{}", BOLD, CYAN, step, total, title, RESET);
+}
+
+fn ask_yes_no(msg: &str, default_yes: bool) -> bool {
+    let hint = if default_yes { "[Y/n]" } else { "[y/N]" };
+    loop {
+        let a = prompt(&format!("{} {}: ", msg, hint)).to_ascii_lowercase();
+        match a.as_str() {
+            "" => return default_yes,
+            "y" | "yes" => return true,
+            "n" | "no" => return false,
+            _ => println!("Please answer y or n."),
+        }
+    }
+}
+
+fn internet_ok() -> bool {
+    let curl = Command::new("curl")
+        .args(["-sfI", "--max-time", "8", "http://deb.debian.org/debian/"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    match curl {
+        Ok(s) => s.success(),
+        Err(_) => Command::new("getent")
+            .args(["hosts", "deb.debian.org"])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false),
+    }
+}
+
+fn is_root() -> bool {
+    Command::new("id")
+        .arg("-u")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
+        .unwrap_or(false)
+}
+
+/// Disks you can install to: (device, description). Skips the USB stick Seal booted from.
+fn installable_disks() -> Vec<(String, String)> {
+    let out = Command::new("lsblk")
+        .args(["-dpnr", "-o", "NAME,SIZE,TYPE,TRAN,MODEL"])
+        .output();
+    let Ok(o) = out else { return Vec::new() };
+    let mut disks = Vec::new();
+    for line in String::from_utf8_lossy(&o.stdout).lines() {
+        let cols: Vec<&str> = line.splitn(5, ' ').collect();
+        if cols.len() < 3 || cols[2] != "disk" {
+            continue;
+        }
+        let dev = cols[0];
+        if dev.starts_with("/dev/zram") || dev.starts_with("/dev/loop") || dev.starts_with("/dev/sr") {
+            continue;
+        }
+        let labels = Command::new("lsblk")
+            .args(["-nr", "-o", "LABEL", dev])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        if labels.lines().any(|l| l.trim() == "SEAL_LINUX") {
+            continue;
+        }
+        let size = cols.get(1).copied().unwrap_or("?");
+        let tran = cols.get(3).copied().unwrap_or("").to_uppercase();
+        let model = cols.get(4).map(|m| m.replace("\\x20", " ")).unwrap_or_default();
+        let parts = Command::new("lsblk")
+            .args(["-nr", "-o", "FSTYPE,LABEL", dev])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        let mut contents: Vec<String> = parts
+            .lines()
+            .skip(1)
+            .filter_map(|l| {
+                let mut c = l.split(' ');
+                let fs = c.next().unwrap_or("");
+                let label = c.next().unwrap_or("").replace("\\x20", " ");
+                if fs.is_empty() {
+                    None
+                } else if label.is_empty() {
+                    Some(fs.to_string())
+                } else {
+                    Some(format!("{} '{}'", fs, label))
+                }
+            })
+            .collect();
+        contents.dedup();
+        let has = if contents.is_empty() {
+            "empty".to_string()
+        } else {
+            format!("has: {}", contents.join(", "))
+        };
+        disks.push((
+            dev.to_string(),
+            format!("{:<14} {:>7}  {} {}  ({})", dev, size, tran, model.trim(), has),
+        ));
+    }
+    disks
+}
+
+fn ask_disk(cfg: &mut InstallConfig) -> bool {
+    loop {
+        let disks = installable_disks();
+        if disks.is_empty() {
+            println!("{}No disk found to install to.{} Plug one in and press Enter, or type q to quit.", ORANGE, RESET);
+            if prompt("> ").eq_ignore_ascii_case("q") {
+                return false;
+            }
+            continue;
+        }
+        println!("Seal Linux will use the whole disk you pick. {}Everything on it is erased.{}", ORANGE, RESET);
+        for (i, (_, desc)) in disks.iter().enumerate() {
+            println!("  {}) {}", i + 1, desc);
+        }
+        println!("  {}a) Advanced: install next to Windows in a partition (dual boot){}", DIM, RESET);
+        let a = prompt(&format!("Disk [1-{}]: ", disks.len()));
+        if a.eq_ignore_ascii_case("a") {
+            edit_target(cfg);
+            if cfg.target_mode == "partition" && !cfg.target_path.is_empty() {
+                return true;
+            }
+            continue;
+        }
+        let pick = if a.is_empty() && disks.len() == 1 {
+            Some(0)
+        } else {
+            a.parse::<usize>().ok().filter(|n| *n >= 1 && *n <= disks.len()).map(|n| n - 1)
+        };
+        match pick {
+            Some(i) => {
+                cfg.target_mode = "erase-disk".into();
+                cfg.target_path = disks[i].0.clone();
+                cfg.efi_partition.clear();
+                cfg.format_efi = true;
+                return true;
+            }
+            None => println!("Type a number from the list."),
+        }
+    }
+}
+
+fn valid_name(s: &str, allow_upper: bool) -> bool {
+    !s.is_empty()
+        && s.len() <= 32
+        && s.chars().all(|c| {
+            c.is_ascii_digit()
+                || c == '-'
+                || (allow_upper && c.is_ascii_alphabetic())
+                || (!allow_upper && (c.is_ascii_lowercase() || c == '_'))
+        })
+        && !s.starts_with('-')
+}
+
+pub fn run_guided(mut cfg: InstallConfig, dry_run: bool) -> Result<(), String> {
+    const TOTAL: u32 = 6;
+    println!();
+    println!("{}{}================================================================{}", BOLD, CYAN, RESET);
+    println!("{}{}  Seal Linux Installer{}", BOLD, CYAN, RESET);
+    println!("{}  Installs Seal Linux, then downloads KDE Plasma, the Seal Store,{}", DIM, RESET);
+    println!("{}  Google Chrome and Windows program support.{}", DIM, RESET);
+    println!("{}{}================================================================{}", BOLD, CYAN, RESET);
+    println!("{}Press Ctrl+C at any time to stop; nothing is changed until the last question.{}", DIM, RESET);
+    if !is_root() && !dry_run {
+        return Err("the installer needs administrator rights: run  sudo sealinstall".into());
+    }
+
+    // 1. Internet
+    header(1, TOTAL, "Internet");
+    loop {
+        if internet_ok() {
+            println!("{}Connected.{}", GREEN, RESET);
+            break;
+        }
+        println!("{}No internet connection.{} The installer downloads the desktop, so it needs internet.", ORANGE, RESET);
+        println!("  w) Set up Wi-Fi (nmtui)   r) Try again   c) Install the console system only   q) Quit");
+        match prompt("> ").to_ascii_lowercase().as_str() {
+            "w" => {
+                let _ = Command::new("nmtui").status();
+            }
+            "c" => {
+                cfg.install_source = "live-clone".into();
+                cfg.profile = "minimal-console".into();
+                println!("The console system will be installed; run  sudo seal-setup-desktop  later for the desktop.");
+                break;
+            }
+            "q" => return Ok(()),
+            _ => {}
+        }
+    }
+
+    // 2. Disk
+    header(2, TOTAL, "Where to install");
+    if !ask_disk(&mut cfg) {
+        return Ok(());
+    }
+
+    // 3. Computer and account
+    header(3, TOTAL, "Your computer and account");
+    loop {
+        let h = prompt(&format!("Computer name [{}]: ", cfg.hostname));
+        if h.is_empty() {
+            break;
+        }
+        if valid_name(&h, true) {
+            cfg.hostname = h;
+            break;
+        }
+        println!("Use letters, numbers and dashes only.");
+    }
+    loop {
+        let u = prompt(&format!("Your user name [{}]: ", cfg.username));
+        if u.is_empty() {
+            break;
+        }
+        if valid_name(&u, false) && u != "root" {
+            cfg.username = u;
+            break;
+        }
+        println!("Use lowercase letters, numbers, - or _ (for example: alex).");
+    }
+    cfg.user_sudo = true;
+    loop {
+        edit_password(&mut cfg);
+        if cfg.has_password() {
+            break;
+        }
+        println!("{}A password is required.{}", ORANGE, RESET);
+    }
+
+    // 4. Region
+    header(4, TOTAL, "Time zone and keyboard");
+    println!("{}Examples: America/New_York, America/Chicago, America/Los_Angeles, Europe/London, Europe/Berlin, Asia/Tokyo{}", DIM, RESET);
+    loop {
+        let tz = prompt(&format!("Time zone [{}]: ", cfg.timezone));
+        if tz.is_empty() {
+            break;
+        }
+        if Path::new("/usr/share/zoneinfo").join(&tz).is_file() {
+            cfg.timezone = tz;
+            break;
+        }
+        println!("Unknown time zone '{}'. Use Region/City, e.g. America/New_York.", tz);
+    }
+    println!("{}Examples: us, gb, de, fr, es, it, br, ca, jp{}", DIM, RESET);
+    loop {
+        let k = prompt(&format!("Keyboard layout [{}]: ", cfg.keyboard));
+        if k.is_empty() {
+            break;
+        }
+        if k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            let _ = Command::new("loadkeys").arg(&k).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+            cfg.keyboard = k;
+            break;
+        }
+        println!("Use a layout code such as us or de.");
+    }
+
+    // 5. Desktop and extras
+    header(5, TOTAL, "Desktop and apps");
+    if cfg.install_source == "netinstall" {
+        println!("  1) Seal Desktop       - lightweight KDE Plasma 6, Konsole, Dolphin, Seal Store (recommended)");
+        println!("  2) Seal Desktop Full  - also Kate, Gwenview, Okular, Ark, Calculator");
+        println!("  3) Console only       - no desktop, terminal tools only");
+        match prompt("Desktop [1]: ").as_str() {
+            "2" => cfg.profile = "plasma-full".into(),
+            "3" => cfg.profile = "minimal-console".into(),
+            _ => cfg.profile = "plasma-lite".into(),
+        }
+        println!("{}The Seal Store with Flatpak and Flathub is always installed.{}", DIM, RESET);
+        cfg.install_chrome = if cfg.profile == "minimal-console" {
+            false
+        } else {
+            ask_yes_no("Install Google Chrome?", true)
+        };
+        cfg.install_windows = ask_yes_no("Install Windows program support (run .exe files, LiberNT DLLs)?", true);
+    }
+    cfg.windows_dlls_from.clear();
+    if cfg.install_windows {
+        print!("{}Looking for Windows on this computer...{} ", DIM, RESET);
+        let _ = io::stdout().flush();
+        let wins = installer::detect_windows_partitions();
+        if wins.is_empty() {
+            println!("none found.");
+        } else {
+            println!();
+            for (dev, label) in &wins {
+                let label = if label.is_empty() { String::new() } else { format!(" '{}'", label) };
+                if dev.starts_with(&cfg.target_path) && cfg.target_mode == "erase-disk" {
+                    println!("  Windows on {}{} is on the disk being erased; its DLLs cannot be kept.", dev, label);
+                    continue;
+                }
+                if ask_yes_no(
+                    &format!("  Found Windows on {}{}. Copy its DLLs so Windows programs run better?", dev, label),
+                    true,
+                ) {
+                    cfg.windows_dlls_from = dev.clone();
+                    break;
+                }
+            }
+        }
+    }
+
+    // 6. Confirm
+    header(6, TOTAL, "Ready to install");
+    let what = match cfg.target_mode.as_str() {
+        "partition" => format!(
+            "partition {} (EFI {}, other partitions kept)",
+            cfg.target_path, cfg.efi_partition
+        ),
+        _ => format!("the WHOLE disk {} (everything on it is erased)", cfg.target_path),
+    };
+    println!("  Install to : {}", what);
+    println!("  Computer   : {}    User: {} (administrator)", cfg.hostname, cfg.username);
+    println!("  Time zone  : {}    Keyboard: {}", cfg.timezone, cfg.keyboard);
+    println!("  Desktop    : {}", cfg.profile_description());
+    if cfg.install_source == "netinstall" {
+        println!(
+            "  Downloads  : {}Seal Store (Flatpak + Flathub){}{}",
+            if cfg.profile == "minimal-console" { "" } else { "KDE Plasma, " },
+            if cfg.install_chrome { ", Google Chrome" } else { "" },
+            if cfg.install_windows { ", Windows support + LiberNT DLLs" } else { "" }
+        );
+    }
+    if !cfg.windows_dlls_from.is_empty() {
+        println!("  Windows    : copy DLLs from {}", cfg.windows_dlls_from);
+    }
+    println!(
+        "  Boots on   : {}",
+        if cfg.target_mode == "partition" {
+            "UEFI (next to Windows)"
+        } else {
+            "both UEFI and older BIOS computers"
+        }
+    );
+    cfg.validate()?;
+    if dry_run {
+        return installer::run_install(&cfg, true);
+    }
+    println!();
+    let confirm = prompt(&format!(
+        "{}Type yes to start installing{}: ",
+        ORANGE, RESET
+    ));
+    if !confirm.eq_ignore_ascii_case("yes") {
+        println!("Install cancelled. Nothing was changed.");
+        return Ok(());
+    }
+    installer::run_install(&cfg, false)?;
+    println!();
+    println!("{}{}Seal Linux is installed.{}", BOLD, GREEN, RESET);
+    let again = prompt("Remove the USB stick / ISO, then press Enter to restart (or type n to stay here): ");
+    if !again.eq_ignore_ascii_case("n") {
+        let _ = Command::new("systemctl").arg("reboot").status();
+    }
+    Ok(())
 }
 
 pub fn run_interactive(mut cfg: InstallConfig, default_dry_run: bool) -> Result<(), String> {
@@ -7842,6 +9379,14 @@ fn preflight(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
         }
         "erase-disk" => check_disk_target(&cfg.target_path)?,
         "partition" => {
+            if !uefi_booted() {
+                return Err(
+                    "installing next to Windows (partition mode) needs the computer started in UEFI \
+                     mode; restart, pick the UEFI entry of the USB stick in the boot menu, or use \
+                     erase-disk"
+                        .into(),
+                );
+            }
             check_partition_target(&cfg.target_path)?;
             check_efi_partition(&cfg.efi_partition, cfg.format_efi)?;
         }
@@ -8041,6 +9586,25 @@ fn secure_accounts(mount_root: &Path, mnt: &str, cfg: &InstallConfig) -> Result<
             .join(LIVE_USER)
             .join("Desktop/sealinstall.desktop"),
     );
+    // The installer ISO's root auto-login and welcome banner, the live desktop's shortcuts.
+    for live_file in [
+        "etc/systemd/system/getty@tty1.service.d/seal-live-autologin.conf",
+        "etc/systemd/system/serial-getty@ttyS0.service.d/seal-live-autologin.conf",
+        "etc/profile.d/seal-live.sh",
+        "usr/share/applications/sealinstall.desktop",
+        "etc/polkit-1/rules.d/49-seal-live.rules",
+    ] {
+        let p = mount_root.join(live_file);
+        if p.exists() && fs::remove_file(&p).is_ok() {
+            println!("==> [sealinstall] Removed live-session file /{}", live_file);
+        }
+    }
+    for dir in [
+        "etc/systemd/system/getty@tty1.service.d",
+        "etc/systemd/system/serial-getty@ttyS0.service.d",
+    ] {
+        let _ = fs::remove_dir(mount_root.join(dir));
+    }
     if cfg.init_system == "systemd" {
         // An empty machine-id makes systemd generate a unique one on first boot instead of
         // every install sharing the live image's ID.
@@ -8314,29 +9878,13 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
     };
 
     // 1. Partition (or reuse existing partitions in dual-boot `partition` mode)
+    stage(1, "Preparing the disk");
+    // Whole-disk installs get a BIOS boot partition too, so the disk boots on BIOS and UEFI.
+    let mut bios_disk: Option<String> = None;
     let (efi_part, root_part, should_format_efi) = match cfg.target_mode.as_str() {
         "image" => {
             run_step(dry_run, "truncate", &["-s", &cfg.image_size, &cfg.target_path])?;
-            run_step(dry_run, "parted", &["-s", &cfg.target_path, "mklabel", "gpt"])?;
-            run_step(
-                dry_run,
-                "parted",
-                &["-s", &cfg.target_path, "mkpart", "ESP", "fat32", "1MiB", "513MiB"],
-            )?;
-            run_step(dry_run, "parted", &["-s", &cfg.target_path, "set", "1", "esp", "on"])?;
-            run_step(
-                dry_run,
-                "parted",
-                &[
-                    "-s",
-                    &cfg.target_path,
-                    "mkpart",
-                    "SEALROOT",
-                    &cfg.filesystem,
-                    "513MiB",
-                    "100%",
-                ],
-            )?;
+            make_gpt_layout(dry_run, &cfg.target_path, &cfg.filesystem)?;
 
             let ldev = if dry_run {
                 println!("[dry-run] losetup --find --show --partscan {}", cfg.target_path);
@@ -8346,34 +9894,19 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
                 guard.loop_dev = Some(d.clone());
                 d
             };
-            (part_path(&ldev, 1), part_path(&ldev, 2), true)
+            bios_disk = Some(ldev.clone());
+            (part_path(&ldev, 2), part_path(&ldev, 3), true)
         }
         "erase-disk" => {
-            run_step(dry_run, "parted", &["-s", &cfg.target_path, "mklabel", "gpt"])?;
-            run_step(
-                dry_run,
-                "parted",
-                &["-s", &cfg.target_path, "mkpart", "ESP", "fat32", "1MiB", "513MiB"],
-            )?;
-            run_step(dry_run, "parted", &["-s", &cfg.target_path, "set", "1", "esp", "on"])?;
-            run_step(
-                dry_run,
-                "parted",
-                &[
-                    "-s",
-                    &cfg.target_path,
-                    "mkpart",
-                    "SEALROOT",
-                    &cfg.filesystem,
-                    "513MiB",
-                    "100%",
-                ],
-            )?;
+            // Old RAID/LVM/filesystem signatures would confuse the kernel and the new system.
+            let _ = run_step(dry_run, "wipefs", &["-a", &cfg.target_path]);
+            make_gpt_layout(dry_run, &cfg.target_path, &cfg.filesystem)?;
             let _ = run_step(dry_run, "partprobe", &[&cfg.target_path]);
             let _ = run_step(dry_run, "udevadm", &["settle"]);
+            bios_disk = Some(cfg.target_path.clone());
             (
-                part_path(&cfg.target_path, 1),
                 part_path(&cfg.target_path, 2),
+                part_path(&cfg.target_path, 3),
                 true,
             )
         }
@@ -8427,7 +9960,8 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
     }
 
     // 4. Populate rootfs
-    if cfg.install_source == "live-clone" {
+    stage(2, "Copying the Seal Linux base system to the disk");
+    if cfg.install_source == "live-clone" || cfg.install_source == "netinstall" {
         println!("==> [sealinstall] Deploying Seal Linux rootfs from live environment...");
         run_step(
             dry_run,
@@ -8435,6 +9969,7 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
             &[
                 "-aHAX",
                 "--numeric-ids",
+                "--info=progress2",
                 "--exclude=/dev/*",
                 "--exclude=/proc/*",
                 "--exclude=/sys/*",
@@ -8443,7 +9978,11 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
                 "--exclude=/mnt/*",
                 "--exclude=/media/*",
                 "--exclude=/lib/live/*",
+                "--exclude=/usr/lib/live/*",
                 "--exclude=/cdrom/*",
+                "--exclude=/swapfile",
+                "--exclude=/var/log/journal/*",
+                "--exclude=/var/cache/apt/archives/*.deb",
                 "/",
                 &format!("{}/", mnt_str),
             ],
@@ -8473,6 +10012,7 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
 
     // 5. Identify the new partitions. The kernel line uses root=PARTUUID=, which the kernel
     //    resolves by itself; root=UUID= only works when an initramfs is present (LFS has none).
+    stage(3, "Setting up your account, computer name, time zone and keyboard");
     let (efi_uuid, root_uuid, root_partuuid) = if dry_run {
         (
             "DRYRUN-EFI-UUID".to_string(),
@@ -8529,6 +10069,26 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
             }
         );
         println!("[dry-run] kernel command line: {}", kernel_opts);
+        println!("[dry-run] keyboard layout {} (console + desktop), locale {}", cfg.keyboard, cfg.locale);
+        if cfg.install_source == "netinstall" {
+            println!(
+                "[dry-run] chroot seal-setup-desktop --profile {}{}{}: KDE Plasma, Seal Store (Flatpak + Flathub + Discover){}{}",
+                cfg.profile,
+                if cfg.install_chrome { "" } else { " --no-chrome" },
+                if cfg.install_windows { "" } else { " --no-windows" },
+                if cfg.install_chrome { ", Google Chrome" } else { "" },
+                if cfg.install_windows { ", Windows support + LiberNT DLLs" } else { "" }
+            );
+        }
+        if !cfg.windows_dlls_from.is_empty() {
+            println!(
+                "[dry-run] copy the Windows DLLs from {} into /home/{}/.local/share/peloader/drive_c",
+                cfg.windows_dlls_from, cfg.username
+            );
+        }
+        if let Some(d) = &bios_disk {
+            println!("[dry-run] grub-install --target=i386-pc {} (BIOS) + --target=x86_64-efi --removable (UEFI), update-grub", d);
+        }
         if cfg.target_mode == "partition" {
             println!(
                 "[dry-run] install bootloader ({}) into shared EFI {} with --bootloader-id=SealLinux (preserves Windows Boot Manager & adds chainload entry if detected)",
@@ -8573,10 +10133,6 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
             cfg.hostname
         ),
     )?;
-    write_file(
-        &mount_root.join("etc/locale.conf"),
-        &format!("LANG={}\n", cfg.locale),
-    )?;
     cfg.without_secrets()
         .save(&mount_root.join("etc/sealinstall/installed.conf"))?;
 
@@ -8591,7 +10147,8 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
 
     // Virtual filesystems for the chroot steps. /sys is bound recursively so efivarfs is
     // visible and grub-install / bootctl can create UEFI boot entries.
-    run_step(false, "mount", &["--bind", "/dev", &format!("{}/dev", mnt_str)])?;
+    // --rbind so /dev/pts (terminals for apt and package scripts) is there too.
+    run_step(false, "mount", &["--rbind", "/dev", &format!("{}/dev", mnt_str)])?;
     run_step(false, "mount", &["-t", "proc", "proc", &format!("{}/proc", mnt_str)])?;
     run_step(false, "mount", &["--rbind", "/sys", &format!("{}/sys", mnt_str)])?;
     run_step(false, "mount", &["-t", "tmpfs", "tmpfs", &format!("{}/run", mnt_str)])?;
@@ -8609,6 +10166,41 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
 
     // Accounts: the user's own password, no live auto-login, no passwordless sudo.
     secure_accounts(&mount_root, &mnt_str, cfg)?;
+    configure_keyboard(&mount_root, cfg);
+
+    let mut warnings: Vec<String> = Vec::new();
+    let debian = is_debian_target(&mount_root);
+
+    // Download the desktop: KDE Plasma, Seal Store (Flatpak + Flathub + Discover), Chrome,
+    // Windows support. A failure here (no internet) still leaves a bootable console system.
+    if cfg.install_source == "netinstall" {
+        stage(4, "Downloading KDE Plasma, the Seal Store, Chrome and Windows support");
+        if debian {
+            if let Err(e) = run_desktop_setup(&mount_root, &mnt_str, cfg, bios_disk.as_deref()) {
+                warnings.push(format!(
+                    "the desktop download did not finish ({}). After restarting, log in and run: sudo seal-setup-desktop",
+                    e
+                ));
+            }
+        } else {
+            warnings.push("netinstall needs a Debian-based Seal ISO; the desktop was not downloaded".into());
+        }
+    } else {
+        stage(4, "Desktop download skipped (live-clone copies the running system as it is)");
+    }
+    configure_locale(&mount_root, &mnt_str, cfg, &mut warnings);
+
+    stage(5, "Windows program support");
+    if !cfg.windows_dlls_from.is_empty() {
+        if let Err(e) = import_windows_dlls(&mount_root, &mnt_str, cfg) {
+            warnings.push(format!(
+                "copying the Windows DLLs failed ({}); later run: seal-store windows import",
+                e
+            ));
+        }
+    } else {
+        println!("    No Windows installation to copy DLLs from (seal-store windows import does it later).");
+    }
 
     // Profile toggle (if minimal-console, disable SDDM so system boots ultra-lean)
     if cfg.profile == "minimal-console" && cfg.init_system == "systemd" {
@@ -8631,15 +10223,23 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
         kernel_opts,
         has_windows,
     };
+    stage(6, "Installing the boot loader");
     match cfg.bootloader.as_str() {
         "sealboot" => install_sealboot(&target)?,
         "systemd-boot" => install_systemd_boot(&target)?,
+        _ if debian => install_grub_debian(&target, bios_disk.as_deref(), &mut warnings)?,
         _ => install_grub(&target)?,
     }
 
+    stage(7, "Finishing");
+    let log_src = Path::new("/var/log/sealinstall.log");
+    if log_src.is_file() {
+        let _ = fs::copy(log_src, mount_root.join("var/log/sealinstall.log"));
+    }
     let _ = run_step(false, "sync", &[]);
     drop(guard);
 
+    println!();
     println!("==> [sealinstall] Seal Linux installation completed successfully!");
     println!(
         "    Log in as '{}' with the password you chose.",
@@ -8648,7 +10248,406 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
     if has_windows {
         println!("    Detected Windows Boot Manager and added it to the boot menu.");
     }
+    if !warnings.is_empty() {
+        println!();
+        println!("    Things to finish after restarting:");
+        for w in &warnings {
+            println!("      - {}", w);
+        }
+    }
     Ok(())
+}
+
+const STAGES: u32 = 7;
+
+fn stage(n: u32, msg: &str) {
+    println!();
+    println!("\x1b[1;36m==> [{}/{}] {}\x1b[0m", n, STAGES, msg);
+}
+
+/// GPT layout for whole-disk installs:
+///   1  1 MiB   BIOS boot (GRUB core image for BIOS/legacy computers)
+///   2  512 MiB EFI System Partition (UEFI computers)
+///   3  rest    Seal Linux root
+fn make_gpt_layout(dry_run: bool, dev: &str, fs_type: &str) -> Result<(), String> {
+    run_step(dry_run, "parted", &["-s", dev, "mklabel", "gpt"])?;
+    run_step(dry_run, "parted", &["-s", dev, "mkpart", "BIOSBOOT", "1MiB", "2MiB"])?;
+    run_step(dry_run, "parted", &["-s", dev, "set", "1", "bios_grub", "on"])?;
+    run_step(dry_run, "parted", &["-s", dev, "mkpart", "ESP", "fat32", "2MiB", "514MiB"])?;
+    run_step(dry_run, "parted", &["-s", dev, "set", "2", "esp", "on"])?;
+    run_step(dry_run, "parted", &["-s", dev, "mkpart", "SEALROOT", fs_type, "514MiB", "100%"])?;
+    Ok(())
+}
+
+/// Whether this live system was started through UEFI (as opposed to BIOS / CSM).
+pub fn uefi_booted() -> bool {
+    Path::new("/sys/firmware/efi").is_dir()
+}
+
+/// A Debian-based Seal system (live ISO copy) as opposed to an LFS build.
+fn is_debian_target(root: &Path) -> bool {
+    root.join("usr/bin/apt-get").is_file() && root.join("usr/bin/dpkg").is_file()
+}
+
+/// Stable /dev/disk/by-id name for `disk`, so GRUB updates find it even if /dev/sdX changes.
+fn disk_by_id(disk: &str) -> String {
+    let Ok(target) = fs::canonicalize(disk) else {
+        return disk.to_string();
+    };
+    let mut best: Option<String> = None;
+    if let Ok(rd) = fs::read_dir("/dev/disk/by-id") {
+        let mut names: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        names.sort();
+        for p in names {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+            if name.contains("-part") {
+                continue;
+            }
+            if fs::canonicalize(&p).ok().as_deref() == Some(target.as_path()) {
+                let preferred = !name.starts_with("wwn-") && !name.starts_with("nvme-eui");
+                if best.is_none() || preferred {
+                    best = Some(p.to_string_lossy().into_owned());
+                    if preferred {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    best.unwrap_or_else(|| disk.to_string())
+}
+
+/// Name resolution inside the chroot: the live system's resolv.conf may point into /run.
+fn copy_resolv_conf(mount_root: &Path) {
+    let Ok(text) = fs::read_to_string("/etc/resolv.conf") else {
+        return;
+    };
+    let dst = mount_root.join("etc/resolv.conf");
+    if fs::symlink_metadata(&dst).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        let _ = fs::remove_file(&dst);
+    }
+    let _ = fs::write(&dst, text);
+}
+
+/// Runs seal-setup-desktop inside the new system: KDE Plasma, Seal Store, Chrome, Windows.
+fn run_desktop_setup(
+    mount_root: &Path,
+    mnt: &str,
+    cfg: &InstallConfig,
+    bios_disk: Option<&str>,
+) -> Result<(), String> {
+    let script = mount_root.join("usr/bin/seal-setup-desktop");
+    if !script.is_file() {
+        return Err("seal-setup-desktop is missing from this ISO".into());
+    }
+    copy_resolv_conf(mount_root);
+    let grub_disk = bios_disk.map(disk_by_id);
+    let mut args: Vec<&str> = vec![
+        mnt,
+        "/usr/bin/seal-setup-desktop",
+        "--profile",
+        &cfg.profile,
+        "--user",
+        &cfg.username,
+    ];
+    if !cfg.install_chrome {
+        args.push("--no-chrome");
+    }
+    if !cfg.install_windows {
+        args.push("--no-windows");
+    }
+    if let Some(ref d) = grub_disk {
+        args.push("--grub-disk");
+        args.push(d);
+    }
+    run_step(false, "chroot", &args)
+}
+
+/// Keyboard layout for the text console and the desktop (X11 and Wayland read the same file).
+fn configure_keyboard(mount_root: &Path, cfg: &InstallConfig) {
+    let k = cfg.keyboard.as_str();
+    let _ = fs::create_dir_all(mount_root.join("etc/default"));
+    let _ = fs::write(
+        mount_root.join("etc/default/keyboard"),
+        format!(
+            "XKBMODEL=\"pc105\"\nXKBLAYOUT=\"{}\"\nXKBVARIANT=\"\"\nXKBOPTIONS=\"\"\nBACKSPACE=\"guess\"\n",
+            k
+        ),
+    );
+    let _ = fs::write(mount_root.join("etc/vconsole.conf"), format!("KEYMAP={}\n", k));
+    let xorg = mount_root.join("etc/X11/xorg.conf.d");
+    if fs::create_dir_all(&xorg).is_ok() {
+        let _ = fs::write(
+            xorg.join("00-keyboard.conf"),
+            format!(
+                "Section \"InputClass\"\n    Identifier \"system-keyboard\"\n    MatchIsKeyboard \"on\"\n    Option \"XkbLayout\" \"{}\"\nEndSection\n",
+                k
+            ),
+        );
+    }
+}
+
+/// LANG for the new system. C.UTF-8 always exists; other locales are generated when the
+/// `locales` package is there, otherwise the install falls back to C.UTF-8.
+fn configure_locale(mount_root: &Path, mnt: &str, cfg: &InstallConfig, warnings: &mut Vec<String>) {
+    let mut lang = cfg.locale.clone();
+    let wants_generated = !matches!(lang.as_str(), "C.UTF-8" | "C.utf8" | "C" | "POSIX");
+    if wants_generated {
+        let gen = mount_root.join("etc/locale.gen");
+        if mount_root.join("usr/sbin/locale-gen").is_file() {
+            let charset = lang.split('.').nth(1).unwrap_or("UTF-8").to_string();
+            let line = format!("{} {}", lang, charset);
+            let text = fs::read_to_string(&gen).unwrap_or_default();
+            let mut found = false;
+            let mut out = String::new();
+            for l in text.lines() {
+                if l.trim_start_matches('#').trim() == line {
+                    out.push_str(&line);
+                    found = true;
+                } else {
+                    out.push_str(l);
+                }
+                out.push('\n');
+            }
+            if !found {
+                out.push_str(&line);
+                out.push('\n');
+            }
+            let _ = fs::write(&gen, out);
+            if run_step(false, "chroot", &[mnt, "locale-gen"]).is_err() {
+                warnings.push(format!("could not generate locale {}; using C.UTF-8", lang));
+                lang = "C.UTF-8".into();
+            }
+        } else {
+            warnings.push(format!(
+                "locale {} needs the 'locales' package (sudo apt install locales); using C.UTF-8 for now",
+                lang
+            ));
+            lang = "C.UTF-8".into();
+        }
+    }
+    let _ = fs::write(mount_root.join("etc/locale.conf"), format!("LANG={}\n", lang));
+    let _ = fs::write(mount_root.join("etc/default/locale"), format!("LANG={}\n", lang));
+}
+
+/// Windows installations on this computer: (partition, label) for every NTFS partition that
+/// holds Windows\System32. The partitions are mounted read-only just long enough to look.
+pub fn detect_windows_partitions() -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let Ok(rows) = capture_cmd("lsblk", &["-pnr", "-o", "NAME,FSTYPE,TYPE,MOUNTPOINT,LABEL"]) else {
+        return found;
+    };
+    let probe = Path::new("/mnt/seal-winprobe");
+    for line in rows.lines() {
+        let cols: Vec<&str> = line.split(' ').collect();
+        if cols.len() < 3 || cols[1] != "ntfs" || cols[2] != "part" {
+            continue;
+        }
+        let dev = cols[0];
+        let label = cols.get(4).map(|s| s.replace("\\x20", " ")).unwrap_or_default();
+        if let Some(mp) = cols.get(3).filter(|m| !m.is_empty()) {
+            if find_system32(Path::new(&mp.replace("\\x20", " "))).is_some() {
+                found.push((dev.to_string(), label));
+            }
+            continue;
+        }
+        let _ = fs::create_dir_all(probe);
+        if mount_ntfs_ro(dev, probe) {
+            if find_system32(probe).is_some() {
+                found.push((dev.to_string(), label));
+            }
+            let _ = Command::new("umount").arg(probe).status();
+        }
+    }
+    let _ = fs::remove_dir(probe);
+    found
+}
+
+fn mount_ntfs_ro(dev: &str, at: &Path) -> bool {
+    let at_s = at.to_string_lossy();
+    for fstype in ["ntfs3", "ntfs-3g", "ntfs"] {
+        let ok = Command::new("mount")
+            .args(["-t", fstype, "-o", "ro", dev, &at_s])
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            return true;
+        }
+    }
+    false
+}
+
+/// `<root>/Windows/System32`, matching the folder names case-insensitively.
+fn find_system32(root: &Path) -> Option<PathBuf> {
+    let find = |dir: &Path, name: &str| -> Option<PathBuf> {
+        fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name))
+            .map(|e| e.path())
+    };
+    let windows = find(root, "Windows")?;
+    let sys32 = find(&windows, "System32")?;
+    if find(&sys32, "msvcrt.dll").is_some() {
+        Some(sys32)
+    } else {
+        None
+    }
+}
+
+/// Copies the user-mode DLLs of the user's own Windows into their peloader drive_c.
+fn import_windows_dlls(mount_root: &Path, mnt: &str, cfg: &InstallConfig) -> Result<(), String> {
+    let tool = mount_root.join("usr/bin/peloader-import-windows-dlls");
+    if !tool.is_file() {
+        return Err("peloader-import-windows-dlls is missing".into());
+    }
+    let src = cfg.windows_dlls_from.as_str();
+    let probe = Path::new("/mnt/seal-windows");
+    let mut mounted = false;
+    let sys32 = if src.starts_with("/dev/") {
+        fs::create_dir_all(probe).map_err(|e| format!("mkdir {}: {}", probe.display(), e))?;
+        if !mount_ntfs_ro(src, probe) {
+            return Err(format!("could not mount {} read-only", src));
+        }
+        mounted = true;
+        find_system32(probe)
+    } else {
+        let p = Path::new(src);
+        if p.join("msvcrt.dll").is_file() {
+            Some(p.to_path_buf())
+        } else {
+            find_system32(p)
+        }
+    };
+    let res = match sys32 {
+        None => Err(format!("no Windows\\System32 found on {}", src)),
+        Some(dir) => {
+            let home_rel = format!("home/{}", cfg.username);
+            let drive_c = mount_root.join(&home_rel).join(".local/share/peloader/drive_c");
+            println!(
+                "    Copying DLLs from {} (your own Windows; never redistributed)",
+                dir.display()
+            );
+            let status = Command::new("sh")
+                .arg(&tool)
+                .arg(&dir)
+                .env("PELOADER_DRIVE_C", &drive_c)
+                .status()
+                .map_err(|e| format!("failed to run the import tool: {}", e))?;
+            if status.success() {
+                let _ = run_step(
+                    false,
+                    "chroot",
+                    &[
+                        mnt,
+                        "chown",
+                        "-R",
+                        &format!("{}:{}", cfg.username, cfg.username),
+                        &format!("/{}/.local", home_rel),
+                    ],
+                );
+                Ok(())
+            } else {
+                Err("the import tool reported an error".into())
+            }
+        }
+    };
+    if mounted {
+        let _ = Command::new("umount").arg(probe).status();
+        let _ = fs::remove_dir(probe);
+    }
+    res
+}
+
+/// GRUB the Debian way: the new system's own grub-install + update-grub, so kernel updates
+/// regenerate the menu. Whole-disk installs get both the BIOS and the UEFI (removable path)
+/// boot loader, so the disk starts on any PC.
+fn install_grub_debian(
+    t: &BootTarget,
+    bios_disk: Option<&str>,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
+    let defaults = t.mount_root.join("etc/default/grub");
+    if !defaults.is_file() {
+        write_file(
+            &defaults,
+            "GRUB_DEFAULT=0\nGRUB_TIMEOUT=3\nGRUB_DISTRIBUTOR=\"Seal Linux\"\n\
+             GRUB_CMDLINE_LINUX_DEFAULT=\"loglevel=3\"\nGRUB_CMDLINE_LINUX=\"\"\n\
+             GRUB_DISABLE_OS_PROBER=false\n",
+        )?;
+    }
+    let uefi = uefi_booted();
+
+    if let Some(disk) = bios_disk {
+        let res = run_step(
+            false,
+            "chroot",
+            &[t.mnt, "grub-install", "--target=i386-pc", "--boot-directory=/boot", disk],
+        );
+        if let Err(e) = res {
+            if uefi {
+                warnings.push(format!("BIOS boot code was not installed ({}); the disk still boots on UEFI", e));
+            } else {
+                return Err(e);
+            }
+        }
+    }
+
+    let efi_res = if t.cfg.target_mode == "partition" {
+        // Dual-boot: \EFI\SealLinux next to \EFI\Microsoft, with a firmware boot entry.
+        run_step(
+            false,
+            "chroot",
+            &[
+                t.mnt,
+                "grub-install",
+                "--target=x86_64-efi",
+                "--efi-directory=/boot/efi",
+                "--boot-directory=/boot",
+                "--bootloader-id=SealLinux",
+            ],
+        )
+        .or_else(|_| {
+            warnings.push("no UEFI boot entry was created; add \\EFI\\SealLinux\\grubx64.efi in your firmware setup".into());
+            run_step(
+                false,
+                "chroot",
+                &[
+                    t.mnt,
+                    "grub-install",
+                    "--target=x86_64-efi",
+                    "--efi-directory=/boot/efi",
+                    "--boot-directory=/boot",
+                    "--bootloader-id=SealLinux",
+                    "--no-nvram",
+                ],
+            )
+        })
+    } else {
+        run_step(
+            false,
+            "chroot",
+            &[
+                t.mnt,
+                "grub-install",
+                "--target=x86_64-efi",
+                "--efi-directory=/boot/efi",
+                "--boot-directory=/boot",
+                "--removable",
+                "--no-nvram",
+            ],
+        )
+    };
+    if let Err(e) = efi_res {
+        if uefi {
+            return Err(e);
+        }
+        warnings.push(format!("UEFI boot loader was not installed ({}); the disk still boots on BIOS", e));
+    }
+
+    run_step(false, "chroot", &[t.mnt, "update-grub"])
 }
 
 #[cfg(test)]
@@ -13847,10 +15846,10 @@ __LFS_AIO_EOF__
          .-'   .--.   '-.
        .'    .'    '.  * '.
       /     /  (o)   \  +  \
-     |     |      ___/      |    Seal Linux 0.1.0
-     |      \    (          |    LFS + KDE Plasma 6 + Rust
-      \      '.   '---.__  /     Package Manager: seal
-       '.      '-._____..-'      PE32+ Loader:    peloader
+     |     |      ___/      |    Seal Linux 1.0
+     |      \    (          |    KDE Plasma 6 + Rust
+      \      '.   '---.__  /     Apps:     seal-store
+       '.      '-._____..-'      Windows:  peloader
          '-.    ~~~~~~ .-'
             '-======-'
 __LFS_AIO_EOF__
@@ -14749,9 +16748,22 @@ fi
 
 # 5. OS metadata, login banner, and KDE System Settings -> "About This System"
 install -vm644 "${SCRIPT_DIR}/os-release" "${DESTDIR}/etc/os-release"
+if [ -x "${DESTDIR}/usr/bin/dpkg" ]; then
+    # Seal Linux on a Debian base (live ISO / sealinstall): apt, Chrome's .deb and Flatpak
+    # look for ID_LIKE=debian and the release codename.
+    _codename="$(sed -n 's/^VERSION_CODENAME=//p' "${DESTDIR}/usr/lib/os-release" 2>/dev/null | head -n1)"
+    sed -i \
+        -e 's/^ID_LIKE=.*/ID_LIKE=debian/' \
+        -e 's/^PRETTY_NAME=.*/PRETTY_NAME="Seal Linux 1.0 (KDE Plasma 6 + Rust)"/' \
+        "${DESTDIR}/etc/os-release"
+    printf 'VERSION_CODENAME=%s\n' "${_codename:-trixie}" >> "${DESTDIR}/etc/os-release"
+    _issue_name="Seal Linux 1.0 (KDE Plasma 6 + Rust)"
+else
+    _issue_name="Seal Linux 1.0 (LFS + Modern KDE Plasma 6 + Rust)"
+fi
 install -vm644 "${SCRIPT_DIR}/seal-ascii.txt" "${DESTDIR}${PREFIX}/share/seal/seal-ascii.txt"
 install -vm644 "${SCRIPT_DIR}/seal-ascii.txt" "${DESTDIR}/etc/motd"
-printf 'Seal Linux 1.0 (LFS + Modern KDE Plasma 6 + Rust) \\n \\l\n\n' > "${DESTDIR}/etc/issue"
+printf '%s \\n \\l\n\n' "${_issue_name}" > "${DESTDIR}/etc/issue"
 
 cat > "${DESTDIR}/etc/xdg/kcm-about-distrorc" << EOF
 [General]
@@ -15431,6 +17443,164 @@ case "${IMG_FORMAT}" in
 esac
 __LFS_AIO_EOF__
     chmod 755 "${_ees_dst}/lfs-plasma/05-make-image.sh"
+    mkdir -p "${_ees_dst}/sealstore/src"
+    cat > "${_ees_dst}/sealstore/src/store_helper.py" << '__LFS_AIO_EOF__'
+# seal-store network helper (run by seal-store with python3; standard library only).
+#
+#   flathub-search <query>          Flathub apps: app_id <TAB> name <TAB> summary
+#   winget-search <query>           Windows catalog: id <TAB> name <TAB> version
+#   winget-get <id> <out_dir>       download the newest x64 installer of a Windows app
+#
+# The Windows catalog is Microsoft's public winget index (the same one `winget` uses),
+# cached in ~/.cache/seal-store for a week. Nothing here needs an account or a token.
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+import urllib.parse
+import urllib.request
+import zipfile
+
+UA = {"User-Agent": "seal-store/0.2 (Seal Linux)"}
+CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "seal-store")
+WINGET_CDN = "https://cdn.winget.microsoft.com/cache"
+
+
+def fetch(url, data=None, headers=None, timeout=30):
+    h = dict(UA)
+    if headers:
+        h.update(headers)
+    req = urllib.request.Request(url, data=data, headers=h)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def flathub_search(query):
+    body = json.dumps({"query": query}).encode()
+    raw = fetch("https://flathub.org/api/v2/search", data=body,
+                headers={"Content-Type": "application/json"})
+    hits = json.loads(raw).get("hits", [])
+    for h in hits[:15]:
+        app_id = h.get("app_id") or ""
+        if not app_id:
+            continue
+        name = (h.get("name") or app_id).replace("\t", " ")
+        summary = (h.get("summary") or "").replace("\t", " ").replace("\n", " ")
+        print(f"{app_id}\t{name}\t{summary}")
+
+
+def winget_db():
+    os.makedirs(CACHE, exist_ok=True)
+    db_path = os.path.join(CACHE, "winget-index.db")
+    fresh = os.path.exists(db_path) and time.time() - os.path.getmtime(db_path) < 7 * 86400
+    if not fresh:
+        print("Downloading the Windows app catalog (about 22 MB, once a week)...", file=sys.stderr)
+        msix = os.path.join(CACHE, "source.msix")
+        with open(msix + ".part", "wb") as f:
+            f.write(fetch(WINGET_CDN.replace("/cache", "/cache/source.msix"), timeout=180))
+        os.replace(msix + ".part", msix)
+        with zipfile.ZipFile(msix) as z:
+            with z.open("Public/index.db") as src, open(db_path + ".part", "wb") as dst:
+                dst.write(src.read())
+        os.replace(db_path + ".part", db_path)
+        os.remove(msix)
+    return sqlite3.connect(db_path)
+
+
+def version_key(v):
+    return [int(p) if p.isdigit() else p for p in re.split(r"[.\-+]", v)]
+
+
+def winget_rows(db, where, args):
+    q = ("select i.id, n.name, v.version, m.pathpart from manifest m "
+         "join ids i on m.id = i.rowid join names n on m.name = n.rowid "
+         "join versions v on m.version = v.rowid where " + where)
+    best = {}
+    for pkg_id, name, ver, pathpart in db.execute(q, args):
+        cur = best.get(pkg_id)
+        try:
+            newer = cur is None or version_key(ver) > version_key(cur[1])
+        except TypeError:
+            newer = cur is None or ver > cur[1]
+        if newer:
+            best[pkg_id] = (name, ver, pathpart)
+    return best
+
+
+def winget_search(query):
+    db = winget_db()
+    like = f"%{query}%"
+    best = winget_rows(db, "i.id like ? or n.name like ?", (like, like))
+    ql = query.lower()
+    ranked = sorted(best.items(), key=lambda kv: (
+        0 if kv[1][0].lower() == ql else 1 if kv[1][0].lower().startswith(ql) else 2, kv[0].lower()))
+    for pkg_id, (name, ver, _) in ranked[:20]:
+        print(f"{pkg_id}\t{name}\t{ver}")
+
+
+def manifest_path(db, pathpart):
+    parts = []
+    row = pathpart
+    while row is not None:
+        r = db.execute("select parent, pathpart from pathparts where rowid = ?", (row,)).fetchone()
+        if not r:
+            break
+        parts.append(r[1])
+        row = r[0]
+    return "/".join(reversed(parts))
+
+
+def winget_get(pkg_id, out_dir):
+    db = winget_db()
+    best = winget_rows(db, "i.id = ? collate nocase", (pkg_id,))
+    if not best:
+        sys.exit(f"no Windows app with id '{pkg_id}' (search first: seal-store windows search <name>)")
+    real_id, (name, ver, pathpart) = next(iter(best.items()))
+    rel = manifest_path(db, pathpart)
+    text = fetch(f"{WINGET_CDN}/{rel}").decode("utf-8", "replace")
+    # Minimal YAML reading: each installer block has Architecture and InstallerUrl.
+    installers = []
+    arch = None
+    for line in text.splitlines():
+        s = line.strip().lstrip("- ").strip()
+        if s.startswith("Architecture:"):
+            arch = s.split(":", 1)[1].strip()
+        elif s.startswith("InstallerUrl:"):
+            installers.append((arch, s.split(":", 1)[1].strip().strip("'\"")))
+    if not installers:
+        sys.exit(f"{name} {ver}: the catalog lists no direct download")
+    pick = next((u for a, u in installers if a == "x64"), None) or \
+        next((u for a, u in installers if a in (None, "neutral")), None) or installers[0][1]
+    os.makedirs(out_dir, exist_ok=True)
+    fname = os.path.basename(urllib.parse.urlparse(pick).path) or f"{real_id}-{ver}.exe"
+    dest = os.path.join(out_dir, fname)
+    print(f"Downloading {name} {ver} from {urllib.parse.urlparse(pick).netloc} ...", file=sys.stderr)
+    with open(dest + ".part", "wb") as f:
+        f.write(fetch(pick, timeout=600))
+    os.replace(dest + ".part", dest)
+    print(dest)
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    try:
+        if cmd == "flathub-search":
+            flathub_search(" ".join(sys.argv[2:]))
+        elif cmd == "winget-search":
+            winget_search(" ".join(sys.argv[2:]))
+        elif cmd == "winget-get":
+            winget_get(sys.argv[2], sys.argv[3])
+        else:
+            sys.exit("usage: store_helper.py flathub-search|winget-search|winget-get ...")
+    except urllib.error.URLError as e:
+        sys.exit(f"network error: {e.reason if hasattr(e, 'reason') else e} (check the internet connection)")
+
+
+if __name__ == "__main__":
+    main()
+__LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/peloader/src"
     cat > "${_ees_dst}/peloader/src/advapi32.rs" << '__LFS_AIO_EOF__'
 //! advapi32 (registry, user name, security, random numbers, event logging), bcrypt

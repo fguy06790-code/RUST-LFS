@@ -1,9 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Seal Settings Center
-Comment=Configure Display, Audio, Network, Bluetooth, Power, Appearance, System, Bootloader, and Win32
-Exec=/opt/kf6/bin/konsole -e /usr/bin/seal-settings
+Name=Seal Settings
+GenericName=Settings
+Comment=Display, sound, Wi-Fi, Bluetooth, power, look and feel, system and Windows support
+Exec=seal-settings
 Icon=preferences-desktop-tweaks
-Terminal=false
+Terminal=true
 Categories=Settings;System;
-Keywords=display;monitor;resolution;refresh;scale;brightness;audio;wifi;bluetooth;power;settings;
+Keywords=display;monitor;resolution;refresh;scale;brightness;audio;volume;wifi;bluetooth;power;theme;settings;

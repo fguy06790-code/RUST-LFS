@@ -1,6 +1,6 @@
 [package]
 name = "sealsettings"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Lightweight Seal Linux System Settings CLI/TUI & KDE System Settings launcher (Display, Audio, Network, Power, Appearance, Bootloader, Win32)"
 license = "MIT"

@@ -45,6 +45,8 @@ EMBED_FILES = [
     ("sealsettings/Cargo.toml", "sealsettings/Cargo.toml", 0o644),
     ("sealsettings/src/main.rs", "sealsettings/src/main.rs", 0o644),
     ("lfs-pkg/seal-settings.desktop", "lfs-pkg/seal-settings.desktop", 0o644),
+    ("lfs-pkg/seal-help.sh", "lfs-pkg/seal-help.sh", 0o755),
+    ("lfs-pkg/seal-shell.sh", "lfs-pkg/seal-shell.sh", 0o644),
     ("lfs-pkg/libernt-dlls.sh", "lfs-pkg/libernt-dlls.sh", 0o755),
     ("lfs-pkg/papirus-icons.sh", "lfs-pkg/papirus-icons.sh", 0o755),
     ("lfs-pkg/modern-desktop.sh", "lfs-pkg/modern-desktop.sh", 0o755),
@@ -109,13 +111,14 @@ EMBED_FILES = [
 
 
 def _crate_sources(crate: str):
-    """Every .rs file of a crate, so new modules can never be left out of the bundle."""
+    """Every source file of a crate (.rs, and files pulled in with include_str! such as .py),
+    so new modules can never be left out of the bundle."""
     src = os.path.join(ROOT, crate, "src")
     listed = {e[0] for e in EMBED_FILES}
     return [
         (f"{crate}/src/{n}", f"{crate}/src/{n}", 0o644)
         for n in sorted(os.listdir(src))
-        if n.endswith(".rs") and f"{crate}/src/{n}" not in listed
+        if n.endswith((".rs", ".py")) and f"{crate}/src/{n}" not in listed
     ]
 
 
@@ -1107,6 +1110,12 @@ build_zero_dep_crate sealsettings seal-settings
 if [ -f "${SRC_ROOT}/lfs-pkg/seal-settings.desktop" ]; then
     install -vm644 "${SRC_ROOT}/lfs-pkg/seal-settings.desktop" "${DESTDIR}${PREFIX}/share/applications/seal-settings.desktop"
 fi
+# `/help` (or `help`, `seal-help`) lists every Seal command; shell shortcuts install/remove/search/update.
+install -vm755 "${SRC_ROOT}/lfs-pkg/seal-help.sh" "${DESTDIR}${PREFIX}/bin/seal-help"
+ln -sfn "${PREFIX}/bin/seal-help" "${DESTDIR}/help"
+install -vdm755 "${DESTDIR}/etc/seal" "${DESTDIR}/etc/profile.d"
+install -vm644 "${SRC_ROOT}/lfs-pkg/seal-shell.sh" "${DESTDIR}/etc/seal/shell.sh"
+printf '[ -n "${BASH_VERSION:-}" ] && [ -r /etc/seal/shell.sh ] && . /etc/seal/shell.sh\n' > "${DESTDIR}/etc/profile.d/seal-shell.sh"
 cp -a "${SRC_ROOT}/seal/recipes/." "${DESTDIR}${PREFIX}/share/seal/recipes/"
 install -vm755 "${SRC_ROOT}/lfs-pkg/libernt-dlls.sh" "${DESTDIR}${PREFIX}/share/seal/libernt-dlls.sh"
 install -vm755 "${SRC_ROOT}/lfs-pkg/papirus-icons.sh" "${DESTDIR}${PREFIX}/share/seal/papirus-icons.sh"

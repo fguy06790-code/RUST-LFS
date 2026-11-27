@@ -2,9 +2,9 @@
          .-'   .--.   '-.
        .'    .'    '.  * '.
       /     /  (o)   \  +  \
-     |     |      ___/      |    Seal Linux 0.1.0
-     |      \    (          |    LFS + KDE Plasma 6 + Rust
-      \      '.   '---.__  /     Package Manager: seal
-       '.      '-._____..-'      PE32+ Loader:    peloader
+     |     |      ___/      |    Seal Linux 1.0
+     |      \    (          |    KDE Plasma 6 + Rust
+      \      '.   '---.__  /     Apps:     seal-store
+       '.      '-._____..-'      Windows:  peloader
          '-.    ~~~~~~ .-'
             '-======-'

@@ -135,7 +135,7 @@ fn render_menu(cfg: &InstallConfig) {
         BOLD, CYAN, RESET
     );
     println!(
-        "{}{}  SEAL LINUX — Guided Installer & Config Manager (sealinstall){}",
+        "{}{}  SEAL LINUX - Guided Installer & Config Manager (sealinstall){}",
         BOLD, CYAN, RESET
     );
     println!(
@@ -168,7 +168,14 @@ fn render_menu(cfg: &InstallConfig) {
         }
     };
     let stack_disp = format!(
-        "seal + rust-userspace={} + peloader/gui={}",
+        "chrome={} windows={}{} | lfs: rust-userspace={} peloader={}",
+        if cfg.install_chrome { "yes" } else { "no" },
+        if cfg.install_windows { "yes" } else { "no" },
+        if cfg.windows_dlls_from.is_empty() {
+            String::new()
+        } else {
+            format!(" (dlls from {})", cfg.windows_dlls_from)
+        },
         if cfg.enable_rust_userspace { "yes" } else { "no" },
         if cfg.enable_peloader { "yes" } else { "no" }
     );
@@ -176,7 +183,10 @@ fn render_menu(cfg: &InstallConfig) {
     println!("  [1]  Install Target Mode  : {}", target_disp);
     println!("  [2]  Filesystem           : {}", cfg.filesystem);
     println!("  [3]  Hostname             : {}", cfg.hostname);
-    println!("  [4]  Timezone & Locale    : {} / {}", cfg.timezone, cfg.locale);
+    println!(
+        "  [4]  Timezone, Locale, Kbd: {} / {} / {}",
+        cfg.timezone, cfg.locale, cfg.keyboard
+    );
     println!(
         "  [5]  User Account & Sudo  : {} (sudo: {}, password: {})",
         cfg.username,
@@ -188,7 +198,7 @@ fn render_menu(cfg: &InstallConfig) {
         }
     );
     println!(
-        "  [6]  Desktop Profile      : {} — {}",
+        "  [6]  Desktop Profile      : {} - {}",
         cfg.profile,
         cfg.profile_description()
     );
@@ -208,7 +218,7 @@ fn render_menu(cfg: &InstallConfig) {
 fn edit_target(cfg: &mut InstallConfig) {
     println!("\nChoose installation target mode:");
     println!("  1) Erase entire disk         (wipes whole disk & creates GPT EFI + root)");
-    println!("  2) Install into a partition  (dual-boot safe — preserves Windows & other partitions)");
+    println!("  2) Install into a partition  (dual-boot safe - preserves Windows & other partitions)");
     println!("  3) Sparse loopback .img file (safe virtual disk image, touches no real disks)");
     match prompt("Select [1-3]: ").as_str() {
         "1" => {
@@ -278,7 +288,7 @@ fn edit_target(cfg: &mut InstallConfig) {
             }
 
             let fmt_efi = prompt(
-                "Format EFI partition? [y/N — choose 'n' to keep Windows Boot Manager intact!]: ",
+                "Format EFI partition? [y/N - choose 'n' to keep Windows Boot Manager intact!]: ",
             );
             cfg.format_efi = fmt_efi.eq_ignore_ascii_case("y") || fmt_efi.eq_ignore_ascii_case("yes");
         }
@@ -320,9 +330,13 @@ fn edit_timezone_locale(cfg: &mut InstallConfig) {
     if !tz.is_empty() {
         cfg.timezone = tz;
     }
-    let loc = prompt(&format!("Locale [{}]: ", cfg.locale));
+    let loc = prompt(&format!("Locale (C.UTF-8 always works, e.g. en_US.UTF-8) [{}]: ", cfg.locale));
     if !loc.is_empty() {
         cfg.locale = loc;
+    }
+    let kb = prompt(&format!("Keyboard layout (us, gb, de, fr, ...) [{}]: ", cfg.keyboard));
+    if !kb.is_empty() {
+        cfg.keyboard = kb;
     }
 }
 
@@ -343,9 +357,9 @@ fn edit_user(cfg: &mut InstallConfig) {
 
 fn edit_profile(cfg: &mut InstallConfig) {
     println!("\nSelect desktop profile:");
-    println!("  1) plasma-lite     — Lightweight KDE Plasma + Konsole + Dolphin + SDDM (Recommended)");
-    println!("  2) minimal-console — Ultra-lightweight CLI only (~350 MB)");
-    println!("  3) plasma-full     — KDE Plasma + Kate + Gwenview + Ark");
+    println!("  1) plasma-lite     - Lightweight KDE Plasma + Konsole + Dolphin + SDDM (Recommended)");
+    println!("  2) minimal-console - Ultra-lightweight CLI only (~350 MB)");
+    println!("  3) plasma-full     - KDE Plasma + Kate + Gwenview + Ark");
     match prompt("Select [1-3]: ").as_str() {
         "1" => cfg.profile = "plasma-lite".to_string(),
         "2" => cfg.profile = "minimal-console".to_string(),
@@ -368,6 +382,20 @@ fn edit_stack(cfg: &mut InstallConfig) {
     ));
     if !p.is_empty() {
         cfg.enable_peloader = p.eq_ignore_ascii_case("y") || p.eq_ignore_ascii_case("yes");
+    }
+    cfg.install_chrome = ask_yes_no("netinstall: install Google Chrome?", cfg.install_chrome);
+    cfg.install_windows = ask_yes_no(
+        "netinstall: install Windows support (peloader + LiberNT DLLs)?",
+        cfg.install_windows,
+    );
+    let w = prompt(&format!(
+        "Copy DLLs from your Windows (partition like /dev/sda3, '-' for none) [{}]: ",
+        if cfg.windows_dlls_from.is_empty() { "none" } else { &cfg.windows_dlls_from }
+    ));
+    if w == "-" {
+        cfg.windows_dlls_from.clear();
+    } else if !w.is_empty() {
+        cfg.windows_dlls_from = w;
     }
 }
 
@@ -403,7 +431,7 @@ fn edit_boot_init(cfg: &mut InstallConfig) {
 
 fn edit_swap(cfg: &mut InstallConfig) {
     println!("\nSwap configuration:");
-    println!("  1) zram     (lightweight compressed RAM swap, zero disk wear — Recommended)");
+    println!("  1) zram     (lightweight compressed RAM swap, zero disk wear - Recommended)");
     println!("  2) swapfile (4G /swapfile)");
     println!("  3) none");
     match prompt("Select [1-3]: ").as_str() {
@@ -416,13 +444,381 @@ fn edit_swap(cfg: &mut InstallConfig) {
 
 fn edit_source(cfg: &mut InstallConfig) {
     println!("\nInstallation source:");
-    println!("  1) live-clone      — Fast (~2 min) install from running Seal Linux Live ISO");
-    println!("  2) lfs-from-source — Full from-scratch LFS + KDE Plasma compile (hours)");
-    match prompt("Select [1-2]: ").as_str() {
-        "1" => cfg.install_source = "live-clone".to_string(),
-        "2" => cfg.install_source = "lfs-from-source".to_string(),
+    println!("  1) netinstall      - Copy the base system, then download KDE Plasma, Seal Store, Chrome, Windows support (recommended)");
+    println!("  2) live-clone      - Copy the running system exactly as it is (no downloads)");
+    println!("  3) lfs-from-source - Full from-scratch LFS + KDE Plasma compile (hours)");
+    match prompt("Select [1-3]: ").as_str() {
+        "1" => cfg.install_source = "netinstall".to_string(),
+        "2" => cfg.install_source = "live-clone".to_string(),
+        "3" => cfg.install_source = "lfs-from-source".to_string(),
         _ => {}
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Guided installer (default): a few questions, then everything is downloaded and set up.
+// ---------------------------------------------------------------------------------------------
+
+fn header(step: u32, total: u32, title: &str) {
+    println!();
+    println!("{}{}[{}/{}] {}{}", BOLD, CYAN, step, total, title, RESET);
+}
+
+fn ask_yes_no(msg: &str, default_yes: bool) -> bool {
+    let hint = if default_yes { "[Y/n]" } else { "[y/N]" };
+    loop {
+        let a = prompt(&format!("{} {}: ", msg, hint)).to_ascii_lowercase();
+        match a.as_str() {
+            "" => return default_yes,
+            "y" | "yes" => return true,
+            "n" | "no" => return false,
+            _ => println!("Please answer y or n."),
+        }
+    }
+}
+
+fn internet_ok() -> bool {
+    let curl = Command::new("curl")
+        .args(["-sfI", "--max-time", "8", "http://deb.debian.org/debian/"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    match curl {
+        Ok(s) => s.success(),
+        Err(_) => Command::new("getent")
+            .args(["hosts", "deb.debian.org"])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false),
+    }
+}
+
+fn is_root() -> bool {
+    Command::new("id")
+        .arg("-u")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
+        .unwrap_or(false)
+}
+
+/// Disks you can install to: (device, description). Skips the USB stick Seal booted from.
+fn installable_disks() -> Vec<(String, String)> {
+    let out = Command::new("lsblk")
+        .args(["-dpnr", "-o", "NAME,SIZE,TYPE,TRAN,MODEL"])
+        .output();
+    let Ok(o) = out else { return Vec::new() };
+    let mut disks = Vec::new();
+    for line in String::from_utf8_lossy(&o.stdout).lines() {
+        let cols: Vec<&str> = line.splitn(5, ' ').collect();
+        if cols.len() < 3 || cols[2] != "disk" {
+            continue;
+        }
+        let dev = cols[0];
+        if dev.starts_with("/dev/zram") || dev.starts_with("/dev/loop") || dev.starts_with("/dev/sr") {
+            continue;
+        }
+        let labels = Command::new("lsblk")
+            .args(["-nr", "-o", "LABEL", dev])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        if labels.lines().any(|l| l.trim() == "SEAL_LINUX") {
+            continue;
+        }
+        let size = cols.get(1).copied().unwrap_or("?");
+        let tran = cols.get(3).copied().unwrap_or("").to_uppercase();
+        let model = cols.get(4).map(|m| m.replace("\\x20", " ")).unwrap_or_default();
+        let parts = Command::new("lsblk")
+            .args(["-nr", "-o", "FSTYPE,LABEL", dev])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        let mut contents: Vec<String> = parts
+            .lines()
+            .skip(1)
+            .filter_map(|l| {
+                let mut c = l.split(' ');
+                let fs = c.next().unwrap_or("");
+                let label = c.next().unwrap_or("").replace("\\x20", " ");
+                if fs.is_empty() {
+                    None
+                } else if label.is_empty() {
+                    Some(fs.to_string())
+                } else {
+                    Some(format!("{} '{}'", fs, label))
+                }
+            })
+            .collect();
+        contents.dedup();
+        let has = if contents.is_empty() {
+            "empty".to_string()
+        } else {
+            format!("has: {}", contents.join(", "))
+        };
+        disks.push((
+            dev.to_string(),
+            format!("{:<14} {:>7}  {} {}  ({})", dev, size, tran, model.trim(), has),
+        ));
+    }
+    disks
+}
+
+fn ask_disk(cfg: &mut InstallConfig) -> bool {
+    loop {
+        let disks = installable_disks();
+        if disks.is_empty() {
+            println!("{}No disk found to install to.{} Plug one in and press Enter, or type q to quit.", ORANGE, RESET);
+            if prompt("> ").eq_ignore_ascii_case("q") {
+                return false;
+            }
+            continue;
+        }
+        println!("Seal Linux will use the whole disk you pick. {}Everything on it is erased.{}", ORANGE, RESET);
+        for (i, (_, desc)) in disks.iter().enumerate() {
+            println!("  {}) {}", i + 1, desc);
+        }
+        println!("  {}a) Advanced: install next to Windows in a partition (dual boot){}", DIM, RESET);
+        let a = prompt(&format!("Disk [1-{}]: ", disks.len()));
+        if a.eq_ignore_ascii_case("a") {
+            edit_target(cfg);
+            if cfg.target_mode == "partition" && !cfg.target_path.is_empty() {
+                return true;
+            }
+            continue;
+        }
+        let pick = if a.is_empty() && disks.len() == 1 {
+            Some(0)
+        } else {
+            a.parse::<usize>().ok().filter(|n| *n >= 1 && *n <= disks.len()).map(|n| n - 1)
+        };
+        match pick {
+            Some(i) => {
+                cfg.target_mode = "erase-disk".into();
+                cfg.target_path = disks[i].0.clone();
+                cfg.efi_partition.clear();
+                cfg.format_efi = true;
+                return true;
+            }
+            None => println!("Type a number from the list."),
+        }
+    }
+}
+
+fn valid_name(s: &str, allow_upper: bool) -> bool {
+    !s.is_empty()
+        && s.len() <= 32
+        && s.chars().all(|c| {
+            c.is_ascii_digit()
+                || c == '-'
+                || (allow_upper && c.is_ascii_alphabetic())
+                || (!allow_upper && (c.is_ascii_lowercase() || c == '_'))
+        })
+        && !s.starts_with('-')
+}
+
+pub fn run_guided(mut cfg: InstallConfig, dry_run: bool) -> Result<(), String> {
+    const TOTAL: u32 = 6;
+    println!();
+    println!("{}{}================================================================{}", BOLD, CYAN, RESET);
+    println!("{}{}  Seal Linux Installer{}", BOLD, CYAN, RESET);
+    println!("{}  Installs Seal Linux, then downloads KDE Plasma, the Seal Store,{}", DIM, RESET);
+    println!("{}  Google Chrome and Windows program support.{}", DIM, RESET);
+    println!("{}{}================================================================{}", BOLD, CYAN, RESET);
+    println!("{}Press Ctrl+C at any time to stop; nothing is changed until the last question.{}", DIM, RESET);
+    if !is_root() && !dry_run {
+        return Err("the installer needs administrator rights: run  sudo sealinstall".into());
+    }
+
+    // 1. Internet
+    header(1, TOTAL, "Internet");
+    loop {
+        if internet_ok() {
+            println!("{}Connected.{}", GREEN, RESET);
+            break;
+        }
+        println!("{}No internet connection.{} The installer downloads the desktop, so it needs internet.", ORANGE, RESET);
+        println!("  w) Set up Wi-Fi (nmtui)   r) Try again   c) Install the console system only   q) Quit");
+        match prompt("> ").to_ascii_lowercase().as_str() {
+            "w" => {
+                let _ = Command::new("nmtui").status();
+            }
+            "c" => {
+                cfg.install_source = "live-clone".into();
+                cfg.profile = "minimal-console".into();
+                println!("The console system will be installed; run  sudo seal-setup-desktop  later for the desktop.");
+                break;
+            }
+            "q" => return Ok(()),
+            _ => {}
+        }
+    }
+
+    // 2. Disk
+    header(2, TOTAL, "Where to install");
+    if !ask_disk(&mut cfg) {
+        return Ok(());
+    }
+
+    // 3. Computer and account
+    header(3, TOTAL, "Your computer and account");
+    loop {
+        let h = prompt(&format!("Computer name [{}]: ", cfg.hostname));
+        if h.is_empty() {
+            break;
+        }
+        if valid_name(&h, true) {
+            cfg.hostname = h;
+            break;
+        }
+        println!("Use letters, numbers and dashes only.");
+    }
+    loop {
+        let u = prompt(&format!("Your user name [{}]: ", cfg.username));
+        if u.is_empty() {
+            break;
+        }
+        if valid_name(&u, false) && u != "root" {
+            cfg.username = u;
+            break;
+        }
+        println!("Use lowercase letters, numbers, - or _ (for example: alex).");
+    }
+    cfg.user_sudo = true;
+    loop {
+        edit_password(&mut cfg);
+        if cfg.has_password() {
+            break;
+        }
+        println!("{}A password is required.{}", ORANGE, RESET);
+    }
+
+    // 4. Region
+    header(4, TOTAL, "Time zone and keyboard");
+    println!("{}Examples: America/New_York, America/Chicago, America/Los_Angeles, Europe/London, Europe/Berlin, Asia/Tokyo{}", DIM, RESET);
+    loop {
+        let tz = prompt(&format!("Time zone [{}]: ", cfg.timezone));
+        if tz.is_empty() {
+            break;
+        }
+        if Path::new("/usr/share/zoneinfo").join(&tz).is_file() {
+            cfg.timezone = tz;
+            break;
+        }
+        println!("Unknown time zone '{}'. Use Region/City, e.g. America/New_York.", tz);
+    }
+    println!("{}Examples: us, gb, de, fr, es, it, br, ca, jp{}", DIM, RESET);
+    loop {
+        let k = prompt(&format!("Keyboard layout [{}]: ", cfg.keyboard));
+        if k.is_empty() {
+            break;
+        }
+        if k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            let _ = Command::new("loadkeys").arg(&k).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+            cfg.keyboard = k;
+            break;
+        }
+        println!("Use a layout code such as us or de.");
+    }
+
+    // 5. Desktop and extras
+    header(5, TOTAL, "Desktop and apps");
+    if cfg.install_source == "netinstall" {
+        println!("  1) Seal Desktop       - lightweight KDE Plasma 6, Konsole, Dolphin, Seal Store (recommended)");
+        println!("  2) Seal Desktop Full  - also Kate, Gwenview, Okular, Ark, Calculator");
+        println!("  3) Console only       - no desktop, terminal tools only");
+        match prompt("Desktop [1]: ").as_str() {
+            "2" => cfg.profile = "plasma-full".into(),
+            "3" => cfg.profile = "minimal-console".into(),
+            _ => cfg.profile = "plasma-lite".into(),
+        }
+        println!("{}The Seal Store with Flatpak and Flathub is always installed.{}", DIM, RESET);
+        cfg.install_chrome = if cfg.profile == "minimal-console" {
+            false
+        } else {
+            ask_yes_no("Install Google Chrome?", true)
+        };
+        cfg.install_windows = ask_yes_no("Install Windows program support (run .exe files, LiberNT DLLs)?", true);
+    }
+    cfg.windows_dlls_from.clear();
+    if cfg.install_windows {
+        print!("{}Looking for Windows on this computer...{} ", DIM, RESET);
+        let _ = io::stdout().flush();
+        let wins = installer::detect_windows_partitions();
+        if wins.is_empty() {
+            println!("none found.");
+        } else {
+            println!();
+            for (dev, label) in &wins {
+                let label = if label.is_empty() { String::new() } else { format!(" '{}'", label) };
+                if dev.starts_with(&cfg.target_path) && cfg.target_mode == "erase-disk" {
+                    println!("  Windows on {}{} is on the disk being erased; its DLLs cannot be kept.", dev, label);
+                    continue;
+                }
+                if ask_yes_no(
+                    &format!("  Found Windows on {}{}. Copy its DLLs so Windows programs run better?", dev, label),
+                    true,
+                ) {
+                    cfg.windows_dlls_from = dev.clone();
+                    break;
+                }
+            }
+        }
+    }
+
+    // 6. Confirm
+    header(6, TOTAL, "Ready to install");
+    let what = match cfg.target_mode.as_str() {
+        "partition" => format!(
+            "partition {} (EFI {}, other partitions kept)",
+            cfg.target_path, cfg.efi_partition
+        ),
+        _ => format!("the WHOLE disk {} (everything on it is erased)", cfg.target_path),
+    };
+    println!("  Install to : {}", what);
+    println!("  Computer   : {}    User: {} (administrator)", cfg.hostname, cfg.username);
+    println!("  Time zone  : {}    Keyboard: {}", cfg.timezone, cfg.keyboard);
+    println!("  Desktop    : {}", cfg.profile_description());
+    if cfg.install_source == "netinstall" {
+        println!(
+            "  Downloads  : {}Seal Store (Flatpak + Flathub){}{}",
+            if cfg.profile == "minimal-console" { "" } else { "KDE Plasma, " },
+            if cfg.install_chrome { ", Google Chrome" } else { "" },
+            if cfg.install_windows { ", Windows support + LiberNT DLLs" } else { "" }
+        );
+    }
+    if !cfg.windows_dlls_from.is_empty() {
+        println!("  Windows    : copy DLLs from {}", cfg.windows_dlls_from);
+    }
+    println!(
+        "  Boots on   : {}",
+        if cfg.target_mode == "partition" {
+            "UEFI (next to Windows)"
+        } else {
+            "both UEFI and older BIOS computers"
+        }
+    );
+    cfg.validate()?;
+    if dry_run {
+        return installer::run_install(&cfg, true);
+    }
+    println!();
+    let confirm = prompt(&format!(
+        "{}Type yes to start installing{}: ",
+        ORANGE, RESET
+    ));
+    if !confirm.eq_ignore_ascii_case("yes") {
+        println!("Install cancelled. Nothing was changed.");
+        return Ok(());
+    }
+    installer::run_install(&cfg, false)?;
+    println!();
+    println!("{}{}Seal Linux is installed.{}", BOLD, GREEN, RESET);
+    let again = prompt("Remove the USB stick / ISO, then press Enter to restart (or type n to stay here): ");
+    if !again.eq_ignore_ascii_case("n") {
+        let _ = Command::new("systemctl").arg("reboot").status();
+    }
+    Ok(())
 }
 
 pub fn run_interactive(mut cfg: InstallConfig, default_dry_run: bool) -> Result<(), String> {
