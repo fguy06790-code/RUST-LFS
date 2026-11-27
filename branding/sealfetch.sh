@@ -1,6 +1,6 @@
 #!/bin/sh
 # sealfetch — Seal Linux 1.0 fetch utility (standalone `neofetch` drop-in)
-# Renders the transparent hexagonal Seal Linux crest (`/usr/share/pixmaps/seal-logo.png`)
+# Renders the Seal Linux seal logo (`/usr/share/pixmaps/seal-logo.png`)
 # in truecolor half-blocks with clean alpha transparency and zero line wrapping.
 
 set -eu

@@ -244,7 +244,11 @@ fi
 install -vm755 "${ROOT_DIR}/lfs-pkg/papirus-icons.sh" "${CHROOT_DIR}/usr/share/seal/papirus-icons.sh"
 install -vm755 "${ROOT_DIR}/lfs-pkg/google-chrome.sh" "${CHROOT_DIR}/usr/share/seal/google-chrome.sh"
 install -vm644 "${ROOT_DIR}/lfs-pkg/seal-settings.desktop" "${CHROOT_DIR}/usr/share/applications/seal-settings.desktop"
-install -vm644 "${ROOT_DIR}/lfs-pkg/peloader-binfmt.conf" "${CHROOT_DIR}/usr/lib/binfmt.d/peloader.conf"
+install -vm755 "${ROOT_DIR}/lfs-pkg/seal-run-exe.sh" "${CHROOT_DIR}/usr/bin/seal-run-exe"
+# ./program.exe goes through seal-run-exe: peloader (Seal's Windows API + LiberNT) first, Wine
+# for what peloader cannot run.
+printf '# Windows programs ("MZ"): seal-run-exe picks peloader or Wine\n:PE64:M::MZ::/usr/bin/seal-run-exe:\n' \
+    > "${CHROOT_DIR}/usr/lib/binfmt.d/peloader.conf"
 install -vm755 "${ROOT_DIR}/tools/peloader-import-windows-dlls.sh" "${CHROOT_DIR}/usr/bin/peloader-import-windows-dlls"
 cp -a "${ROOT_DIR}/seal/recipes/." "${CHROOT_DIR}/usr/share/seal/recipes/"
 cp -a "${ROOT_DIR}/branding/." "${CHROOT_DIR}/usr/share/seal/branding/"

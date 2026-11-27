@@ -1,10 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Seal Settings
-GenericName=Settings
-Comment=Display, sound, Wi-Fi, Bluetooth, power, look and feel, system and Windows support
+Name=Seal Settings (Terminal)
+Comment=Terminal settings menu; the desktop's settings app is System Settings
 Exec=seal-settings
-Icon=preferences-desktop-tweaks
+Icon=utilities-terminal
 Terminal=true
+NoDisplay=true
 Categories=Settings;System;
-Keywords=display;monitor;resolution;refresh;scale;brightness;audio;volume;wifi;bluetooth;power;theme;settings;

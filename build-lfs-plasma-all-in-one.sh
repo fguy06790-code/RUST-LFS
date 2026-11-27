@@ -4054,7 +4054,19 @@ fn windows_status() -> Result<(), String> {
     println!("  LiberNT DLLs      : {} in /usr/lib/peloader/sys32", count_dlls(Path::new("/usr/lib/peloader/sys32")));
     let own = home().join(".local/share/peloader/drive_c/windows/system32");
     println!("  Your Windows DLLs : {} in {}", count_dlls(&own), own.display());
-    println!("\n{}Run a program: peloader program.exe   (or double-click it in Dolphin){}", DIM, RESET);
+    match capture("wine", &["--version"]) {
+        Some(v) => println!(
+            "  Wine              : {}{}{} (32-bit programs, installers, what peloader cannot run yet)",
+            GREEN,
+            v.trim(),
+            RESET
+        ),
+        None => println!("  Wine              : {}not installed{} (seal-store windows setup)", ORANGE, RESET),
+    }
+    println!(
+        "\n{}Open a program: double-click it, or seal-run-exe program.exe (peloader first, then Wine){}",
+        DIM, RESET
+    );
     Ok(())
 }
 
@@ -4062,14 +4074,25 @@ fn windows_setup() -> Result<(), String> {
     section("Setting up Windows program support");
     if has_apt() {
         ensure_apt_lists()?;
-        let need: Vec<&str> = ["cabextract", "p7zip-full", "python3", "curl"]
+        let need: Vec<&str> = ["cabextract", "p7zip-full", "python3", "curl", "wine", "wine64"]
             .into_iter()
-            .filter(|p| !dpkg_installed(p))
+            .filter(|p| !dpkg_installed(p) && apt_has(p))
             .collect();
         if !need.is_empty() {
-            let mut args = vec!["install", "-y"];
+            let mut args = vec!["install", "-y", "--no-install-recommends"];
             args.extend(need.iter().copied());
             run_root("apt-get", &args)?;
+        }
+        // 32-bit Windows programs: Wine's 32-bit half (Debian's i386 multiarch).
+        let foreign = capture("dpkg", &["--print-foreign-architectures"]).unwrap_or_default();
+        if !dpkg_installed("wine32:i386") && cmd_exists("wine") {
+            if !foreign.lines().any(|l| l.trim() == "i386") {
+                run_root("dpkg", &["--add-architecture", "i386"])?;
+                run_root("apt-get", &["update"])?;
+            }
+            if let Err(e) = run_root("apt-get", &["install", "-y", "--no-install-recommends", "wine32:i386"]) {
+                println!("{}32-bit Wine not installed ({}); 64-bit programs still work.{}", ORANGE, e, RESET);
+            }
         }
     }
     if !cmd_exists("peloader") {
@@ -6083,14 +6106,13 @@ __LFS_AIO_EOF__
     cat > "${_ees_dst}/lfs-pkg/seal-settings.desktop" << '__LFS_AIO_EOF__'
 [Desktop Entry]
 Type=Application
-Name=Seal Settings
-GenericName=Settings
-Comment=Display, sound, Wi-Fi, Bluetooth, power, look and feel, system and Windows support
+Name=Seal Settings (Terminal)
+Comment=Terminal settings menu; the desktop's settings app is System Settings
 Exec=seal-settings
-Icon=preferences-desktop-tweaks
+Icon=utilities-terminal
 Terminal=true
+NoDisplay=true
 Categories=Settings;System;
-Keywords=display;monitor;resolution;refresh;scale;brightness;audio;volume;wifi;bluetooth;power;theme;settings;
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/lfs-pkg"
     cat > "${_ees_dst}/lfs-pkg/seal-help.sh" << '__LFS_AIO_EOF__'
@@ -6146,7 +6168,10 @@ cmd "flatpak install flathub <id>" "Install a Flathub app directly (e.g. org.moz
 cmd "sudo apt install <package>" "Install a Debian package directly" apt
 
 section "Windows programs (.exe)"
-cmd "peloader program.exe" "Run a Windows program (or just double-click the .exe)" peloader
+cmd "seal-run-exe program.exe" "Open any Windows program or file (same as double-clicking it)" seal-run-exe
+cmd "peloader program.exe" "Run a 64-bit program with Seal's Windows API + LiberNT DLLs only" peloader
+cmd "peloader --check program.exe" "Can peloader run it? Lists Windows functions it is missing" peloader
+cmd "wine program.exe" "Run a program with Wine (32-bit programs, .msi installers, ...)" wine
 cmd "seal-store windows" "Status of Windows support (peloader, DLLs, .exe double-click)" seal-store
 cmd "seal-store windows setup" "Install or repair Windows support and the LiberNT DLLs" seal-store
 cmd "sudo seal-libernt-ensure" "Check the LiberNT DLLs and download them if missing (--force: again)" seal-libernt-ensure
@@ -6155,7 +6180,8 @@ cmd "seal-store windows search <words>" "Search the Windows app catalog (winget)
 cmd "seal-store windows get <id>" "Download a Windows app's installer to ~/Downloads/Windows" seal-store
 
 section "Settings"
-cmd "seal-settings" "Settings menu: display, sound, Wi-Fi, Bluetooth, power, look, system" seal-settings
+cmd "systemsettings" "System Settings, the settings app (also in the dock and the menu)" systemsettings
+cmd "seal-settings" "Settings from the terminal: display, sound, Wi-Fi, Bluetooth, power, look" seal-settings
 cmd "seal-settings display" "Screens: resolution, scale, rotation, brightness, night light" seal-settings
 cmd "seal-settings audio volume 50" "Set the volume (mute toggles mute)" seal-settings
 cmd "seal-settings network scan" "List Wi-Fi networks (network connect <name> <password>)" seal-settings
@@ -6164,7 +6190,6 @@ cmd "seal-settings power profile balanced" "Power mode: performance, balanced or
 cmd "seal-settings customize" "Theme, icons, dock position, widgets, default browser, effects" seal-settings
 cmd "seal-settings system" "Computer name, time zone, keyboard layout, disks" seal-settings
 cmd "seal-settings bootloader timeout 5" "Boot menu wait time and default entry" seal-settings
-cmd "seal-settings gui" "Open KDE System Settings" seal-settings
 cmd "seal-effects lite|full" "Desktop effects: lite (fast) or full (blur and glass)" seal-effects
 
 section "System"
@@ -15789,84 +15814,60 @@ __LFS_AIO_EOF__
     chmod 755 "${_ees_dst}/kernel/rust-kernel-lfs.sh"
     mkdir -p "${_ees_dst}/branding"
     cat > "${_ees_dst}/branding/seal-logo.svg" << '__LFS_AIO_EOF__'
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 14 512 512" width="512" height="512">
+  <!-- Seal Linux logo: a seal. Transparent background; the dark outline keeps it readable on
+       light and dark backgrounds alike. -->
   <defs>
-    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0F172A"/>
-      <stop offset="100%" stop-color="#1E293B"/>
-    </linearGradient>
-    <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38BDF8"/>
-      <stop offset="55%" stop-color="#0EA5E9"/>
-      <stop offset="100%" stop-color="#F97316"/>
-    </linearGradient>
-    <linearGradient id="sealGrad" x1="15%" y1="10%" x2="85%" y2="90%">
-      <stop offset="0%" stop-color="#F8FAFC"/>
-      <stop offset="55%" stop-color="#BAE6FD"/>
+    <linearGradient id="body" x1="85%" y1="10%" x2="15%" y2="95%">
+      <stop offset="0%" stop-color="#F0F9FF"/>
+      <stop offset="45%" stop-color="#BAE6FD"/>
       <stop offset="100%" stop-color="#38BDF8"/>
     </linearGradient>
-    <linearGradient id="rustGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#FB923C"/>
-      <stop offset="100%" stop-color="#EA580C"/>
+    <linearGradient id="flipper" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7DD3FC"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
     </linearGradient>
   </defs>
 
-  <!-- Outer hexagonal shield -->
-  <polygon
-    points="256,28 456,142 456,370 256,484 56,370 56,142"
-    fill="url(#bgGrad)"
-    stroke="url(#ringGrad)"
-    stroke-width="14"
-    stroke-linejoin="round"
-  />
+  <!-- body: nose -> chin -> chest -> belly -> tail flippers -> back -> head -->
+  <path fill="url(#body)" stroke="#0F172A" stroke-width="9" stroke-linejoin="round"
+        d="M404,152
+           C408,168 398,182 382,188
+           C371,193 365,207 367,226
+           C371,266 381,306 369,342
+           C353,390 306,422 246,426
+           C206,428 170,420 146,406
+           C126,414 100,428 76,430
+           C90,414 102,400 110,390
+           C96,386 80,374 70,358
+           C94,360 116,368 132,374
+           C160,336 196,302 232,256
+           C262,216 280,180 296,150
+           C310,122 336,104 364,108
+           C388,112 402,132 404,152 Z"/>
 
-  <!-- Subtle inner hex accent -->
-  <polygon
-    points="256,56 432,156 432,356 256,456 80,356 80,156"
-    fill="none"
-    stroke="#38BDF8"
-    stroke-opacity="0.18"
-    stroke-width="3"
-  />
+  <!-- belly highlight -->
+  <path fill="#FFFFFF" opacity="0.55"
+        d="M352,240 C360,286 356,336 330,370 C306,398 270,410 236,410 C280,392 318,360 334,318 C344,292 348,266 352,240 Z"/>
 
-  <!-- Stylized wave/crescent beneath seal -->
-  <path
-    d="M118,332 C164,376 238,396 314,376 C356,365 384,344 398,324 C366,342 328,348 286,342 C226,334 176,306 118,332 Z"
-    fill="#0284C7"
-    opacity="0.75"
-  />
+  <!-- front flipper -->
+  <path fill="url(#flipper)" stroke="#0F172A" stroke-width="8" stroke-linejoin="round"
+        d="M296,328 C312,360 336,386 368,404 C340,412 306,400 288,376 C278,362 282,340 296,328 Z"/>
 
-  <!-- Graceful curved seal silhouette -->
-  <path
-    d="M214,132
-       C236,118 268,122 282,144
-       C292,160 288,180 278,196
-       C266,216 268,244 290,264
-       C316,286 356,282 388,262
-       C376,294 350,322 312,334
-       C264,348 206,338 168,304
-       C136,276 126,234 142,196
-       C154,166 184,148 214,132 Z"
-    fill="url(#sealGrad)"
-  />
+  <!-- eye -->
+  <circle cx="358" cy="140" r="11" fill="#0F172A"/>
+  <circle cx="362" cy="136" r="3.6" fill="#FFFFFF"/>
 
-  <!-- Seal flipper accent -->
-  <path
-    d="M206,260 C228,266 252,286 256,312 C232,306 208,292 194,274 Z"
-    fill="#0284C7"
-    opacity="0.55"
-  />
+  <!-- nose and mouth -->
+  <ellipse cx="399" cy="152" rx="8" ry="6" fill="#0F172A"/>
+  <path d="M398,160 C396,168 390,172 383,172" fill="none" stroke="#0F172A" stroke-width="4" stroke-linecap="round"/>
 
-  <!-- Minimalist eye & nose dots -->
-  <circle cx="248" cy="154" r="6" fill="#0F172A"/>
-  <circle cx="282" cy="162" r="5" fill="#0F172A"/>
-
-  <!-- Rust-copper crystalline Plasma spark -->
-  <polygon
-    points="344,124 358,154 388,168 358,182 344,212 330,182 300,168 330,154"
-    fill="url(#rustGrad)"
-  />
-  <circle cx="344" cy="168" r="7" fill="#FFF7ED"/>
+  <!-- whiskers -->
+  <g stroke="#0F172A" stroke-width="3.5" stroke-linecap="round" fill="none">
+    <path d="M384,164 C402,158 420,154 440,152"/>
+    <path d="M386,170 C404,170 422,172 442,176"/>
+    <path d="M384,176 C400,182 416,190 432,200"/>
+  </g>
 </svg>
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/branding"
@@ -15916,36 +15917,33 @@ HOME_URL="https://github.com/fguy06790-code/RUST-LFS"
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/branding"
     cat > "${_ees_dst}/branding/seal-ascii.txt" << '__LFS_AIO_EOF__'
-            .-======-.
-         .-'   .--.   '-.
-       .'    .'    '.  * '.
-      /     /  (o)   \  +  \
-     |     |      ___/      |    Seal Linux 1.0
-     |      \    (          |    KDE Plasma 6 + Rust
-      \      '.   '---.__  /     Apps:     seal-store
-       '.      '-._____..-'      Windows:  peloader
-         '-.    ~~~~~~ .-'
-            '-======-'
+                  _.--._
+               .-'      o\__
+              /           __>     Seal Linux 1.0
+             /       .--''        KDE Plasma 6 + Rust
+            /       /             Apps:     seal-store
+           /       |              Windows:  peloader
+          /        |              Help:     /help
+         /      _  |
+   __   /      ( \ \
+   \ `./        \_) \
+    >  /             \
+   /_.'`-.___________.'
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/branding"
     cat > "${_ees_dst}/branding/neofetch-seal.ascii" << '__LFS_AIO_EOF__'
-${c1}              ..::--========--::..
-${c1}          .:-=+*#####${c3}<>${c1}#####*+=-:.
-${c1}       .:=+*###*=-::.${c2}..${c1}.::-=*###*+=:.
-${c1}     .=*###+-.  .:-=+${c2}####${c1}+=-:.  .-+###*=.
-${c1}    :+##*-   .-=*${c2}########*${c1}    *=.   -*##+:
-${c1}   :+##=   .=*${c2}####*=${c1}.  .${c2}=*##${c1}  ${c2}*##${c1}=.   =##+:
-${c1}   *##=   :+${c2}####*${c1}        ${c2}*###*${c1} ${c2}*###${c1}+:   =##*
-${c1}   *##:  .+${c2}#####${c1}          ${c2}+####*${c1} ${c2}+##+${c1}.  :##*
-${c1}   *##:  .${c2}*#####${c1}         ${c2}+#####${c1}  .${c2}###.${c1}${c3}<>${c1}:##*
-${c1}   *##:  .+${c2}######*${c1}.    .${c2}*#####*${c1}  .${c2}##+${c1}.  :##*
-${c1}   *##=   :+${c2}########**#######${c1}  .${c2}*##+${c1}:   =##*
-${c1}   :+##=   .=*${c2}#############${c1}..${c2}*###*${c1}=.   =##+:
-${c1}    :+##*-   .-=+*${c2}######*${c1}..${c2}*###*${c1}=-.   -*##+:
-${c1}     .=*###+-.  .:-=+**${c2}####${c1}**=-:.  .-+###*=.
-${c1}       .:=+*###*=-::.${c3}<>${c1}.::-=*###*+=:.
-${c1}          .:-=+*############*+=-:.
-${c1}              ..::--========--::..
+${c1}                  _.--._
+${c1}               .-'      ${c2}o${c1}\__
+${c1}              /           ${c3}__>${c1}
+${c1}             /       .--''
+${c1}            /       /
+${c1}           /       |
+${c1}          /        |
+${c1}         /      ${c2}_${c1}  |
+${c1}   __   /      ${c2}( \${c1} \
+${c1}   \ `./        ${c2}\_)${c1} \
+${c1}    >  /               \
+${c1}   /_.'`-.___________.-'
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/branding"
     cat > "${_ees_dst}/branding/neofetch.conf" << '__LFS_AIO_EOF__'
@@ -15992,7 +15990,7 @@ __LFS_AIO_EOF__
     cat > "${_ees_dst}/branding/sealfetch.sh" << '__LFS_AIO_EOF__'
 #!/bin/sh
 # sealfetch — Seal Linux 1.0 fetch utility (standalone `neofetch` drop-in)
-# Renders the transparent hexagonal Seal Linux crest (`/usr/share/pixmaps/seal-logo.png`)
+# Renders the Seal Linux seal logo (`/usr/share/pixmaps/seal-logo.png`)
 # in truecolor half-blocks with clean alpha transparency and zero line wrapping.
 
 set -eu
@@ -16356,7 +16354,6 @@ var SEAL_FAVORITES = [
     "org.kde.dolphin.desktop",
     "org.kde.konsole.desktop",
     "seal-store.desktop",
-    "seal-settings.desktop",
     "systemsettings.desktop",
     "org.kde.kate.desktop",
     "org.kde.spectacle.desktop",
@@ -16370,7 +16367,6 @@ topKickoff.writeConfig("favorites", SEAL_FAVORITES);
 topKickoff.writeConfig("favoritesPortedToKAstats", false);
 topKickoff.writeConfig("systemApplications", [
     "systemsettings.desktop",
-    "seal-settings.desktop",
     "org.kde.kinfocenter.desktop"
 ]);
 
@@ -16414,7 +16410,6 @@ var wantedLaunchers = [
     "org.kde.konsole.desktop",
     "seal-store.desktop",
     "systemsettings.desktop",
-    "seal-settings.desktop",
     "org.kde.kate.desktop",
     "vlc.desktop",
     "org.kde.spectacle.desktop",
@@ -16951,7 +16946,7 @@ done
 # Pre-populate Kickoff Menu Launcher Favorites so opening the launcher looks rich & complete
 cat > "${DESTDIR}/etc/xdg/kactivitymanagerd-statsrc" << 'EOF'
 [Favorites-org.kde.plasma.kickoff.favorites.instance-1-default]
-ordering=applications:google-chrome.desktop,applications:org.kde.dolphin.desktop,applications:org.kde.konsole.desktop,applications:seal-store.desktop,applications:seal-settings.desktop,applications:systemsettings.desktop,applications:org.kde.kate.desktop,applications:org.kde.spectacle.desktop,applications:sealinstall.desktop
+ordering=applications:google-chrome.desktop,applications:org.kde.dolphin.desktop,applications:org.kde.konsole.desktop,applications:seal-store.desktop,applications:systemsettings.desktop,applications:org.kde.kate.desktop,applications:org.kde.spectacle.desktop,applications:sealinstall.desktop
 EOF
 # Suppress KDE Welcome Center wizard popup on first login so desktop opens cleanly
 cat > "${DESTDIR}/etc/xdg/plasma-welcomerc" << 'EOF'
@@ -29896,11 +29891,22 @@ pub fn load_dll_by_name(dll_name: &str, trace: bool) -> Result<usize, String> {
             }
             Ok(make_builtin_module(&key))
         }
-        None => Err(format!(
+        None if std::env::var_os("PELOADER_STRICT").is_some() => Err(format!(
             "DLL '{}' not found (searched the program's folder, --dll-dir, $PELOADER_DLL_PATH, {}, /usr/lib/peloader/sys32)",
             dll_name,
             winpath::system32_dir().display()
         )),
+        None => {
+            // Many programs import DLLs they rarely use (printing, help, telemetry). Like a
+            // missing optional feature on Windows, the program still starts; calls into the
+            // missing DLL fail (return 0) instead of the whole program refusing to load.
+            eprintln!(
+                "peloader: warning: DLL '{}' not found; its functions fail if the program calls them \
+                 (copy it next to the program, or run: seal-store windows import)",
+                dll_name
+            );
+            Ok(make_builtin_module(&key))
+        }
     }
 }
 
@@ -29964,7 +29970,13 @@ fn load_native_dll(key: &str, path: &Path, trace: bool) -> Result<usize, String>
         }
         let dll_main: extern "win64" fn(usize, u32, usize) -> i32 = unsafe { core::mem::transmute(entry) };
         if dll_main(base, DLL_PROCESS_ATTACH, 0) == 0 {
-            return Err(format!("DllMain for '{}' returned FALSE", key));
+            // A DLL whose start-up needs something peloader lacks (for example imm32, which asks
+            // user32 for its input-method table) would stop the whole program. Keep going: most
+            // programs never use that part of the DLL.
+            if std::env::var_os("PELOADER_STRICT").is_some() {
+                return Err(format!("DllMain for '{}' returned FALSE", key));
+            }
+            eprintln!("peloader: warning: DLL '{}' did not start up completely; continuing", key);
         }
     }
     if let Some(m) = modules().lock().unwrap().by_name.get_mut(key) {
@@ -30623,6 +30635,105 @@ pub fn describe_imports(pe: &PeFile, raw: &[u8]) -> Vec<(String, String, usize)>
     }
     out
 }
+
+/// Export names of a DLL file on disk, read from its export table without loading it.
+fn export_names_from_file(path: &Path) -> Option<HashSet<String>> {
+    let raw = fs::read(path).ok()?;
+    let pe = PeFile::parse(&raw).ok()?;
+    let dir = pe.data_dir(IMAGE_DIRECTORY_ENTRY_EXPORT)?;
+    let rva_to_off = |rva: usize| -> Option<usize> {
+        pe.sections.iter().find_map(|s| {
+            let va = s.virtual_address as usize;
+            let size = (s.virtual_size as usize).max(s.size_of_raw_data as usize);
+            (rva >= va && rva < va + size).then(|| rva - va + s.pointer_to_raw_data as usize)
+        })
+    };
+    let u32_at = |off: usize| raw.get(off..off + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let d = rva_to_off(dir.virtual_address as usize)?;
+    let count = u32_at(d + 24)? as usize;
+    let names = rva_to_off(u32_at(d + 32)? as usize)?;
+    let mut out = HashSet::new();
+    for i in 0..count.min(65536) {
+        let Some(name_off) = u32_at(names + i * 4).and_then(|r| rva_to_off(r as usize)) else { continue };
+        let Some(bytes) = raw.get(name_off..) else { continue };
+        let end = bytes.iter().position(|c| *c == 0).unwrap_or(0);
+        out.insert(String::from_utf8_lossy(&bytes[..end]).into_owned());
+    }
+    Some(out)
+}
+
+/// `peloader --check`: the imported functions of a program that neither peloader's built-in
+/// Windows API nor a DLL on disk (the program's folder, your Windows DLLs, LiberNT) provides.
+/// Reads files only; nothing is loaded or run. An empty list means peloader covers every
+/// import (the program can still need behaviour peloader lacks, but nothing is missing).
+pub fn missing_imports(pe: &PeFile, raw: &[u8]) -> Vec<String> {
+    let mut missing = Vec::new();
+    let Some(dir) = pe.data_dir(IMAGE_DIRECTORY_ENTRY_IMPORT) else {
+        return missing;
+    };
+    let rva_to_off = |rva: usize| -> Option<usize> {
+        pe.sections.iter().find_map(|s| {
+            let va = s.virtual_address as usize;
+            let size = (s.virtual_size as usize).max(s.size_of_raw_data as usize);
+            (rva >= va && rva < va + size).then(|| rva - va + s.pointer_to_raw_data as usize)
+        })
+    };
+    let u32_at = |off: usize| raw.get(off..off + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let u64_at = |off: usize| {
+        raw.get(off..off + 8)
+            .map(|b| u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+    };
+    let cstr_at = |off: usize| {
+        raw.get(off..)
+            .map(|b| String::from_utf8_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)]).into_owned())
+            .unwrap_or_default()
+    };
+    let Some(mut d) = rva_to_off(dir.virtual_address as usize) else {
+        return missing;
+    };
+    loop {
+        let (Some(oft), Some(name_rva), Some(ft)) = (u32_at(d), u32_at(d + 12), u32_at(d + 16)) else {
+            break;
+        };
+        if oft == 0 && name_rva == 0 && ft == 0 {
+            break;
+        }
+        d += 20;
+        let dll = rva_to_off(name_rva as usize).map(&cstr_at).unwrap_or_default();
+        let key = normalize_dll_key(&dll);
+        let stem = key.trim_end_matches(".dll").to_string();
+        let kind = win32::dll_kind(&stem);
+        let builtin = win32::always_builtin(kind) && !in_set(&PREFER_NATIVE, &key);
+        let exports = if builtin || (kind == DllKind::Crt && in_set(&FORCE_BUILTIN, &key)) {
+            None
+        } else {
+            find_dll_on_disk(&dll).or_else(|| find_dll_on_disk(&key)).and_then(|p| export_names_from_file(&p))
+        };
+        if !builtin && exports.is_none() && kind == DllKind::None {
+            missing.push(format!("{} (DLL not found)", dll));
+            continue;
+        }
+        let Some(mut t) = rva_to_off(if oft != 0 { oft } else { ft } as usize) else { continue };
+        while let Some(entry) = u64_at(t) {
+            if entry == 0 {
+                break;
+            }
+            t += 8;
+            if entry & (1u64 << 63) != 0 {
+                continue; // by ordinal: cannot be checked by name
+            }
+            let func = rva_to_off((entry & 0x7FFF_FFFF) as usize + 2).map(&cstr_at).unwrap_or_default();
+            let ok = match &exports {
+                Some(names) => names.contains(&func),
+                None => matches!(win32::resolve_builtin(&stem, &func), Some(Ok(_))),
+            };
+            if !ok {
+                missing.push(format!("{}!{}", dll, func));
+            }
+        }
+    }
+    missing
+}
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/peloader/src"
     cat > "${_ees_dst}/peloader/src/main.rs" << '__LFS_AIO_EOF__'
@@ -30661,6 +30772,8 @@ fn print_usage() {
     println!();
     println!("OPTIONS:");
     println!("    --info                   Show headers and where each imported DLL comes from");
+    println!("    --check                  Can peloader run it? Lists imported functions nobody provides");
+    println!("                             (exit 0: all covered, 3: functions missing, 4: not x86-64)");
     println!("    --trace                  Log mapping, relocations, DLL loading, imports and API calls");
     println!("    --headless               Do not load the X11 GUI plugin (MessageBox prints to the terminal)");
     println!("    --dll-dir <dir>          Search <dir> for DLLs before C:\\windows\\system32 and LiberNT");
@@ -30679,6 +30792,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
 
     let mut info_only = false;
+    let mut check_only = false;
     let mut trace = false;
     let mut headless = false;
     let mut exe_index: Option<usize> = None;
@@ -30687,6 +30801,7 @@ fn main() {
     while i < args.len() {
         match args[i].as_str() {
             "--info" => info_only = true,
+            "--check" => check_only = true,
             "--trace" => trace = true,
             "--headless" => headless = true,
             "--dll-dir" | "--builtin" | "--prefer-native" => {
@@ -30765,10 +30880,32 @@ fn main() {
     let pe_file = match pe::PeFile::parse(&raw) {
         Ok(p) => p,
         Err(e) => {
+            if check_only {
+                // 32-bit programs, DOS programs, .NET-only images...: not for peloader.
+                println!("unsupported: {}", e);
+                process::exit(4);
+            }
             eprintln!("peloader: invalid PE32+ executable '{}': {}", exe_arg, e);
             process::exit(1);
         }
     };
+
+    if check_only {
+        let kind = if pe_file.is_gui() { "gui" } else { "console" };
+        let missing = loader::missing_imports(&pe_file, &raw);
+        if missing.is_empty() {
+            println!("ok {}: peloader provides every function this program imports", kind);
+            process::exit(0);
+        }
+        println!("missing {}: {} imported function(s) not provided:", kind, missing.len());
+        for m in missing.iter().take(40) {
+            println!("  {}", m);
+        }
+        if missing.len() > 40 {
+            println!("  ... and {} more", missing.len() - 40);
+        }
+        process::exit(3);
+    }
 
     if info_only {
         println!("File: {}", exe_path.display());

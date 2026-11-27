@@ -370,11 +370,22 @@ pub fn load_dll_by_name(dll_name: &str, trace: bool) -> Result<usize, String> {
             }
             Ok(make_builtin_module(&key))
         }
-        None => Err(format!(
+        None if std::env::var_os("PELOADER_STRICT").is_some() => Err(format!(
             "DLL '{}' not found (searched the program's folder, --dll-dir, $PELOADER_DLL_PATH, {}, /usr/lib/peloader/sys32)",
             dll_name,
             winpath::system32_dir().display()
         )),
+        None => {
+            // Many programs import DLLs they rarely use (printing, help, telemetry). Like a
+            // missing optional feature on Windows, the program still starts; calls into the
+            // missing DLL fail (return 0) instead of the whole program refusing to load.
+            eprintln!(
+                "peloader: warning: DLL '{}' not found; its functions fail if the program calls them \
+                 (copy it next to the program, or run: seal-store windows import)",
+                dll_name
+            );
+            Ok(make_builtin_module(&key))
+        }
     }
 }
 
@@ -438,7 +449,13 @@ fn load_native_dll(key: &str, path: &Path, trace: bool) -> Result<usize, String>
         }
         let dll_main: extern "win64" fn(usize, u32, usize) -> i32 = unsafe { core::mem::transmute(entry) };
         if dll_main(base, DLL_PROCESS_ATTACH, 0) == 0 {
-            return Err(format!("DllMain for '{}' returned FALSE", key));
+            // A DLL whose start-up needs something peloader lacks (for example imm32, which asks
+            // user32 for its input-method table) would stop the whole program. Keep going: most
+            // programs never use that part of the DLL.
+            if std::env::var_os("PELOADER_STRICT").is_some() {
+                return Err(format!("DllMain for '{}' returned FALSE", key));
+            }
+            eprintln!("peloader: warning: DLL '{}' did not start up completely; continuing", key);
         }
     }
     if let Some(m) = modules().lock().unwrap().by_name.get_mut(key) {
@@ -1096,4 +1113,103 @@ pub fn describe_imports(pe: &PeFile, raw: &[u8]) -> Vec<(String, String, usize)>
         d += 20;
     }
     out
+}
+
+/// Export names of a DLL file on disk, read from its export table without loading it.
+fn export_names_from_file(path: &Path) -> Option<HashSet<String>> {
+    let raw = fs::read(path).ok()?;
+    let pe = PeFile::parse(&raw).ok()?;
+    let dir = pe.data_dir(IMAGE_DIRECTORY_ENTRY_EXPORT)?;
+    let rva_to_off = |rva: usize| -> Option<usize> {
+        pe.sections.iter().find_map(|s| {
+            let va = s.virtual_address as usize;
+            let size = (s.virtual_size as usize).max(s.size_of_raw_data as usize);
+            (rva >= va && rva < va + size).then(|| rva - va + s.pointer_to_raw_data as usize)
+        })
+    };
+    let u32_at = |off: usize| raw.get(off..off + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let d = rva_to_off(dir.virtual_address as usize)?;
+    let count = u32_at(d + 24)? as usize;
+    let names = rva_to_off(u32_at(d + 32)? as usize)?;
+    let mut out = HashSet::new();
+    for i in 0..count.min(65536) {
+        let Some(name_off) = u32_at(names + i * 4).and_then(|r| rva_to_off(r as usize)) else { continue };
+        let Some(bytes) = raw.get(name_off..) else { continue };
+        let end = bytes.iter().position(|c| *c == 0).unwrap_or(0);
+        out.insert(String::from_utf8_lossy(&bytes[..end]).into_owned());
+    }
+    Some(out)
+}
+
+/// `peloader --check`: the imported functions of a program that neither peloader's built-in
+/// Windows API nor a DLL on disk (the program's folder, your Windows DLLs, LiberNT) provides.
+/// Reads files only; nothing is loaded or run. An empty list means peloader covers every
+/// import (the program can still need behaviour peloader lacks, but nothing is missing).
+pub fn missing_imports(pe: &PeFile, raw: &[u8]) -> Vec<String> {
+    let mut missing = Vec::new();
+    let Some(dir) = pe.data_dir(IMAGE_DIRECTORY_ENTRY_IMPORT) else {
+        return missing;
+    };
+    let rva_to_off = |rva: usize| -> Option<usize> {
+        pe.sections.iter().find_map(|s| {
+            let va = s.virtual_address as usize;
+            let size = (s.virtual_size as usize).max(s.size_of_raw_data as usize);
+            (rva >= va && rva < va + size).then(|| rva - va + s.pointer_to_raw_data as usize)
+        })
+    };
+    let u32_at = |off: usize| raw.get(off..off + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let u64_at = |off: usize| {
+        raw.get(off..off + 8)
+            .map(|b| u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+    };
+    let cstr_at = |off: usize| {
+        raw.get(off..)
+            .map(|b| String::from_utf8_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)]).into_owned())
+            .unwrap_or_default()
+    };
+    let Some(mut d) = rva_to_off(dir.virtual_address as usize) else {
+        return missing;
+    };
+    loop {
+        let (Some(oft), Some(name_rva), Some(ft)) = (u32_at(d), u32_at(d + 12), u32_at(d + 16)) else {
+            break;
+        };
+        if oft == 0 && name_rva == 0 && ft == 0 {
+            break;
+        }
+        d += 20;
+        let dll = rva_to_off(name_rva as usize).map(&cstr_at).unwrap_or_default();
+        let key = normalize_dll_key(&dll);
+        let stem = key.trim_end_matches(".dll").to_string();
+        let kind = win32::dll_kind(&stem);
+        let builtin = win32::always_builtin(kind) && !in_set(&PREFER_NATIVE, &key);
+        let exports = if builtin || (kind == DllKind::Crt && in_set(&FORCE_BUILTIN, &key)) {
+            None
+        } else {
+            find_dll_on_disk(&dll).or_else(|| find_dll_on_disk(&key)).and_then(|p| export_names_from_file(&p))
+        };
+        if !builtin && exports.is_none() && kind == DllKind::None {
+            missing.push(format!("{} (DLL not found)", dll));
+            continue;
+        }
+        let Some(mut t) = rva_to_off(if oft != 0 { oft } else { ft } as usize) else { continue };
+        while let Some(entry) = u64_at(t) {
+            if entry == 0 {
+                break;
+            }
+            t += 8;
+            if entry & (1u64 << 63) != 0 {
+                continue; // by ordinal: cannot be checked by name
+            }
+            let func = rva_to_off((entry & 0x7FFF_FFFF) as usize + 2).map(&cstr_at).unwrap_or_default();
+            let ok = match &exports {
+                Some(names) => names.contains(&func),
+                None => matches!(win32::resolve_builtin(&stem, &func), Some(Ok(_))),
+            };
+            if !ok {
+                missing.push(format!("{}!{}", dll, func));
+            }
+        }
+    }
+    missing
 }

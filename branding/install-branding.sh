@@ -378,7 +378,7 @@ done
 # Pre-populate Kickoff Menu Launcher Favorites so opening the launcher looks rich & complete
 cat > "${DESTDIR}/etc/xdg/kactivitymanagerd-statsrc" << 'EOF'
 [Favorites-org.kde.plasma.kickoff.favorites.instance-1-default]
-ordering=applications:google-chrome.desktop,applications:org.kde.dolphin.desktop,applications:org.kde.konsole.desktop,applications:seal-store.desktop,applications:seal-settings.desktop,applications:systemsettings.desktop,applications:org.kde.kate.desktop,applications:org.kde.spectacle.desktop,applications:sealinstall.desktop
+ordering=applications:google-chrome.desktop,applications:org.kde.dolphin.desktop,applications:org.kde.konsole.desktop,applications:seal-store.desktop,applications:systemsettings.desktop,applications:org.kde.kate.desktop,applications:org.kde.spectacle.desktop,applications:sealinstall.desktop
 EOF
 # Suppress KDE Welcome Center wizard popup on first login so desktop opens cleanly
 cat > "${DESTDIR}/etc/xdg/plasma-welcomerc" << 'EOF'

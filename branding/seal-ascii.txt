@@ -1,10 +1,12 @@
-            .-======-.
-         .-'   .--.   '-.
-       .'    .'    '.  * '.
-      /     /  (o)   \  +  \
-     |     |      ___/      |    Seal Linux 1.0
-     |      \    (          |    KDE Plasma 6 + Rust
-      \      '.   '---.__  /     Apps:     seal-store
-       '.      '-._____..-'      Windows:  peloader
-         '-.    ~~~~~~ .-'
-            '-======-'
+                  _.--._
+               .-'      o\__
+              /           __>     Seal Linux 1.0
+             /       .--''        KDE Plasma 6 + Rust
+            /       /             Apps:     seal-store
+           /       |              Windows:  peloader
+          /        |              Help:     /help
+         /      _  |
+   __   /      ( \ \
+   \ `./        \_) \
+    >  /             \
+   /_.'`-.___________.'

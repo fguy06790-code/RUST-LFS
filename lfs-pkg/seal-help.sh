@@ -50,7 +50,10 @@ cmd "flatpak install flathub <id>" "Install a Flathub app directly (e.g. org.moz
 cmd "sudo apt install <package>" "Install a Debian package directly" apt
 
 section "Windows programs (.exe)"
-cmd "peloader program.exe" "Run a Windows program (or just double-click the .exe)" peloader
+cmd "seal-run-exe program.exe" "Open any Windows program or file (same as double-clicking it)" seal-run-exe
+cmd "peloader program.exe" "Run a 64-bit program with Seal's Windows API + LiberNT DLLs only" peloader
+cmd "peloader --check program.exe" "Can peloader run it? Lists Windows functions it is missing" peloader
+cmd "wine program.exe" "Run a program with Wine (32-bit programs, .msi installers, ...)" wine
 cmd "seal-store windows" "Status of Windows support (peloader, DLLs, .exe double-click)" seal-store
 cmd "seal-store windows setup" "Install or repair Windows support and the LiberNT DLLs" seal-store
 cmd "sudo seal-libernt-ensure" "Check the LiberNT DLLs and download them if missing (--force: again)" seal-libernt-ensure
@@ -59,7 +62,8 @@ cmd "seal-store windows search <words>" "Search the Windows app catalog (winget)
 cmd "seal-store windows get <id>" "Download a Windows app's installer to ~/Downloads/Windows" seal-store
 
 section "Settings"
-cmd "seal-settings" "Settings menu: display, sound, Wi-Fi, Bluetooth, power, look, system" seal-settings
+cmd "systemsettings" "System Settings, the settings app (also in the dock and the menu)" systemsettings
+cmd "seal-settings" "Settings from the terminal: display, sound, Wi-Fi, Bluetooth, power, look" seal-settings
 cmd "seal-settings display" "Screens: resolution, scale, rotation, brightness, night light" seal-settings
 cmd "seal-settings audio volume 50" "Set the volume (mute toggles mute)" seal-settings
 cmd "seal-settings network scan" "List Wi-Fi networks (network connect <name> <password>)" seal-settings
@@ -68,7 +72,6 @@ cmd "seal-settings power profile balanced" "Power mode: performance, balanced or
 cmd "seal-settings customize" "Theme, icons, dock position, widgets, default browser, effects" seal-settings
 cmd "seal-settings system" "Computer name, time zone, keyboard layout, disks" seal-settings
 cmd "seal-settings bootloader timeout 5" "Boot menu wait time and default entry" seal-settings
-cmd "seal-settings gui" "Open KDE System Settings" seal-settings
 cmd "seal-effects lite|full" "Desktop effects: lite (fast) or full (blur and glass)" seal-effects
 
 section "System"

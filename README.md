@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="branding/seal-logo.jpg" alt="Seal Linux Logo" width="220" />
+  <img src="branding/seal-logo.png" alt="Seal Linux logo: a seal" width="220" />
 </p>
 
 # Seal Linux — LFS + KDE Plasma 6 + `seal` + Rust PE Loader
@@ -175,6 +175,23 @@ peloader ./my_gui.exe
 ```
 
 ---
+
+## Opening Windows Programs on Seal Linux
+
+Double-click any `.exe`, `.msi`, `.bat` or Windows shortcut, or type `./program.exe` /
+`seal-run-exe program.exe`. `seal-run-exe` decides how to run it:
+
+1. **peloader first** — Seal's own Windows API with the LiberNT DLLs and any DLLs copied from
+   your Windows. Terminal programs run with peloader; if they stop because they called a
+   Windows function peloader does not have yet (or crash), they are re-run with Wine. Window
+   programs use peloader when `peloader --check` finds every function they import.
+2. **Wine** for the rest — 32-bit programs (peloader runs 64-bit code only), programs needing
+   functions peloader lacks, `.msi` installers, `.bat` scripts and shortcuts.
+
+Terminal programs opened from the desktop get a terminal window; problems are shown in a dialog.
+`peloader --check program.exe` lists the Windows functions a program needs that peloader does
+not provide; `SEAL_EXE_ENGINE=peloader` or `=wine` forces one engine. Real-world results so far:
+BusyBox and PuTTY's plink run on peloader; curl, PuTTY's window and installers go to Wine.
 
 ## Running Real Windows Programs (using your own Windows DLLs)
 

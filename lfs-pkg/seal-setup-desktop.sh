@@ -160,8 +160,11 @@ plasma-pa kinfocenter polkit-kde-agent-1 xdg-desktop-portal-kde kde-config-scree
 breeze-gtk-theme kde-spectacle konsole dolphin kio-extras kde-cli-tools ksystemstats qdbus-qt6 \
 xserver-xorg-core xserver-xorg-input-libinput xserver-xorg-video-fbdev xserver-xorg-video-vesa \
 x11-xserver-utils xdg-utils brightnessctl pipewire pipewire-pulse pipewire-alsa wireplumber \
-fonts-dejavu-core fonts-noto-color-emoji papirus-icon-theme libx11-6 udisks2 upower"
+fonts-dejavu-core fonts-noto-color-emoji papirus-icon-theme libx11-6 udisks2 upower kdialog"
 DESKTOP_FULL="kate gwenview okular ark kcalc plasma-systemmonitor partitionmanager"
+# Wine for the Windows programs peloader cannot run; wine32 (i386 multiarch) for 32-bit programs.
+WINE_PKGS="wine wine64 wine32:i386 fonts-wine"
+WINE32=1
 STORE="flatpak plasma-discover plasma-discover-backend-flatpak packagekit"
 # Google Chrome (~150 MB) downloads in the background while Plasma installs.
 CHROME_DEB=""
@@ -253,16 +256,6 @@ if [ "$WITH_CHROME" = "1" ] && [ "$PROFILE" != "minimal-console" ]; then
         fi
         rm -rf "$(dirname "$CHROME_DEB")"
     fi
-    if [ -f /usr/share/applications/google-chrome.desktop ]; then
-        install -dm755 /etc/xdg
-        cat > /etc/xdg/mimeapps.list << 'EOF'
-[Default Applications]
-text/html=google-chrome.desktop
-application/xhtml+xml=google-chrome.desktop
-x-scheme-handler/http=google-chrome.desktop
-x-scheme-handler/https=google-chrome.desktop
-EOF
-    fi
 else
     info "skipped"
 fi
@@ -276,15 +269,33 @@ else
 fi
 [ -f /usr/lib/peloader/libpeloader_gui.so ] && info "GUI backend: /usr/lib/peloader/libpeloader_gui.so"
 install -dm755 /usr/lib/binfmt.d /usr/lib/peloader/sys32
-if [ ! -f /usr/lib/binfmt.d/peloader.conf ]; then
+WIN_MIMES="application/x-ms-dos-executable;application/x-msdownload;application/vnd.microsoft.portable-executable;application/x-msi;application/x-ms-installer;application/x-bat;text/x-msdos-batch;application/x-ms-shortcut;application/x-mswinurl;"
+if [ -x /usr/bin/seal-run-exe ]; then
+    # Double-click, Open and ./program.exe all go through seal-run-exe: peloader (Seal's Windows
+    # API + LiberNT DLLs) first, Wine for what peloader cannot run.
+    printf '# Windows programs ("MZ"): seal-run-exe picks peloader or Wine\n:PE64:M::MZ::/usr/bin/seal-run-exe:\n' \
+        > /usr/lib/binfmt.d/peloader.conf
+    cat > /usr/share/applications/seal-run-exe.desktop << EOF
+[Desktop Entry]
+Type=Application
+Name=Windows Program
+Comment=Open Windows programs with peloader (Seal's Windows API and LiberNT DLLs) or Wine
+Exec=/usr/bin/seal-run-exe %f
+Icon=application-x-ms-dos-executable
+Terminal=false
+Categories=System;Emulator;
+MimeType=${WIN_MIMES}
+NoDisplay=true
+EOF
+else
     printf '# Run x86-64 Windows .exe files with peloader (double-click or ./program.exe)\n:PE64:M::MZ::/usr/bin/peloader:\n' \
         > /usr/lib/binfmt.d/peloader.conf
 fi
 cat > /usr/share/applications/peloader.desktop << 'EOF'
 [Desktop Entry]
 Type=Application
-Name=Windows Program (peloader)
-Comment=Run x86-64 Windows programs
+Name=Run with peloader (Seal)
+Comment=Run a 64-bit Windows program with Seal's own Windows API and the LiberNT DLLs
 Exec=/usr/bin/peloader %f
 Icon=application-x-ms-dos-executable
 Terminal=false
@@ -292,6 +303,17 @@ Categories=System;Emulator;
 MimeType=application/x-ms-dos-executable;application/vnd.microsoft.portable-executable;application/x-msdownload;
 NoDisplay=true
 EOF
+if [ "$WITH_WINDOWS" = "1" ]; then
+    # Wine runs what peloader cannot: 32-bit programs, programs needing Windows functions
+    # peloader does not have yet, .msi installers, .bat scripts.
+    if [ -n "${WINE32:-}" ] && ! dpkg --print-foreign-architectures | grep -qx i386; then
+        dpkg --add-architecture i386 && $APT update >/dev/null 2>&1
+    fi
+    # shellcheck disable=SC2046
+    $APT install --no-install-recommends $(available $WINE_PKGS) \
+        && info "Wine installed ($(wine --version 2>/dev/null))" \
+        || warn "Wine failed to install; 32-bit and some Windows programs will not open (retry: seal-store install wine)"
+fi
 if [ "$WITH_WINDOWS" = "1" ]; then
     # LiberNT DLLs: usually already on the ISO; otherwise downloaded here (3 tries), and the
     # seal-libernt-dlls boot service keeps trying at every boot until they are installed.
@@ -333,6 +355,22 @@ fi
 # A UTF-8 locale without generating anything (C.UTF-8 is built into glibc).
 grep -qs '^LANG=' /etc/default/locale || printf 'LANG=C.UTF-8\n' > /etc/default/locale
 grep -qs '^LANG=' /etc/locale.conf || printf 'LANG=C.UTF-8\n' > /etc/locale.conf
+# Default apps for everyone: Chrome for web pages, seal-run-exe for Windows programs/files.
+{
+    echo "[Default Applications]"
+    if [ -f /usr/share/applications/google-chrome.desktop ]; then
+        for m in text/html application/xhtml+xml x-scheme-handler/http x-scheme-handler/https; do
+            echo "$m=google-chrome.desktop"
+        done
+    fi
+    if [ -f /usr/share/applications/seal-run-exe.desktop ]; then
+        printf '%s' "$WIN_MIMES" | tr ';' '\n' | while read -r m; do
+            [ -n "$m" ] && echo "$m=seal-run-exe.desktop;peloader.desktop;wine.desktop;"
+        done
+    fi
+} > /etc/xdg/mimeapps.list
+cp -f /etc/xdg/mimeapps.list /usr/share/applications/mimeapps.list 2>/dev/null || true
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications 2>/dev/null || true
 # GRUB: Seal name, short wait, boot messages instead of a black screen, other systems listed.
 if [ -f /etc/default/grub ]; then
     sed -i \

@@ -654,7 +654,19 @@ fn windows_status() -> Result<(), String> {
     println!("  LiberNT DLLs      : {} in /usr/lib/peloader/sys32", count_dlls(Path::new("/usr/lib/peloader/sys32")));
     let own = home().join(".local/share/peloader/drive_c/windows/system32");
     println!("  Your Windows DLLs : {} in {}", count_dlls(&own), own.display());
-    println!("\n{}Run a program: peloader program.exe   (or double-click it in Dolphin){}", DIM, RESET);
+    match capture("wine", &["--version"]) {
+        Some(v) => println!(
+            "  Wine              : {}{}{} (32-bit programs, installers, what peloader cannot run yet)",
+            GREEN,
+            v.trim(),
+            RESET
+        ),
+        None => println!("  Wine              : {}not installed{} (seal-store windows setup)", ORANGE, RESET),
+    }
+    println!(
+        "\n{}Open a program: double-click it, or seal-run-exe program.exe (peloader first, then Wine){}",
+        DIM, RESET
+    );
     Ok(())
 }
 
@@ -662,14 +674,25 @@ fn windows_setup() -> Result<(), String> {
     section("Setting up Windows program support");
     if has_apt() {
         ensure_apt_lists()?;
-        let need: Vec<&str> = ["cabextract", "p7zip-full", "python3", "curl"]
+        let need: Vec<&str> = ["cabextract", "p7zip-full", "python3", "curl", "wine", "wine64"]
             .into_iter()
-            .filter(|p| !dpkg_installed(p))
+            .filter(|p| !dpkg_installed(p) && apt_has(p))
             .collect();
         if !need.is_empty() {
-            let mut args = vec!["install", "-y"];
+            let mut args = vec!["install", "-y", "--no-install-recommends"];
             args.extend(need.iter().copied());
             run_root("apt-get", &args)?;
+        }
+        // 32-bit Windows programs: Wine's 32-bit half (Debian's i386 multiarch).
+        let foreign = capture("dpkg", &["--print-foreign-architectures"]).unwrap_or_default();
+        if !dpkg_installed("wine32:i386") && cmd_exists("wine") {
+            if !foreign.lines().any(|l| l.trim() == "i386") {
+                run_root("dpkg", &["--add-architecture", "i386"])?;
+                run_root("apt-get", &["update"])?;
+            }
+            if let Err(e) = run_root("apt-get", &["install", "-y", "--no-install-recommends", "wine32:i386"]) {
+                println!("{}32-bit Wine not installed ({}); 64-bit programs still work.{}", ORANGE, e, RESET);
+            }
         }
     }
     if !cmd_exists("peloader") {

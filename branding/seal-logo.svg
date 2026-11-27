@@ -1,79 +1,55 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 14 512 512" width="512" height="512">
+  <!-- Seal Linux logo: a seal. Transparent background; the dark outline keeps it readable on
+       light and dark backgrounds alike. -->
   <defs>
-    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0F172A"/>
-      <stop offset="100%" stop-color="#1E293B"/>
-    </linearGradient>
-    <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38BDF8"/>
-      <stop offset="55%" stop-color="#0EA5E9"/>
-      <stop offset="100%" stop-color="#F97316"/>
-    </linearGradient>
-    <linearGradient id="sealGrad" x1="15%" y1="10%" x2="85%" y2="90%">
-      <stop offset="0%" stop-color="#F8FAFC"/>
-      <stop offset="55%" stop-color="#BAE6FD"/>
+    <linearGradient id="body" x1="85%" y1="10%" x2="15%" y2="95%">
+      <stop offset="0%" stop-color="#F0F9FF"/>
+      <stop offset="45%" stop-color="#BAE6FD"/>
       <stop offset="100%" stop-color="#38BDF8"/>
     </linearGradient>
-    <linearGradient id="rustGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#FB923C"/>
-      <stop offset="100%" stop-color="#EA580C"/>
+    <linearGradient id="flipper" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7DD3FC"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
     </linearGradient>
   </defs>
 
-  <!-- Outer hexagonal shield -->
-  <polygon
-    points="256,28 456,142 456,370 256,484 56,370 56,142"
-    fill="url(#bgGrad)"
-    stroke="url(#ringGrad)"
-    stroke-width="14"
-    stroke-linejoin="round"
-  />
+  <!-- body: nose -> chin -> chest -> belly -> tail flippers -> back -> head -->
+  <path fill="url(#body)" stroke="#0F172A" stroke-width="9" stroke-linejoin="round"
+        d="M404,152
+           C408,168 398,182 382,188
+           C371,193 365,207 367,226
+           C371,266 381,306 369,342
+           C353,390 306,422 246,426
+           C206,428 170,420 146,406
+           C126,414 100,428 76,430
+           C90,414 102,400 110,390
+           C96,386 80,374 70,358
+           C94,360 116,368 132,374
+           C160,336 196,302 232,256
+           C262,216 280,180 296,150
+           C310,122 336,104 364,108
+           C388,112 402,132 404,152 Z"/>
 
-  <!-- Subtle inner hex accent -->
-  <polygon
-    points="256,56 432,156 432,356 256,456 80,356 80,156"
-    fill="none"
-    stroke="#38BDF8"
-    stroke-opacity="0.18"
-    stroke-width="3"
-  />
+  <!-- belly highlight -->
+  <path fill="#FFFFFF" opacity="0.55"
+        d="M352,240 C360,286 356,336 330,370 C306,398 270,410 236,410 C280,392 318,360 334,318 C344,292 348,266 352,240 Z"/>
 
-  <!-- Stylized wave/crescent beneath seal -->
-  <path
-    d="M118,332 C164,376 238,396 314,376 C356,365 384,344 398,324 C366,342 328,348 286,342 C226,334 176,306 118,332 Z"
-    fill="#0284C7"
-    opacity="0.75"
-  />
+  <!-- front flipper -->
+  <path fill="url(#flipper)" stroke="#0F172A" stroke-width="8" stroke-linejoin="round"
+        d="M296,328 C312,360 336,386 368,404 C340,412 306,400 288,376 C278,362 282,340 296,328 Z"/>
 
-  <!-- Graceful curved seal silhouette -->
-  <path
-    d="M214,132
-       C236,118 268,122 282,144
-       C292,160 288,180 278,196
-       C266,216 268,244 290,264
-       C316,286 356,282 388,262
-       C376,294 350,322 312,334
-       C264,348 206,338 168,304
-       C136,276 126,234 142,196
-       C154,166 184,148 214,132 Z"
-    fill="url(#sealGrad)"
-  />
+  <!-- eye -->
+  <circle cx="358" cy="140" r="11" fill="#0F172A"/>
+  <circle cx="362" cy="136" r="3.6" fill="#FFFFFF"/>
 
-  <!-- Seal flipper accent -->
-  <path
-    d="M206,260 C228,266 252,286 256,312 C232,306 208,292 194,274 Z"
-    fill="#0284C7"
-    opacity="0.55"
-  />
+  <!-- nose and mouth -->
+  <ellipse cx="399" cy="152" rx="8" ry="6" fill="#0F172A"/>
+  <path d="M398,160 C396,168 390,172 383,172" fill="none" stroke="#0F172A" stroke-width="4" stroke-linecap="round"/>
 
-  <!-- Minimalist eye & nose dots -->
-  <circle cx="248" cy="154" r="6" fill="#0F172A"/>
-  <circle cx="282" cy="162" r="5" fill="#0F172A"/>
-
-  <!-- Rust-copper crystalline Plasma spark -->
-  <polygon
-    points="344,124 358,154 388,168 358,182 344,212 330,182 300,168 330,154"
-    fill="url(#rustGrad)"
-  />
-  <circle cx="344" cy="168" r="7" fill="#FFF7ED"/>
+  <!-- whiskers -->
+  <g stroke="#0F172A" stroke-width="3.5" stroke-linecap="round" fill="none">
+    <path d="M384,164 C402,158 420,154 440,152"/>
+    <path d="M386,170 C404,170 422,172 442,176"/>
+    <path d="M384,176 C400,182 416,190 432,200"/>
+  </g>
 </svg>

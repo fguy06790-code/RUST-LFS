@@ -38,7 +38,6 @@ var SEAL_FAVORITES = [
     "org.kde.dolphin.desktop",
     "org.kde.konsole.desktop",
     "seal-store.desktop",
-    "seal-settings.desktop",
     "systemsettings.desktop",
     "org.kde.kate.desktop",
     "org.kde.spectacle.desktop",
@@ -52,7 +51,6 @@ topKickoff.writeConfig("favorites", SEAL_FAVORITES);
 topKickoff.writeConfig("favoritesPortedToKAstats", false);
 topKickoff.writeConfig("systemApplications", [
     "systemsettings.desktop",
-    "seal-settings.desktop",
     "org.kde.kinfocenter.desktop"
 ]);
 
@@ -96,7 +94,6 @@ var wantedLaunchers = [
     "org.kde.konsole.desktop",
     "seal-store.desktop",
     "systemsettings.desktop",
-    "seal-settings.desktop",
     "org.kde.kate.desktop",
     "vlc.desktop",
     "org.kde.spectacle.desktop",

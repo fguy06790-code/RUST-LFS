@@ -33,6 +33,8 @@ fn print_usage() {
     println!();
     println!("OPTIONS:");
     println!("    --info                   Show headers and where each imported DLL comes from");
+    println!("    --check                  Can peloader run it? Lists imported functions nobody provides");
+    println!("                             (exit 0: all covered, 3: functions missing, 4: not x86-64)");
     println!("    --trace                  Log mapping, relocations, DLL loading, imports and API calls");
     println!("    --headless               Do not load the X11 GUI plugin (MessageBox prints to the terminal)");
     println!("    --dll-dir <dir>          Search <dir> for DLLs before C:\\windows\\system32 and LiberNT");
@@ -51,6 +53,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
 
     let mut info_only = false;
+    let mut check_only = false;
     let mut trace = false;
     let mut headless = false;
     let mut exe_index: Option<usize> = None;
@@ -59,6 +62,7 @@ fn main() {
     while i < args.len() {
         match args[i].as_str() {
             "--info" => info_only = true,
+            "--check" => check_only = true,
             "--trace" => trace = true,
             "--headless" => headless = true,
             "--dll-dir" | "--builtin" | "--prefer-native" => {
@@ -137,10 +141,32 @@ fn main() {
     let pe_file = match pe::PeFile::parse(&raw) {
         Ok(p) => p,
         Err(e) => {
+            if check_only {
+                // 32-bit programs, DOS programs, .NET-only images...: not for peloader.
+                println!("unsupported: {}", e);
+                process::exit(4);
+            }
             eprintln!("peloader: invalid PE32+ executable '{}': {}", exe_arg, e);
             process::exit(1);
         }
     };
+
+    if check_only {
+        let kind = if pe_file.is_gui() { "gui" } else { "console" };
+        let missing = loader::missing_imports(&pe_file, &raw);
+        if missing.is_empty() {
+            println!("ok {}: peloader provides every function this program imports", kind);
+            process::exit(0);
+        }
+        println!("missing {}: {} imported function(s) not provided:", kind, missing.len());
+        for m in missing.iter().take(40) {
+            println!("  {}", m);
+        }
+        if missing.len() > 40 {
+            println!("  ... and {} more", missing.len() - 40);
+        }
+        process::exit(3);
+    }
 
     if info_only {
         println!("File: {}", exe_path.display());
