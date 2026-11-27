@@ -23,9 +23,11 @@ fn main() {
 
     match env::var("CARGO_CFG_TARGET_ENV").as_deref() {
         Ok("msvc") => {
-            // The MSVC linker embeds the manifest itself.
+            // The MSVC linker embeds the manifest itself. /MANIFESTUAC:NO stops it adding its
+            // own "asInvoker" UAC entry, which conflicts with ours (mt.exe error c1010001).
             let manifest = dir.join("sealflash.manifest");
             println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+            println!("cargo:rustc-link-arg-bins=/MANIFESTUAC:NO");
             println!(
                 "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}",
                 manifest.display()
