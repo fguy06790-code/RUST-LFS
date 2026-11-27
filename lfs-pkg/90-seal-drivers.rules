@@ -1,0 +1,5 @@
+# Seal Linux: when hardware is plugged in (a USB Wi-Fi stick, a printer, a new graphics card),
+# check for drivers. seal-drivers is quick when nothing is missing; several events at once
+# start the service only once.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", TAG+="systemd", ENV{SYSTEMD_WANTS}+="seal-drivers.service"
+ACTION=="add", SUBSYSTEM=="pci", TAG+="systemd", ENV{SYSTEMD_WANTS}+="seal-drivers.service"

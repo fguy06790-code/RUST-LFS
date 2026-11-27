@@ -1,0 +1,14 @@
+[Unit]
+Description=Seal Linux: install drivers and firmware for this computer's hardware
+# Started by seal-drivers.timer after boot and by 90-seal-drivers.rules when hardware is
+# plugged in. Not part of the boot itself, so it never slows startup.
+# Not on the live installer USB (it runs from memory).
+ConditionPathIsDirectory=!/run/live
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/seal-drivers --auto
+Nice=19
+IOSchedulingClass=idle
+CPUSchedulingPolicy=idle
+TimeoutStartSec=45min

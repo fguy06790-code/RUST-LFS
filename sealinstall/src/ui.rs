@@ -883,7 +883,7 @@ pub fn run_guided(mut cfg: InstallConfig, dry_run: bool) -> Result<(), String> {
     println!("  Desktop    : {}", cfg.profile_description());
     if cfg.install_source == "netinstall" {
         println!(
-            "  Downloads  : {}Seal Store (Flatpak + Flathub){}{}",
+            "  Downloads  : drivers for this computer (Wi-Fi first), {}Seal Store (Flatpak + Flathub){}{}",
             if cfg.profile == "minimal-console" {
                 ""
             } else {

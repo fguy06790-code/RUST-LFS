@@ -165,16 +165,26 @@ mount -t tmpfs tmpfs "${CHROOT_DIR}/run"
 # 3. Packages
 log "Installing ${PROFILE} packages inside the chroot (--no-install-recommends)..."
 cat > "${CHROOT_DIR}/etc/apt/sources.list" << EOF
-deb ${DEBIAN_MIRROR} ${DEBIAN_SUITE} main contrib non-free-firmware
-deb ${DEBIAN_MIRROR} ${DEBIAN_SUITE}-updates main contrib non-free-firmware
-deb http://security.debian.org/debian-security ${DEBIAN_SUITE}-security main contrib non-free-firmware
+deb ${DEBIAN_MIRROR} ${DEBIAN_SUITE} main contrib non-free non-free-firmware
+deb ${DEBIAN_MIRROR} ${DEBIAN_SUITE}-updates main contrib non-free non-free-firmware
+deb http://security.debian.org/debian-security ${DEBIAN_SUITE}-security main contrib non-free non-free-firmware
 EOF
+# Ultra lightweight: no docs, help files or translations, now or in later installs.
+install -dm755 "${CHROOT_DIR}/etc/dpkg/dpkg.cfg.d"
+printf '%s\n' '# Seal Linux ultra lightweight: skip documentation, help files and translations.' \
+    '# For other languages: delete this file, then run: sudo apt install --reinstall <packages>' \
+    'path-exclude=/usr/share/doc/*' 'path-include=/usr/share/doc/*/copyright' 'path-exclude=/usr/share/info/*' \
+    'path-exclude=/usr/share/help/*' 'path-exclude=/usr/share/gnome/help/*' 'path-exclude=/usr/share/lintian/*' \
+    'path-exclude=/usr/share/locale/*' 'path-include=/usr/share/locale/en*' 'path-include=/usr/share/locale/locale.alias' \
+    > "${CHROOT_DIR}/etc/dpkg/dpkg.cfg.d/seal-slim"
 
 # Everything the installer needs: disks, filesystems, both GRUB platforms, network + Wi-Fi.
+# Wi-Fi firmware for Intel, Realtek, Qualcomm Atheros, MediaTek and Broadcom is on the USB,
+# so the installer can get online on most laptops; seal-drivers adds the rest after install.
 # The installed system starts as a copy of this, so these are also its base packages.
 BASE_PKGS="linux-image-amd64 live-boot systemd-sysv dbus dbus-user-session network-manager \
 wpasupplicant iw rfkill wireless-regdb firmware-linux-free firmware-iwlwifi firmware-realtek \
-firmware-atheros firmware-misc-nonfree firmware-intel-sound sudo ca-certificates curl python3 \
+firmware-atheros firmware-mediatek firmware-brcm80211 bluez-firmware firmware-misc-nonfree firmware-intel-sound sudo ca-certificates curl python3 \
 parted gdisk dosfstools e2fsprogs btrfs-progs xfsprogs ntfs-3g rsync grub-common grub2-common \
 grub-efi-amd64-bin grub-pc-bin efibootmgr os-prober systemd-zram-generator xz-utils zstd tar \
 nano less procps kmod kbd iproute2 iputils-ping pciutils usbutils bash-completion tzdata \
@@ -198,7 +208,7 @@ DEBIAN_FRONTEND=noninteractive chroot "${CHROOT_DIR}" /bin/bash -eu -c "
     apt-get update
     apt-get install -y --no-install-recommends ${INSTALL_PKGS}
     apt-get clean
-    rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/* /usr/share/info/* /tmp/* /var/tmp/*
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/*.bin /usr/share/doc/* /usr/share/man/* /usr/share/info/* /tmp/* /var/tmp/*
     if [ -d /usr/share/locale ]; then
         find /usr/share/locale -mindepth 1 -maxdepth 1 ! -name 'en' ! -name 'en_US*' -exec rm -rf {} +
     fi
@@ -256,6 +266,17 @@ install -vm755 "${ROOT_DIR}/lfs-pkg/papirus-icons.sh" "${CHROOT_DIR}/usr/share/s
 install -vm755 "${ROOT_DIR}/lfs-pkg/google-chrome.sh" "${CHROOT_DIR}/usr/share/seal/google-chrome.sh"
 install -vm644 "${ROOT_DIR}/lfs-pkg/seal-settings.desktop" "${CHROOT_DIR}/usr/share/applications/seal-settings.desktop"
 install -vm755 "${ROOT_DIR}/lfs-pkg/seal-run-exe.sh" "${CHROOT_DIR}/usr/bin/seal-run-exe"
+# Drivers: seal-drivers (+ Drivers app), after every start (timer) and on hotplug (udev).
+# WinBoat: seal-winboat installs it during setup (on PCs that can run a Windows VM).
+install -vm755 "${ROOT_DIR}/lfs-pkg/seal-winboat.sh" "${CHROOT_DIR}/usr/bin/seal-winboat"
+install -vm644 "${ROOT_DIR}/lfs-pkg/seal-winboat.desktop" "${CHROOT_DIR}/usr/share/applications/seal-winboat.desktop"
+install -vm755 "${ROOT_DIR}/lfs-pkg/seal-drivers.sh" "${CHROOT_DIR}/usr/bin/seal-drivers"
+install -vm755 "${ROOT_DIR}/lfs-pkg/seal-drivers-app.sh" "${CHROOT_DIR}/usr/bin/seal-drivers-app"
+install -vm644 "${ROOT_DIR}/lfs-pkg/seal-drivers.desktop" "${CHROOT_DIR}/usr/share/applications/seal-drivers.desktop"
+install -vm644 "${ROOT_DIR}/lfs-pkg/seal-drivers.service" "${CHROOT_DIR}/usr/lib/systemd/system/seal-drivers.service"
+install -vm644 "${ROOT_DIR}/lfs-pkg/seal-drivers.timer" "${CHROOT_DIR}/usr/lib/systemd/system/seal-drivers.timer"
+install -vdm755 "${CHROOT_DIR}/usr/lib/udev/rules.d"
+install -vm644 "${ROOT_DIR}/lfs-pkg/90-seal-drivers.rules" "${CHROOT_DIR}/usr/lib/udev/rules.d/90-seal-drivers.rules"
 # ./program.exe goes through seal-run-exe: peloader (Seal's Windows API + LiberNT) first, Wine
 # for what peloader cannot run.
 printf '# Windows programs ("MZ"): seal-run-exe picks peloader or Wine\n:PE64:M::MZ::/usr/bin/seal-run-exe:\n' \
@@ -296,6 +317,7 @@ chroot "${CHROOT_DIR}" /bin/bash -eu -c '
     echo "root:seal" | chpasswd
     systemctl enable NetworkManager || true
     systemctl enable seal-libernt-dlls.service || true
+    systemctl enable seal-drivers.timer || true
 '
 
 # Live-session pieces. sealinstall removes every one of them from the installed system.

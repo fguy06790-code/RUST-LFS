@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Open in WinBoat (Windows)
+Comment=Open a Windows program or file in WinBoat's real Windows
+Exec=seal-winboat open %f
+Icon=winboat
+Terminal=false
+Categories=System;Emulator;
+MimeType=application/x-ms-dos-executable;application/x-msdownload;application/vnd.microsoft.portable-executable;application/x-msi;application/x-ms-installer;application/x-bat;text/x-msdos-batch;application/x-ms-shortcut;
+NoDisplay=true

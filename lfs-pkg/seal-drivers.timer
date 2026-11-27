@@ -1,0 +1,10 @@
+[Unit]
+Description=Seal Linux: check for drivers a few minutes after each start
+ConditionPathIsDirectory=!/run/live
+
+[Timer]
+OnBootSec=3min
+RandomizedDelaySec=1min
+
+[Install]
+WantedBy=timers.target

@@ -2,6 +2,7 @@
 # seal-setup-desktop — turn a Seal Linux base system into the full Seal desktop.
 #
 # sealinstall runs this inside the freshly installed system (chroot). It downloads and sets up:
+#   0. Drivers for this computer first (seal-drivers): Wi-Fi, then graphics, then the rest
 #   1. KDE Plasma 6 (lightweight profile), SDDM login screen, PipeWire sound, Wi-Fi, Bluetooth
 #   2. Seal Store: Flatpak + Flathub, KDE Discover (apt + Flathub app window), seal-store
 #   3. Google Chrome (official .deb, keeps itself updated through Google's apt repository)
@@ -61,7 +62,7 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # Acquire::Languages=none: no translation lists to download.
 APT="apt-get -y -o Acquire::Retries=5 -o Acquire::Languages=none -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-unsafe-io"
 STEP=0
-TOTAL=8
+TOTAL=9
 WARNINGS=""
 step() { STEP=$((STEP + 1)); printf '\n\033[1;36m==> [%d/%d] %s\033[0m\n' "$STEP" "$TOTAL" "$*"; }
 info() { printf '    %s\n' "$*"; }
@@ -122,9 +123,9 @@ CODENAME="$(. /etc/os-release 2>/dev/null; echo "${VERSION_CODENAME:-}")"
 [ -n "$CODENAME" ] || CODENAME=trixie
 if ! grep -qs '^deb ' /etc/apt/sources.list && [ -z "$(ls /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list 2>/dev/null)" ]; then
     cat > /etc/apt/sources.list << EOF
-deb http://deb.debian.org/debian ${CODENAME} main contrib non-free-firmware
-deb http://deb.debian.org/debian ${CODENAME}-updates main contrib non-free-firmware
-deb http://security.debian.org/debian-security ${CODENAME}-security main contrib non-free-firmware
+deb http://deb.debian.org/debian ${CODENAME} main contrib non-free non-free-firmware
+deb http://deb.debian.org/debian ${CODENAME}-updates main contrib non-free non-free-firmware
+deb http://security.debian.org/debian-security ${CODENAME}-security main contrib non-free non-free-firmware
 EOF
 fi
 $APT update || die "could not download package lists. Check the internet connection (nmtui) and run: sudo seal-setup-desktop"
@@ -153,6 +154,17 @@ echo "grub-efi-amd64 grub2/update_nvram boolean false" | debconf-set-selections
 # Package lists are split into words on purpose.
 # shellcheck disable=SC2046,SC2086
 $APT install --no-install-recommends $(available $BASE) || die "base packages failed to install"
+
+# ---------------------------------------------------------------------------------------------
+step "Drivers for this computer (Wi-Fi first, then graphics)"
+# seal-drivers installs only what this hardware needs: Intel / Realtek / Qualcomm / MediaTek /
+# Broadcom Wi-Fi first, then NVIDIA's or AMD's or Intel's graphics drivers, then the rest.
+# It runs again a few minutes after every start and whenever hardware is plugged in.
+if command -v seal-drivers >/dev/null 2>&1; then
+    seal-drivers || warn "some drivers did not install now; seal-drivers retries after the next start"
+else
+    warn "seal-drivers is missing from this system"
+fi
 
 # ---------------------------------------------------------------------------------------------
 DESKTOP_LITE="plasma-workspace plasma-desktop kwin-wayland kwin-x11 xwayland sddm sddm-theme-breeze \
@@ -321,6 +333,17 @@ if [ "$WITH_WINDOWS" = "1" ]; then
         warn "Wine failed to install; 32-bit and some Windows programs will not open (retry: seal-store install wine)"
     fi
 fi
+if [ "$WITH_WINDOWS" = "1" ] && [ "$PROFILE" != "minimal-console" ] && command -v seal-winboat >/dev/null 2>&1; then
+    # WinBoat (real Windows in a VM) becomes the default for .exe files once its Windows is set
+    # up. Only on PCs that can run it (virtualization, 8 GB RAM, 40 GB free); others keep
+    # peloader + Wine.
+    seal-winboat install
+    case $? in
+        0) info "WinBoat installed: open it once from the menu to set up Windows" ;;
+        2) info "WinBoat skipped on this PC (see above); .exe files open with peloader and Wine" ;;
+        *) warn "WinBoat failed to install now (retry: sudo seal-winboat install)" ;;
+    esac
+fi
 if [ "$WITH_WINDOWS" = "1" ]; then
     # LiberNT DLLs: usually already on the ISO; otherwise downloaded here (3 tries), and the
     # seal-libernt-dlls boot service keeps trying at every boot until they are installed.
@@ -372,7 +395,7 @@ grep -qs '^LANG=' /etc/locale.conf || printf 'LANG=C.UTF-8\n' > /etc/locale.conf
     fi
     if [ -f /usr/share/applications/seal-run-exe.desktop ]; then
         printf '%s' "$WIN_MIMES" | tr ';' '\n' | while read -r m; do
-            [ -n "$m" ] && echo "$m=seal-run-exe.desktop;peloader.desktop;wine.desktop;"
+            [ -n "$m" ] && echo "$m=seal-run-exe.desktop;seal-winboat.desktop;peloader.desktop;wine.desktop;"
         done
     fi
 } > /etc/xdg/mimeapps.list
@@ -402,7 +425,9 @@ done
 
 # ---------------------------------------------------------------------------------------------
 step "Enabling services and finishing"
-for svc in NetworkManager systemd-binfmt; do systemctl enable "$svc" >/dev/null 2>&1 || true; done
+for svc in NetworkManager systemd-binfmt seal-drivers.timer; do systemctl enable "$svc" >/dev/null 2>&1 || true; done
+# Nothing in Seal needs to wait for the network at boot.
+systemctl disable NetworkManager-wait-online.service >/dev/null 2>&1 || true
 if [ "$PROFILE" = "minimal-console" ]; then
     systemctl set-default multi-user.target >/dev/null 2>&1 || true
     systemctl disable sddm >/dev/null 2>&1 || true
@@ -412,6 +437,7 @@ else
 fi
 $APT autoremove --purge >/dev/null 2>&1 || true
 $APT clean >/dev/null 2>&1 || true
+rm -f /var/cache/apt/*.bin   # package-list caches (~100 MB); apt rebuilds them when needed
 restore_speedups
 update-initramfs -u -k all >/dev/null 2>&1 || warn "update-initramfs failed"
 sync

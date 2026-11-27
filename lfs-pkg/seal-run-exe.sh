@@ -2,8 +2,11 @@
 # seal-run-exe — open any Windows program or file on Seal Linux.
 #
 # Double-clicking an .exe/.msi/.bat, "./program.exe" in a terminal (binfmt_misc) and
-# `seal-run-exe file` all come here. Seal's own Windows layer goes first:
+# `seal-run-exe file` all come here.
 #
+#   0. WinBoat — real Windows in a virtual machine, once its Windows is set up (seal-winboat).
+#      Every program and file opens there as a normal window. Until it is set up (or on PCs
+#      that can't run a Windows VM), Seal's own Windows layer below is used:
 #   1. peloader — Seal's Windows API, the LiberNT DLLs (/usr/lib/peloader/sys32) and the DLLs you
 #      copied from your own Windows (~/.local/share/peloader/drive_c/windows/system32).
 #        * terminal programs: run with peloader; if they stop because they called a Windows
@@ -14,14 +17,15 @@
 #      peloader lacks, .msi installers, .bat/.cmd scripts, shortcuts.
 #
 #   seal-run-exe program.exe [args...]
-#   SEAL_EXE_ENGINE=peloader seal-run-exe program.exe     force one engine (peloader | wine)
+#   SEAL_EXE_ENGINE=peloader seal-run-exe program.exe     force one engine (winboat | peloader | wine)
+#   /etc/seal/exe.conf: SEAL_EXE_ENGINE=auto (default) | winboat | peloader | wine
 #
 # Terminal programs opened from the desktop get a terminal window so you can see them.
 
 set -u
 
 if [ $# -lt 1 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
-    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
     exit 0
 fi
 
@@ -29,6 +33,8 @@ FILE="$1"
 shift
 # Absolute path: a terminal window opened below starts in another folder.
 case "$FILE" in /*) ;; *) FILE="$PWD/$FILE" ;; esac
+# shellcheck disable=SC1091
+[ -z "${SEAL_EXE_ENGINE:-}" ] && [ -r /etc/seal/exe.conf ] && . /etc/seal/exe.conf
 ENGINE="${SEAL_EXE_ENGINE:-auto}"
 NAME="$(basename "$FILE")"
 LOG="${XDG_RUNTIME_DIR:-/tmp}/seal-run-exe.$$.log"
@@ -101,6 +107,37 @@ peloader_gave_up() {
     [ "$1" -ge 128 ] && return 0              # crashed (killed by a signal)
     [ "$1" -ne 0 ] && grep -qE 'unimplemented function|load failed|unhandled exception|execution error' "$LOG" 2>/dev/null
 }
+
+# 0. WinBoat: real Windows, once it is set up. Returns 0 when the file was opened there.
+winboat_try() {
+    have seal-winboat || return 1
+    if seal-winboat ready; then
+        seal-winboat open "$FILE" "$@" && return 0
+        say info "WinBoat could not open $NAME; using Seal's own Windows layer this time."
+        return 1
+    fi
+    # WinBoat installed but its Windows not set up yet: offer the one-time setup (asked once).
+    if [ -x /opt/winboat/winboat ] && [ ! -f "$HOME/.winboat/docker-compose.yml" ] \
+        && [ ! -e "$HOME/.config/seal/winboat-asked" ] && graphical && have kdialog && ! in_terminal; then
+        mkdir -p "$HOME/.config/seal" && : > "$HOME/.config/seal/winboat-asked"
+        if kdialog --title "Windows programs" --yesno "Seal opens Windows programs in WinBoat: real Windows, shown as normal windows.
+
+WinBoat's Windows isn't set up yet. WinBoat downloads Windows and installs it once (about 30 minutes; you pick a user name and password).
+
+Set it up now? ($NAME opens with Seal's own Windows layer this time.)"; then
+            seal-winboat setup
+        fi
+    fi
+    return 1
+}
+case "$ENGINE" in
+    auto|winboat)
+        if winboat_try "$@"; then exit 0; fi
+        if [ "$ENGINE" = winboat ]; then
+            say error "WinBoat isn't ready for $NAME. Check:  seal-winboat status"
+            exit 3
+        fi ;;
+esac
 
 lower="$(printf '%s' "$NAME" | tr '[:upper:]' '[:lower:]')"
 case "$lower" in

@@ -6628,6 +6628,10 @@ cmd "flatpak install flathub <id>" "Install a Flathub app directly (e.g. org.moz
 cmd "sudo apt install <package>" "Install a Debian package directly" apt
 
 section "Windows programs (.exe)"
+cmd "WinBoat (in the menu)" "Real Windows in a window: set it up once, then every .exe opens in it" seal-winboat
+cmd "seal-winboat status" "Is WinBoat installed and its Windows set up? Where do .exe files open?" seal-winboat
+cmd "seal-winboat open program.exe" "Open a program or file in WinBoat's Windows" seal-winboat
+cmd "sudo seal-winboat install" "Install WinBoat (PCs with virtualization, 8 GB RAM, 40 GB free)" seal-winboat
 cmd "seal-run-exe program.exe" "Open any Windows program or file (same as double-clicking it)" seal-run-exe
 cmd "peloader program.exe" "Run a 64-bit program with Seal's Windows API + LiberNT DLLs only" peloader
 cmd "peloader --check program.exe" "Can peloader run it? Lists Windows functions it is missing" peloader
@@ -6651,6 +6655,12 @@ cmd "seal-settings customize" "Theme, icons, dock position, widgets, default bro
 cmd "seal-settings system" "Computer name, time zone, keyboard layout, disks" seal-settings
 cmd "seal-settings bootloader timeout 5" "Boot menu wait time and default entry" seal-settings
 cmd "seal-effects lite|full" "Desktop effects: lite (fast) or full (blur and glass)" seal-effects
+
+section "Drivers"
+cmd "seal-drivers --list" "Show this computer's hardware and the drivers it needs (changes nothing)" seal-drivers
+cmd "sudo seal-drivers" "Install missing drivers: Wi-Fi first, then NVIDIA / AMD / Intel graphics, then the rest" seal-drivers
+cmd "Drivers (in the menu)" "The same as a window: shows what it found, installs with one question" seal-drivers
+cmd "/etc/seal/drivers.conf" "Settings: SEAL_NVIDIA_PROPRIETARY=0 keeps the open NVIDIA driver, SEAL_PRINTING=1 adds network printers" seal-drivers
 
 section "System"
 cmd "update" "Install all updates (Debian, Flathub apps, Chrome)" seal-store
@@ -7900,6 +7910,39 @@ if [ -d "${DESTDIR}/home/seal" ] && [ -z "${DESTDIR}" ]; then
     chown -R seal:seal /home/seal/.config 2>/dev/null || true
 fi
 
+# Plasma 6 starts some helpers as systemd user services, which an autostart entry can't
+# hide: mask them for every user. kaccess (accessibility daemon, ~120 MB) and the DrKonqi
+# crash reporter (core dumps are off below, so it would have nothing to report).
+install -vdm755 "${DESTDIR}/etc/systemd/user"
+for _u in plasma-kaccess.service drkonqi-coredump-pickup.service drkonqi-coredump-launcher.socket \
+    drkonqi-sentry-postman.path drkonqi-sentry-postman.timer drkonqi-coredump-cleanup.timer; do
+    ln -sfn /dev/null "${DESTDIR}/etc/systemd/user/${_u}"
+done
+
+# Ultra lightweight disk: no documentation, help files or translations are installed
+# (the desktop runs in English). Manual pages stay (a few MB).
+# Other languages: delete /etc/dpkg/dpkg.cfg.d/seal-slim, then reinstall the packages.
+install -vdm755 "${DESTDIR}/etc/dpkg/dpkg.cfg.d"
+cat > "${DESTDIR}/etc/dpkg/dpkg.cfg.d/seal-slim" << 'EOF'
+# Seal Linux ultra lightweight: skip documentation, help files and translations.
+# For other languages: delete this file, then run: sudo apt install --reinstall <packages>
+path-exclude=/usr/share/doc/*
+path-include=/usr/share/doc/*/copyright
+path-exclude=/usr/share/info/*
+path-exclude=/usr/share/help/*
+path-exclude=/usr/share/gnome/help/*
+path-exclude=/usr/share/lintian/*
+path-exclude=/usr/share/locale/*
+path-include=/usr/share/locale/en*
+path-include=/usr/share/locale/locale.alias
+EOF
+# ...and remove what packages installed before this file existed.
+if [ -z "${DESTDIR}" ]; then
+    find /usr/share/doc -mindepth 2 ! -name copyright ! -type d -delete 2>/dev/null || true
+    rm -rf /usr/share/info/* /usr/share/help/* /usr/share/gnome/help/* /usr/share/lintian/* 2>/dev/null || true
+    find /usr/share/locale -mindepth 1 -maxdepth 1 -type d ! -name 'en*' -exec rm -rf {} + 2>/dev/null || true
+fi
+
 # Small journal, no core dumps written to disk.
 cat > "${DESTDIR}/etc/systemd/journald.conf.d/10-seal-lightweight.conf" << 'EOF'
 [Journal]
@@ -7919,7 +7962,7 @@ if [ -d "${DESTDIR}/opt/kf6/etc/xdg" ]; then
     done
 fi
 
-log "Installed the lightweight Plasma profile (seal-effects, KWin lite effects, no splash/indexer/notifiers)."
+log "Installed the lightweight Plasma profile (seal-effects, KWin lite effects, no splash/indexer/notifiers/kaccess/crash reporter, slim disk)."
 __LFS_AIO_EOF__
     chmod 755 "${_ees_dst}/lfs-pkg/seal-lightweight.sh"
     mkdir -p "${_ees_dst}/lfs-pkg"
@@ -9506,7 +9549,7 @@ pub fn run_guided(mut cfg: InstallConfig, dry_run: bool) -> Result<(), String> {
     println!("  Desktop    : {}", cfg.profile_description());
     if cfg.install_source == "netinstall" {
         println!(
-            "  Downloads  : {}Seal Store (Flatpak + Flathub){}{}",
+            "  Downloads  : drivers for this computer (Wi-Fi first), {}Seal Store (Flatpak + Flathub){}{}",
             if cfg.profile == "minimal-console" {
                 ""
             } else {

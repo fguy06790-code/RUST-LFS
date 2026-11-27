@@ -50,6 +50,10 @@ cmd "flatpak install flathub <id>" "Install a Flathub app directly (e.g. org.moz
 cmd "sudo apt install <package>" "Install a Debian package directly" apt
 
 section "Windows programs (.exe)"
+cmd "WinBoat (in the menu)" "Real Windows in a window: set it up once, then every .exe opens in it" seal-winboat
+cmd "seal-winboat status" "Is WinBoat installed and its Windows set up? Where do .exe files open?" seal-winboat
+cmd "seal-winboat open program.exe" "Open a program or file in WinBoat's Windows" seal-winboat
+cmd "sudo seal-winboat install" "Install WinBoat (PCs with virtualization, 8 GB RAM, 40 GB free)" seal-winboat
 cmd "seal-run-exe program.exe" "Open any Windows program or file (same as double-clicking it)" seal-run-exe
 cmd "peloader program.exe" "Run a 64-bit program with Seal's Windows API + LiberNT DLLs only" peloader
 cmd "peloader --check program.exe" "Can peloader run it? Lists Windows functions it is missing" peloader
@@ -73,6 +77,12 @@ cmd "seal-settings customize" "Theme, icons, dock position, widgets, default bro
 cmd "seal-settings system" "Computer name, time zone, keyboard layout, disks" seal-settings
 cmd "seal-settings bootloader timeout 5" "Boot menu wait time and default entry" seal-settings
 cmd "seal-effects lite|full" "Desktop effects: lite (fast) or full (blur and glass)" seal-effects
+
+section "Drivers"
+cmd "seal-drivers --list" "Show this computer's hardware and the drivers it needs (changes nothing)" seal-drivers
+cmd "sudo seal-drivers" "Install missing drivers: Wi-Fi first, then NVIDIA / AMD / Intel graphics, then the rest" seal-drivers
+cmd "Drivers (in the menu)" "The same as a window: shows what it found, installs with one question" seal-drivers
+cmd "/etc/seal/drivers.conf" "Settings: SEAL_NVIDIA_PROPRIETARY=0 keeps the open NVIDIA driver, SEAL_PRINTING=1 adds network printers" seal-drivers
 
 section "System"
 cmd "update" "Install all updates (Debian, Flathub apps, Chrome)" seal-store

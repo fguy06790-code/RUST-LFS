@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Drivers
+GenericName=Driver Manager
+Comment=Find every driver this computer needs (Wi-Fi, graphics, sound, printers) and install it
+Exec=seal-drivers-app
+Icon=hwinfo
+Terminal=false
+Categories=System;Settings;HardwareSettings;
+Keywords=driver;drivers;nvidia;amd;intel;wifi;wireless;graphics;gpu;firmware;printer;
