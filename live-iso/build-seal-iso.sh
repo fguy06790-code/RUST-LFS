@@ -122,11 +122,20 @@ done
 
 # 1. Rust binaries (offline builds)
 log "Ensuring the Seal Linux Rust binaries are compiled..."
+# Always let cargo bring the binaries up to date (it only recompiles what changed): a
+# binary that merely exists can be days older than its source. Without cargo (e.g. building
+# as root), existing binaries are used only if they are newer than their source.
 build_rust_bin() {
     _crate="$1"
     _bin="$2"
-    if [ ! -f "${ROOT_DIR}/${_crate}/target/release/${_bin}" ]; then
-        (cd "${ROOT_DIR}/${_crate}" && cargo build --release --offline)
+    _out="${ROOT_DIR}/${_crate}/target/release/${_bin}"
+    if command -v cargo >/dev/null 2>&1; then
+        (cd "${ROOT_DIR}/${_crate}" && cargo build --release --offline) \
+            || die "building ${_crate} failed"
+    elif [ ! -f "${_out}" ]; then
+        die "cargo not found and ${_crate} is not built: run 'cargo build --release' in ${_crate}/ first"
+    elif [ -n "$(find "${ROOT_DIR}/${_crate}/src" "${ROOT_DIR}/${_crate}/Cargo.toml" -newer "${_out}" -print -quit)" ]; then
+        die "${_out} is older than its source and cargo is not available here: rebuild it first (cargo build --release in ${_crate}/)"
     fi
 }
 build_rust_bin seal seal
@@ -136,8 +145,9 @@ build_rust_bin sealsettings seal-settings
 build_rust_bin sealflash sealflash
 build_rust_bin peloader peloader
 build_rust_bin peloader-gui libpeloader_gui.so
-if [ ! -f "${ROOT_DIR}/sealboot/target/x86_64-unknown-uefi/release/sealboot.efi" ]; then
-    (cd "${ROOT_DIR}/sealboot" && cargo build --release --target x86_64-unknown-uefi --offline) || true
+if command -v cargo >/dev/null 2>&1; then
+    (cd "${ROOT_DIR}/sealboot" && cargo build --release --target x86_64-unknown-uefi --offline) \
+        || log "sealboot not built (needs: rustup target add x86_64-unknown-uefi); skipped"
 fi
 
 # 2. Base filesystem
