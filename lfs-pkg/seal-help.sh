@@ -66,7 +66,7 @@ cmd "systemsettings" "System Settings, the settings app (also in the dock and th
 cmd "seal-settings" "Settings from the terminal: display, sound, Wi-Fi, Bluetooth, power, look" seal-settings
 cmd "seal-settings display" "Screens: resolution, scale, rotation, brightness, night light" seal-settings
 cmd "seal-settings audio volume 50" "Set the volume (mute toggles mute)" seal-settings
-cmd "seal-settings network scan" "List Wi-Fi networks (network connect <name> <password>)" seal-settings
+cmd "seal-settings network scan" "List Wi-Fi networks (network connect <name> asks for the password)" seal-settings
 cmd "seal-settings bluetooth on" "Turn Bluetooth on or off, scan for devices" seal-settings
 cmd "seal-settings power profile balanced" "Power mode: performance, balanced or power-saver" seal-settings
 cmd "seal-settings customize" "Theme, icons, dock position, widgets, default browser, effects" seal-settings

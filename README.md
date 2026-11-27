@@ -45,6 +45,13 @@ An LFS/BLFS custom Linux stack featuring the **`seal`** Rust package manager, an
 
 ---
 
+## Screenshots
+
+Real screenshots from one fresh install, from writing the USB stick to running Windows programs:
+open [showcase/index.html](showcase/index.html) in a browser (images in [showcase/screens](showcase/screens)).
+
+![The Seal Linux desktop](showcase/screens/10-desktop.jpg)
+
 ## Installing Seal Linux
 
 1. Build the installer ISO (`sudo ./live-iso/build-seal-iso.sh`) or download it from the

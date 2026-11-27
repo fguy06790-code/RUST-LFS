@@ -1,0 +1,321 @@
+<meta charset="utf-8">
+<title>Seal Linux 1.0</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Real screenshots of Seal Linux 1.0, from writing the USB stick to running Windows programs.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: a field guide in screenshot order. Hero = the real desktop; then the install as a
+   numbered sequence (it is one), then galleries by area. Dark-first like the OS itself. */
+:root {
+  --bg: #0b1220;          /* SealArctic night */
+  --surface: #111a2c;
+  --raise: #17233a;
+  --fg: #e6eef8;
+  --muted: #93a4bd;
+  --line: #24324c;
+  --ice: #7dd3fc;         /* the seal's highlight */
+  --cyan: #38bdf8;
+  --ok: #4ade80;
+  --term: #05080f;
+  --sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #f3f7fc; --surface: #ffffff; --raise: #e9f0f8; --fg: #0d1626; --muted: #4c5d76;
+    --line: #d3deec; --ice: #0369a1; --cyan: #0284c7; --ok: #15803d; --term: #0b1220;
+    color-scheme: light;
+  }
+}
+:root[data-theme="light"] {
+  --bg: #f3f7fc; --surface: #ffffff; --raise: #e9f0f8; --fg: #0d1626; --muted: #4c5d76;
+  --line: #d3deec; --ice: #0369a1; --cyan: #0284c7; --ok: #15803d; --term: #0b1220;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg); font-family: var(--sans);
+  font-size: 16px; line-height: 1.6;
+}
+.wrap {
+  max-width: 1180px; margin: 0 auto;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+h1, h2, h3 { text-wrap: balance; line-height: 1.15; margin: 0; }
+p { margin: 0; }
+a { color: var(--ice); }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; border-radius: 6px; }
+code, .mono { font-family: var(--mono); font-size: 0.88em; }
+
+/* Hero */
+.hero { padding-block: 56px 32px; }
+.hero-head { display: grid; grid-template-columns: auto 1fr; gap: 20px; align-items: center; }
+.hero-head img { width: 76px; height: 76px; border-radius: 50%; background: #f8fafc; padding: 8px; }
+.hero h1 { font-size: clamp(2.2rem, 6vw, 3.6rem); font-weight: 800; letter-spacing: -0.03em; }
+.hero .lede { color: var(--muted); font-size: 1.15rem; max-width: 62ch; margin-top: 18px; }
+.specs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; padding: 0; list-style: none; }
+.specs li {
+  font-family: var(--mono); font-size: 0.8rem; color: var(--fg);
+  background: var(--raise); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px;
+}
+.hero-shot { margin-top: 32px; }
+
+/* Screenshots */
+.shot { margin: 0; display: grid; gap: 10px; min-width: 0; }
+.shot button {
+  all: unset; cursor: zoom-in; display: block; border-radius: 10px; overflow: hidden;
+  border: 1px solid var(--line); background: var(--term);
+  box-shadow: 0 18px 50px -24px rgb(0 0 0 / 0.6);
+}
+.shot img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 10; }
+.shot figcaption { color: var(--muted); font-size: 0.92rem; max-width: 70ch; }
+.shot figcaption b { color: var(--fg); font-weight: 600; }
+
+section { padding-block: 48px; border-top: 1px solid var(--line); }
+.sec-head { display: grid; gap: 10px; margin-bottom: 28px; max-width: 70ch; }
+.eyebrow { font-family: var(--mono); font-size: 0.78rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ice); }
+.sec-head h2 { font-size: clamp(1.6rem, 3.6vw, 2.2rem); font-weight: 800; letter-spacing: -0.02em; }
+.sec-head p { color: var(--muted); }
+
+.grid { display: grid; gap: 28px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 760px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* The install is a real sequence: numbered steps */
+.steps { list-style: none; padding: 0; margin: 0; display: grid; gap: 40px; counter-reset: step; }
+.step { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 28px; align-items: start; }
+.step-text { display: grid; gap: 10px; align-content: start; padding-top: 6px; }
+.step-text h3 { font-size: 1.25rem; font-weight: 600; display: flex; gap: 12px; align-items: baseline; }
+.step-text h3::before {
+  counter-increment: step; content: counter(step);
+  font-family: var(--mono); font-size: 0.85rem; color: var(--bg); background: var(--ice);
+  border-radius: 999px; min-width: 1.8em; height: 1.8em; display: inline-grid; place-items: center;
+}
+.step-text p { color: var(--muted); }
+@media (max-width: 760px) { .step { grid-template-columns: minmax(0, 1fr); gap: 14px; } }
+
+/* sealflash on Windows: a real console transcript */
+.term {
+  background: var(--term); color: #d7e3f4; border: 1px solid var(--line); border-radius: 10px;
+  font-family: var(--mono); font-size: 0.8rem; line-height: 1.55; padding: 16px 18px;
+  overflow-x: auto; white-space: pre; margin: 0;
+}
+.term .dim { color: #7f91ab; }
+.term .hi { color: #7dd3fc; }
+.term .ok { color: #4ade80; }
+
+.route { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 28px; }
+.route div { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+.route b { display: block; font-size: 0.95rem; }
+.route span { color: var(--muted); font-size: 0.88rem; }
+@media (max-width: 760px) { .route { grid-template-columns: minmax(0, 1fr); } }
+
+footer { border-top: 1px solid var(--line); padding-block: 32px 48px; color: var(--muted); font-size: 0.9rem; }
+footer .wrap { display: grid; gap: 8px; }
+
+/* Full-size viewer */
+dialog {
+  border: 0; padding: 0; background: transparent; max-width: min(96vw, 1400px); width: 100%;
+}
+dialog::backdrop { background: rgb(3 6 12 / 0.86); }
+dialog img { width: 100%; height: auto; border-radius: 8px; display: block; }
+dialog p { color: #e6eef8; text-align: center; margin-top: 10px; font-size: 0.95rem; }
+dialog button {
+  position: absolute; top: 8px; right: 8px; font: 600 0.9rem var(--sans); color: #0b1220;
+  background: #e6eef8; border: 0; border-radius: 999px; padding: 6px 14px; cursor: pointer;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .shot button { transition: transform 0.18s ease, box-shadow 0.18s ease; }
+  .shot button:hover { transform: translateY(-2px); box-shadow: 0 22px 60px -22px rgb(0 0 0 / 0.7); }
+}
+</style>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="hero-head">
+      <img src="screens/seal-logo.png" alt="The Seal Linux logo: a seal">
+      <h1>Seal Linux 1.0</h1>
+    </div>
+    <p class="lede">A Linux desktop for people coming from Windows: KDE Plasma 6, an app store with Debian and Flathub apps, Google Chrome, and Windows programs that open with a double-click. Everything below is a real screenshot from one fresh install.</p>
+    <ul class="specs">
+      <li>Debian 13 base</li>
+      <li>Linux 6.12</li>
+      <li>KDE Plasma 6 · Wayland</li>
+      <li>Rust tools</li>
+      <li>.exe via peloader + Wine 10</li>
+      <li>602 LiberNT DLLs</li>
+      <li>BIOS + UEFI</li>
+    </ul>
+    <figure class="shot hero-shot">
+      <button type="button" data-full="screens/10-desktop.jpg" aria-label="View the desktop full size">
+        <img src="screens/10-desktop.jpg" width="1280" height="800" alt="The Seal Linux desktop: top bar with the seal menu button and clock, Arctic crystal wallpaper, and a dock with the Seal menu, Chrome, Dolphin, Konsole, Seal Store, System Settings, Spectacle and Trash.">
+      </button>
+      <figcaption><b>The desktop right after the first login.</b> The seal opens the app menu; the dock holds Chrome, files, the terminal, the Seal Store and System Settings.</figcaption>
+    </figure>
+  </div>
+</header>
+
+<main>
+  <section id="install">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="eyebrow">From USB stick to desktop</span>
+        <h2>Install in six questions</h2>
+        <p>The installer ISO is 502 MiB. It boots to a terminal, asks six questions, then downloads the desktop, the store, Chrome and Windows support.</p>
+      </div>
+      <ol class="steps">
+        <li class="step">
+          <div class="step-text">
+            <h3>Write the USB stick on Windows</h3>
+            <p><code>sealflash.exe</code> finds the ISO and the USB sticks by itself, erases only the stick you pick, writes the partition table last so Windows can't interrupt the write, and reads every byte back to check it.</p>
+          </div>
+          <pre class="term" aria-label="sealflash wizard on Windows"><span class="hi">==============================================================
+  SEALFLASH 0.1.0 - Seal Linux Bootable USB Creator
+==============================================================</span>
+
+Images found:
+  1) Downloads\Seal Linux USB\seal-linux-installer.iso  (502 MiB)
+  2) Downloads\seal-linux-1.0-modern-universal-x86_64.iso  (3547 MiB)
+  3) Downloads\seal-linux-1.0-lfs-x86_64.iso  (3367 MiB)
+Pick a number (Enter = 1, the newest), or type/drag another file's path:
+
+Removable USB drives:
+  1) \\.\PhysicalDrive1     29.8 GiB  SanDisk Cruzer Glide
+Select drive number (or enter path): <span class="dim">_</span>
+
+<span class="dim"># the write and check, as run on a test image:</span>
+==> [sealflash] Flashing image...
+  [############################] 100.0%  9.0 / 9.0 MiB  (182.3 MiB/s)
+==> [sealflash] Flushing buffers (sync)...
+  Source SHA-256: e3985c2ac723fb6ba7b4c67e9d179a1ca96135029d011dfffd2123cf7220313a
+  USB    SHA-256: e3985c2ac723fb6ba7b4c67e9d179a1ca96135029d011dfffd2123cf7220313a
+<span class="ok">==> [sealflash] VERIFIED OK! Bootable USB is ready.</span></pre>
+        </li>
+        <li class="step">
+          <div class="step-text">
+            <h3>Boot it</h3>
+            <p>One normal entry and a safe-graphics entry for awkward graphics cards. No splash screen hides what's happening.</p>
+          </div>
+          <figure class="shot"><button type="button" data-full="screens/01-grub-boot-menu.jpg" aria-label="View the ISO boot menu full size"><img src="screens/01-grub-boot-menu.jpg" width="1280" height="800" loading="lazy" alt="GRUB menu with two entries: Seal Linux 1.0 Installer, and Seal Linux 1.0 Installer (safe graphics)."></button></figure>
+        </li>
+        <li class="step">
+          <div class="step-text">
+            <h3>A terminal that tells you what to type</h3>
+            <p>The live system logs in by itself, checks the internet and says the one word that matters: <code>sealinstall</code>. No Wi-Fi yet? <code>nmtui</code> is listed right there.</p>
+          </div>
+          <figure class="shot"><button type="button" data-full="screens/02-live-terminal.jpg" aria-label="View the live terminal full size"><img src="screens/02-live-terminal.jpg" width="1280" height="800" loading="lazy" alt="The live terminal: an ASCII seal, a welcome message, the commands sealinstall, nmtui and /help, and 'Internet: connected. Type sealinstall to begin.'"></button></figure>
+        </li>
+        <li class="step">
+          <div class="step-text">
+            <h3>Pick the disk</h3>
+            <p>It says plainly what gets erased. Press <code>a</code> instead to install next to Windows in a partition.</p>
+          </div>
+          <figure class="shot"><button type="button" data-full="screens/03-sealinstall-disk.jpg" aria-label="View the disk question full size"><img src="screens/03-sealinstall-disk.jpg" width="1280" height="800" loading="lazy" alt="sealinstall step 2 of 6, Where to install: one 60G disk listed, a warning that everything on it is erased, and an advanced dual-boot option."></button></figure>
+        </li>
+        <li class="step">
+          <div class="step-text">
+            <h3>Check the summary, type yes</h3>
+            <p>Name, account, time zone, keyboard, desktop and Chrome, then one screen that repeats every choice. Nothing on the disk changes until you type <code>yes</code>.</p>
+          </div>
+          <figure class="shot"><button type="button" data-full="screens/05-sealinstall-summary.jpg" aria-label="View the summary full size"><img src="screens/05-sealinstall-summary.jpg" width="1280" height="800" loading="lazy" alt="sealinstall with all six steps answered and the Ready to install summary: whole disk /dev/sda, computer seal-linux, user alex, America/New_York, Seal Desktop, downloads, boots on UEFI and BIOS."></button></figure>
+        </li>
+        <li class="step">
+          <div class="step-text">
+            <h3>It downloads the rest</h3>
+            <p>KDE Plasma, the Seal Store, Chrome, Wine 10 with 32-bit support and the 602 LiberNT DLLs, then GRUB for both BIOS and UEFI. This install took about fifteen minutes.</p>
+          </div>
+          <figure class="shot"><button type="button" data-full="screens/07-install-finished.jpg" aria-label="View the finished install full size"><img src="screens/07-install-finished.jpg" width="1280" height="800" loading="lazy" alt="End of the install log: Wine installed, LiberNT DLLs installed (602), Seal desktop setup finished, boot loader installed for i386-pc and x86_64-efi, and 'Seal Linux is installed.'"></button></figure>
+        </li>
+        <li class="step">
+          <div class="step-text">
+            <h3>Log in</h3>
+            <p>The Plasma login screen with the Arctic wallpaper, on Wayland.</p>
+          </div>
+          <figure class="shot"><button type="button" data-full="screens/09-login.jpg" aria-label="View the login screen full size"><img src="screens/09-login.jpg" width="1280" height="800" loading="lazy" alt="The login screen: clock, date Friday 27 November 2026, the user alex and a password box, with Sleep, Restart, Shut Down and Other buttons."></button></figure>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <section id="desktop">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="eyebrow">Everyday use</span>
+        <h2>The desktop and its tools</h2>
+        <p>Plasma 6, trimmed so it stays quick: no blur by default, no file indexer, compressed swap in RAM.</p>
+      </div>
+      <div class="grid">
+        <figure class="shot"><button type="button" data-full="screens/17-app-menu.jpg" aria-label="View the app menu full size"><img src="screens/17-app-menu.jpg" width="1280" height="800" loading="lazy" alt="The app menu open from the seal button, with favourites Discover, Dolphin, System Settings and Google Chrome."></button>
+          <figcaption><b>App menu.</b> Opens from the seal or the Windows key.</figcaption></figure>
+        <figure class="shot"><button type="button" data-full="screens/15-seal-store.jpg" aria-label="View the Seal Store full size"><img src="screens/15-seal-store.jpg" width="1280" height="800" loading="lazy" alt="The Seal Store window showing Most Popular apps (VLC, Steam, GIMP, Video Downloader, Wine, Chromium) and Editor's Choice."></button>
+          <figcaption><b>Seal Store.</b> Debian packages and Flathub in one window. From a terminal: <code>install vlc</code>.</figcaption></figure>
+        <figure class="shot"><button type="button" data-full="screens/11-konsole-sealfetch.jpg" aria-label="View sealfetch full size"><img src="screens/11-konsole-sealfetch.jpg" width="1280" height="800" loading="lazy" alt="Konsole running sealfetch: a pixel seal next to system details such as kernel 6.12.118, KDE Plasma 6 on Wayland, the theme and fonts, and 5.9 GB memory with 2.9 GB compressed swap."></button>
+          <figcaption><b>sealfetch.</b> The system at a glance, with the seal drawn in colour.</figcaption></figure>
+        <figure class="shot"><button type="button" data-full="screens/12-help.jpg" aria-label="View /help full size"><img src="screens/12-help.jpg" width="1280" height="800" loading="lazy" alt="The /help command listing every Seal command grouped as apps, Windows programs, settings and system, each with a one-line explanation."></button>
+          <figcaption><b>/help.</b> Every Seal command and what it does. <code>/help windows</code> shows just one topic.</figcaption></figure>
+        <figure class="shot"><button type="button" data-full="screens/16-system-settings.jpg" aria-label="View System Settings full size"><img src="screens/16-system-settings.jpg" width="1280" height="800" loading="lazy" alt="KDE System Settings on the Quick Settings page with theme, animation speed and click behaviour options."></button>
+          <figcaption><b>System Settings.</b> KDE's own settings app; <code>seal-settings</code> covers the same ground from a terminal.</figcaption></figure>
+        <figure class="shot"><button type="button" data-full="screens/18-sealboot.jpg" aria-label="View sealboot full size"><img src="screens/18-sealboot.jpg" width="1280" height="800" loading="lazy" alt="sealboot, the Rust UEFI boot menu: entries for Seal Linux, recovery console, Windows Boot Manager, Reboot and Power Off, a countdown, and the seal logo on a white disc."></button>
+          <figcaption><b>sealboot.</b> An optional boot menu written in Rust that runs before any OS; installs use GRUB by default.</figcaption></figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="windows">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="eyebrow">Windows programs</span>
+        <h2>Double-click an .exe and it opens</h2>
+        <p>Every Windows file goes through <code>seal-run-exe</code>, which picks the engine.</p>
+      </div>
+      <div class="route">
+        <div><b>1 · peloader first</b><span>Seal's own loader and Windows API in Rust, with the LiberNT DLLs. 64-bit programs.</span></div>
+        <div><b>2 · Wine when needed</b><span>32-bit programs, .msi installers, and programs using functions peloader doesn't have yet.</span></div>
+        <div><b>3 · Ask before guessing</b><span><code>peloader --check app.exe</code> lists what a program needs that peloader lacks.</span></div>
+      </div>
+      <div class="grid">
+        <figure class="shot"><button type="button" data-full="screens/13-windows-peloader.jpg" aria-label="View BusyBox on peloader full size"><img src="screens/13-windows-peloader.jpg" width="1280" height="800" loading="lazy" alt="Konsole: peloader --check reports 34 imported functions not provided, then busybox64.exe prints a hello message, reports Windows_NT 10.0 from uname, and computes the SHA-256 of putty.exe."></button>
+          <figcaption><b>BusyBox for Windows on peloader.</b> <code>--check</code> found 34 functions peloader doesn't have yet; the program runs anyway because it never calls them.</figcaption></figure>
+        <figure class="shot"><button type="button" data-full="screens/14-windows-wine-putty.jpg" aria-label="View PuTTY under Wine full size"><img src="screens/14-windows-wine-putty.jpg" width="1280" height="800" loading="lazy" alt="The PuTTY Configuration window open on the Seal desktop over the Konsole window, launched with seal-run-exe putty.exe."></button>
+          <figcaption><b>PuTTY in Wine.</b> A window program whose functions peloader can't cover yet, so <code>seal-run-exe</code> hands it to Wine. The first run sets Wine up once.</figcaption></figure>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>All screenshots: one fresh install from <code>seal-linux-installer.iso</code> on 27 November 2026, in a QEMU/KVM virtual machine at 1280×800. The sealflash transcript is from Windows 11 (paths shortened).</p>
+    <p>Source: <a href="https://github.com/fguy06790-code/RUST-LFS" rel="noopener">github.com/fguy06790-code/RUST-LFS</a></p>
+  </div>
+</footer>
+
+<dialog id="viewer" aria-label="Screenshot, full size">
+  <button type="button" id="viewer-close">Close</button>
+  <img id="viewer-img" alt="">
+  <p id="viewer-cap"></p>
+</dialog>
+
+<script>
+(() => {
+  const dlg = document.getElementById("viewer");
+  const img = document.getElementById("viewer-img");
+  const cap = document.getElementById("viewer-cap");
+  document.querySelectorAll(".shot button[data-full]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const thumb = btn.querySelector("img");
+      img.src = btn.dataset.full;
+      img.alt = thumb ? thumb.alt : "";
+      const fc = btn.closest("figure").querySelector("figcaption");
+      cap.textContent = fc ? fc.textContent : (thumb ? thumb.alt : "");
+      if (typeof dlg.showModal === "function") dlg.showModal();
+    });
+  });
+  document.getElementById("viewer-close").addEventListener("click", () => dlg.close());
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+})();
+</script>
