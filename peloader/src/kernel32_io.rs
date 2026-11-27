@@ -18,8 +18,8 @@ use crate::kernel32::{
     ERROR_PATH_NOT_FOUND,
 };
 use crate::winpath::{
-    self, ansi_ptr_to_string, copy_out_ansi, copy_out_wide, quote_arg, split_command_line, unix_to_win,
-    wide_ptr_to_string, win_to_unix,
+    self, ansi_ptr_to_string, copy_out_ansi, copy_out_wide, quote_arg, split_command_line,
+    unix_to_win, wide_ptr_to_string, win_to_unix,
 };
 use crate::{loader, nt, sys};
 
@@ -119,7 +119,9 @@ pub fn read_handle(h: usize, buf: &mut [u8]) -> Result<usize, u32> {
 
 fn seek_handle(h: usize, pos: SeekFrom) -> Result<u64, u32> {
     match io_target(h) {
-        Some(Target::Fd(fd)) => with_fd_file(fd, |mut f| f.seek(pos)).map_err(|e| io_error_code(&e)),
+        Some(Target::Fd(fd)) => {
+            with_fd_file(fd, |mut f| f.seek(pos)).map_err(|e| io_error_code(&e))
+        }
         Some(Target::File(f)) => (&*f).seek(pos).map_err(|e| io_error_code(&e)),
         Some(Target::Null) => Ok(0),
         None => Err(ERROR_INVALID_HANDLE),
@@ -165,12 +167,22 @@ extern "win64" fn set_std_handle(n: u32, h: usize) -> i32 {
     1
 }
 
-extern "win64" fn write_file(h: usize, buf: *const u8, len: u32, written: *mut u32, _ov: *mut c_void) -> i32 {
+extern "win64" fn write_file(
+    h: usize,
+    buf: *const u8,
+    len: u32,
+    written: *mut u32,
+    _ov: *mut c_void,
+) -> i32 {
     unsafe { put(written, 0) };
     if buf.is_null() && len > 0 {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
-    let data = if len == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(buf, len as usize) } };
+    let data = if len == 0 {
+        &[][..]
+    } else {
+        unsafe { core::slice::from_raw_parts(buf, len as usize) }
+    };
     match write_handle(h, data) {
         Ok(n) => {
             unsafe { put(written, n as u32) };
@@ -180,7 +192,13 @@ extern "win64" fn write_file(h: usize, buf: *const u8, len: u32, written: *mut u
     }
 }
 
-extern "win64" fn read_file(h: usize, buf: *mut u8, len: u32, read: *mut u32, _ov: *mut c_void) -> i32 {
+extern "win64" fn read_file(
+    h: usize,
+    buf: *mut u8,
+    len: u32,
+    read: *mut u32,
+    _ov: *mut c_void,
+) -> i32 {
     unsafe { put(read, 0) };
     if buf.is_null() && len > 0 {
         return fail(ERROR_INVALID_PARAMETER, 0);
@@ -227,7 +245,15 @@ extern "win64" fn close_handle(h: usize) -> i32 {
     }
 }
 
-extern "win64" fn duplicate_handle(_sp: usize, h: usize, _dp: usize, out: *mut usize, _access: u32, _inherit: i32, options: u32) -> i32 {
+extern "win64" fn duplicate_handle(
+    _sp: usize,
+    h: usize,
+    _dp: usize,
+    out: *mut usize,
+    _access: u32,
+    _inherit: i32,
+    options: u32,
+) -> i32 {
     let src = if h == handles::CURRENT_PROCESS || h == handles::CURRENT_THREAD {
         unsafe { put(out, h) };
         return 1;
@@ -360,21 +386,43 @@ fn create_file(path: String, access: u32, disposition: u32, flags: u32) -> usize
     }
 }
 
-extern "win64" fn create_file_a(name: *const c_char, access: u32, _share: u32, _sa: *mut c_void, disp: u32, flags: u32, _tmpl: usize) -> usize {
+extern "win64" fn create_file_a(
+    name: *const c_char,
+    access: u32,
+    _share: u32,
+    _sa: *mut c_void,
+    disp: u32,
+    flags: u32,
+    _tmpl: usize,
+) -> usize {
     if name.is_null() {
         return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE);
     }
     create_file(unsafe { ansi_ptr_to_string(name) }, access, disp, flags)
 }
 
-extern "win64" fn create_file_w(name: *const u16, access: u32, _share: u32, _sa: *mut c_void, disp: u32, flags: u32, _tmpl: usize) -> usize {
+extern "win64" fn create_file_w(
+    name: *const u16,
+    access: u32,
+    _share: u32,
+    _sa: *mut c_void,
+    disp: u32,
+    flags: u32,
+    _tmpl: usize,
+) -> usize {
     if name.is_null() {
         return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE);
     }
     create_file(unsafe { wide_ptr_to_string(name) }, access, disp, flags)
 }
 
-extern "win64" fn create_file2(name: *const u16, access: u32, _share: u32, disp: u32, _params: *mut c_void) -> usize {
+extern "win64" fn create_file2(
+    name: *const u16,
+    access: u32,
+    _share: u32,
+    disp: u32,
+    _params: *mut c_void,
+) -> usize {
     create_file_w(name, access, 0, core::ptr::null_mut(), disp, 0, 0)
 }
 
@@ -467,11 +515,18 @@ extern "win64" fn flush_file_buffers(h: usize) -> i32 {
 }
 
 fn attributes_of(path: &Path, m: &fs::Metadata) -> u32 {
-    let mut a = if m.is_dir() { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_ARCHIVE };
+    let mut a = if m.is_dir() {
+        FILE_ATTRIBUTE_DIRECTORY
+    } else {
+        FILE_ATTRIBUTE_ARCHIVE
+    };
     if m.permissions().mode() & 0o200 == 0 {
         a |= FILE_ATTRIBUTE_READONLY;
     }
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     if name.starts_with('.') && name != "." && name != ".." {
         a |= FILE_ATTRIBUTE_HIDDEN;
     }
@@ -492,7 +547,14 @@ extern "win64" fn get_file_information_by_handle(h: usize, info: *mut u8) -> i32
     };
     let (c, a, w) = times_of(&m);
     unsafe {
-        put(info as *mut u32, if m.is_dir() { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_ARCHIVE });
+        put(
+            info as *mut u32,
+            if m.is_dir() {
+                FILE_ATTRIBUTE_DIRECTORY
+            } else {
+                FILE_ATTRIBUTE_ARCHIVE
+            },
+        );
         put(info.add(4) as *mut u64, c);
         put(info.add(12) as *mut u64, a);
         put(info.add(20) as *mut u64, w);
@@ -506,7 +568,12 @@ extern "win64" fn get_file_information_by_handle(h: usize, info: *mut u8) -> i32
     1
 }
 
-extern "win64" fn get_file_information_by_handle_ex(h: usize, class: u32, buf: *mut u8, size: u32) -> i32 {
+extern "win64" fn get_file_information_by_handle_ex(
+    h: usize,
+    class: u32,
+    buf: *mut u8,
+    size: u32,
+) -> i32 {
     let m = match metadata_handle(h) {
         Ok(m) => m,
         Err(e) => return fail(e, 0),
@@ -519,7 +586,14 @@ extern "win64" fn get_file_information_by_handle_ex(h: usize, class: u32, buf: *
                 put(buf.add(8) as *mut u64, a);
                 put(buf.add(16) as *mut u64, w);
                 put(buf.add(24) as *mut u64, w);
-                put(buf.add(32) as *mut u32, if m.is_dir() { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_ARCHIVE });
+                put(
+                    buf.add(32) as *mut u32,
+                    if m.is_dir() {
+                        FILE_ATTRIBUTE_DIRECTORY
+                    } else {
+                        FILE_ATTRIBUTE_ARCHIVE
+                    },
+                );
                 1
             }
             1 if size >= 24 => {
@@ -535,7 +609,12 @@ extern "win64" fn get_file_information_by_handle_ex(h: usize, class: u32, buf: *
     }
 }
 
-extern "win64" fn set_file_information_by_handle(h: usize, class: u32, buf: *const u8, _size: u32) -> i32 {
+extern "win64" fn set_file_information_by_handle(
+    h: usize,
+    class: u32,
+    buf: *const u8,
+    _size: u32,
+) -> i32 {
     match class {
         4 => {
             // FileDispositionInfo: delete when closed
@@ -636,7 +715,11 @@ fn set_attributes(path: String, attrs: u32) -> i32 {
         Ok(m) => {
             let mut perm = m.permissions();
             let mode = perm.mode();
-            perm.set_mode(if attrs & FILE_ATTRIBUTE_READONLY != 0 { mode & !0o222 } else { mode | 0o200 });
+            perm.set_mode(if attrs & FILE_ATTRIBUTE_READONLY != 0 {
+                mode & !0o222
+            } else {
+                mode | 0o200
+            });
             let _ = fs::set_permissions(&unix, perm);
             1
         }
@@ -660,11 +743,15 @@ fn result_io(r: std::io::Result<()>) -> i32 {
 }
 
 extern "win64" fn delete_file_a(name: *const c_char) -> i32 {
-    result_io(fs::remove_file(win_to_unix(&unsafe { ansi_ptr_to_string(name) })))
+    result_io(fs::remove_file(win_to_unix(&unsafe {
+        ansi_ptr_to_string(name)
+    })))
 }
 
 extern "win64" fn delete_file_w(name: *const u16) -> i32 {
-    result_io(fs::remove_file(win_to_unix(&unsafe { wide_ptr_to_string(name) })))
+    result_io(fs::remove_file(win_to_unix(&unsafe {
+        wide_ptr_to_string(name)
+    })))
 }
 
 fn copy_file(src: String, dst: String, fail_if_exists: bool) -> i32 {
@@ -676,14 +763,29 @@ fn copy_file(src: String, dst: String, fail_if_exists: bool) -> i32 {
 }
 
 extern "win64" fn copy_file_a(src: *const c_char, dst: *const c_char, fail_if_exists: i32) -> i32 {
-    copy_file(unsafe { ansi_ptr_to_string(src) }, unsafe { ansi_ptr_to_string(dst) }, fail_if_exists != 0)
+    copy_file(
+        unsafe { ansi_ptr_to_string(src) },
+        unsafe { ansi_ptr_to_string(dst) },
+        fail_if_exists != 0,
+    )
 }
 
 extern "win64" fn copy_file_w(src: *const u16, dst: *const u16, fail_if_exists: i32) -> i32 {
-    copy_file(unsafe { wide_ptr_to_string(src) }, unsafe { wide_ptr_to_string(dst) }, fail_if_exists != 0)
+    copy_file(
+        unsafe { wide_ptr_to_string(src) },
+        unsafe { wide_ptr_to_string(dst) },
+        fail_if_exists != 0,
+    )
 }
 
-extern "win64" fn copy_file_ex_w(src: *const u16, dst: *const u16, _p: usize, _d: usize, _c: *mut i32, flags: u32) -> i32 {
+extern "win64" fn copy_file_ex_w(
+    src: *const u16,
+    dst: *const u16,
+    _p: usize,
+    _d: usize,
+    _c: *mut i32,
+    flags: u32,
+) -> i32 {
     copy_file_w(src, dst, (flags & 1) as i32)
 }
 
@@ -741,11 +843,15 @@ extern "win64" fn create_directory_w(name: *const u16, _sa: *mut c_void) -> i32 
 }
 
 extern "win64" fn remove_directory_a(name: *const c_char) -> i32 {
-    result_io(fs::remove_dir(win_to_unix(&unsafe { ansi_ptr_to_string(name) })))
+    result_io(fs::remove_dir(win_to_unix(&unsafe {
+        ansi_ptr_to_string(name)
+    })))
 }
 
 extern "win64" fn remove_directory_w(name: *const u16) -> i32 {
-    result_io(fs::remove_dir(win_to_unix(&unsafe { wide_ptr_to_string(name) })))
+    result_io(fs::remove_dir(win_to_unix(&unsafe {
+        wide_ptr_to_string(name)
+    })))
 }
 
 extern "win64" fn get_current_directory_a(len: u32, buf: *mut c_char) -> u32 {
@@ -805,23 +911,49 @@ pub fn full_path_name(name: &str) -> String {
     out
 }
 
-extern "win64" fn get_full_path_name_a(name: *const c_char, len: u32, buf: *mut c_char, file_part: *mut *mut c_char) -> u32 {
+extern "win64" fn get_full_path_name_a(
+    name: *const c_char,
+    len: u32,
+    buf: *mut c_char,
+    file_part: *mut *mut c_char,
+) -> u32 {
     let full = full_path_name(&unsafe { ansi_ptr_to_string(name) });
     let n = unsafe { copy_out_ansi(&full, buf, len) };
     if n < len && !file_part.is_null() {
         let idx = full.rfind('\\').map(|i| i + 1).unwrap_or(0);
-        unsafe { *file_part = if idx < full.len() { buf.add(idx) } else { core::ptr::null_mut() } };
+        unsafe {
+            *file_part = if idx < full.len() {
+                buf.add(idx)
+            } else {
+                core::ptr::null_mut()
+            }
+        };
     }
     n
 }
 
-extern "win64" fn get_full_path_name_w(name: *const u16, len: u32, buf: *mut u16, file_part: *mut *mut u16) -> u32 {
+extern "win64" fn get_full_path_name_w(
+    name: *const u16,
+    len: u32,
+    buf: *mut u16,
+    file_part: *mut *mut u16,
+) -> u32 {
     let full = full_path_name(&unsafe { wide_ptr_to_string(name) });
     let n = unsafe { copy_out_wide(&full, buf, len) };
     if n < len && !file_part.is_null() {
         let units: Vec<u16> = full.encode_utf16().collect();
-        let idx = units.iter().rposition(|c| *c == b'\\' as u16).map(|i| i + 1).unwrap_or(0);
-        unsafe { *file_part = if idx < units.len() { buf.add(idx) } else { core::ptr::null_mut() } };
+        let idx = units
+            .iter()
+            .rposition(|c| *c == b'\\' as u16)
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        unsafe {
+            *file_part = if idx < units.len() {
+                buf.add(idx)
+            } else {
+                core::ptr::null_mut()
+            }
+        };
     }
     n
 }
@@ -865,7 +997,12 @@ fn temp_file_name(dir: String, prefix: String, unique: u32) -> (String, u32) {
         }
         let name = format!("{}\\{}{:X}.tmp", dir, pre, n);
         let unix = win_to_unix(&name);
-        if OpenOptions::new().write(true).create_new(true).open(&unix).is_ok() {
+        if OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&unix)
+            .is_ok()
+        {
             return (name, n);
         }
     }
@@ -878,14 +1015,32 @@ fn kernel_tick() -> u32 {
         .unwrap_or(0)
 }
 
-extern "win64" fn get_temp_file_name_a(dir: *const c_char, prefix: *const c_char, unique: u32, out: *mut c_char) -> u32 {
-    let (name, n) = temp_file_name(unsafe { ansi_ptr_to_string(dir) }, unsafe { ansi_ptr_to_string(prefix) }, unique);
+extern "win64" fn get_temp_file_name_a(
+    dir: *const c_char,
+    prefix: *const c_char,
+    unique: u32,
+    out: *mut c_char,
+) -> u32 {
+    let (name, n) = temp_file_name(
+        unsafe { ansi_ptr_to_string(dir) },
+        unsafe { ansi_ptr_to_string(prefix) },
+        unique,
+    );
     unsafe { copy_out_ansi(&name, out, 260) };
     n
 }
 
-extern "win64" fn get_temp_file_name_w(dir: *const u16, prefix: *const u16, unique: u32, out: *mut u16) -> u32 {
-    let (name, n) = temp_file_name(unsafe { wide_ptr_to_string(dir) }, unsafe { wide_ptr_to_string(prefix) }, unique);
+extern "win64" fn get_temp_file_name_w(
+    dir: *const u16,
+    prefix: *const u16,
+    unique: u32,
+    out: *mut u16,
+) -> u32 {
+    let (name, n) = temp_file_name(
+        unsafe { wide_ptr_to_string(dir) },
+        unsafe { wide_ptr_to_string(prefix) },
+        unique,
+    );
     unsafe { copy_out_wide(&name, out, 260) };
     n
 }
@@ -897,7 +1052,9 @@ extern "win64" fn get_temp_file_name_w(dir: *const u16, prefix: *const u16, uniq
 fn wildcard_match(pat: &[char], name: &[char]) -> bool {
     match (pat.first(), name.first()) {
         (None, None) => true,
-        (Some('*'), _) => wildcard_match(&pat[1..], name) || (!name.is_empty() && wildcard_match(pat, &name[1..])),
+        (Some('*'), _) => {
+            wildcard_match(&pat[1..], name) || (!name.is_empty() && wildcard_match(pat, &name[1..]))
+        }
         (Some('?'), Some(_)) => wildcard_match(&pat[1..], &name[1..]),
         (Some(p), Some(n)) => p == n && wildcard_match(&pat[1..], &name[1..]),
         _ => false,
@@ -915,7 +1072,11 @@ fn find_entries(pattern: &str) -> Vec<(String, PathBuf)> {
     } else {
         win_to_unix(dir)
     };
-    let pat = if file_pat == "*.*" { "*".to_string() } else { file_pat.to_lowercase() };
+    let pat = if file_pat == "*.*" {
+        "*".to_string()
+    } else {
+        file_pat.to_lowercase()
+    };
     let pat_chars: Vec<char> = pat.chars().collect();
     let mut out = Vec::new();
     for special in [".", ".."] {
@@ -927,7 +1088,9 @@ fn find_entries(pattern: &str) -> Vec<(String, PathBuf)> {
         let mut names: Vec<(String, PathBuf)> = rd
             .flatten()
             .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
-            .filter(|(n, _)| wildcard_match(&pat_chars, &n.to_lowercase().chars().collect::<Vec<_>>()))
+            .filter(|(n, _)| {
+                wildcard_match(&pat_chars, &n.to_lowercase().chars().collect::<Vec<_>>())
+            })
             .collect();
         names.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
         out.extend(names);
@@ -944,7 +1107,14 @@ unsafe fn fill_find_data(p: *mut u8, name: &str, path: &Path, wide: bool) {
         if name == "." || name == ".." {
             attrs = FILE_ATTRIBUTE_DIRECTORY;
         }
-        put(p as *mut u32, if attrs == 0 { FILE_ATTRIBUTE_NORMAL } else { attrs });
+        put(
+            p as *mut u32,
+            if attrs == 0 {
+                FILE_ATTRIBUTE_NORMAL
+            } else {
+                attrs
+            },
+        );
         put(p.add(4) as *mut u64, c);
         put(p.add(12) as *mut u64, a);
         put(p.add(20) as *mut u64, w);
@@ -997,11 +1167,25 @@ extern "win64" fn find_first_file_w(pattern: *const u16, data: *mut u8) -> usize
     find_first(unsafe { wide_ptr_to_string(pattern) }, data, true)
 }
 
-extern "win64" fn find_first_file_ex_a(pattern: *const c_char, _lvl: u32, data: *mut u8, _op: u32, _f: *mut c_void, _fl: u32) -> usize {
+extern "win64" fn find_first_file_ex_a(
+    pattern: *const c_char,
+    _lvl: u32,
+    data: *mut u8,
+    _op: u32,
+    _f: *mut c_void,
+    _fl: u32,
+) -> usize {
     find_first_file_a(pattern, data)
 }
 
-extern "win64" fn find_first_file_ex_w(pattern: *const u16, _lvl: u32, data: *mut u8, _op: u32, _f: *mut c_void, _fl: u32) -> usize {
+extern "win64" fn find_first_file_ex_w(
+    pattern: *const u16,
+    _lvl: u32,
+    data: *mut u8,
+    _op: u32,
+    _f: *mut c_void,
+    _fl: u32,
+) -> usize {
     find_first_file_w(pattern, data)
 }
 
@@ -1054,15 +1238,22 @@ extern "win64" fn get_drive_type_w(root: *const u16) -> u32 {
 }
 
 fn mapped_drives() -> Vec<char> {
-    ('A'..='Z').filter(|c| winpath::drive_root(*c).is_some()).collect()
+    ('A'..='Z')
+        .filter(|c| winpath::drive_root(*c).is_some())
+        .collect()
 }
 
 extern "win64" fn get_logical_drives() -> u32 {
-    mapped_drives().iter().fold(0, |m, c| m | 1 << (*c as u32 - 'A' as u32))
+    mapped_drives()
+        .iter()
+        .fold(0, |m, c| m | 1 << (*c as u32 - 'A' as u32))
 }
 
 fn drive_strings() -> String {
-    mapped_drives().iter().map(|c| format!("{}:\\\0", c)).collect()
+    mapped_drives()
+        .iter()
+        .map(|c| format!("{}:\\\0", c))
+        .collect()
 }
 
 extern "win64" fn get_logical_drive_strings_a(len: u32, buf: *mut c_char) -> u32 {
@@ -1090,7 +1281,9 @@ extern "win64" fn get_logical_drive_strings_w(len: u32, buf: *mut u16) -> u32 {
 }
 
 fn disk_space(root: Option<String>) -> (u64, u64, u64) {
-    let unix = root.map(|r| win_to_unix(&r)).unwrap_or_else(|| PathBuf::from("."));
+    let unix = root
+        .map(|r| win_to_unix(&r))
+        .unwrap_or_else(|| PathBuf::from("."));
     let c = std::ffi::CString::new(unix.to_string_lossy().as_bytes()).unwrap_or_default();
     let mut st: sys::Statvfs = unsafe { core::mem::zeroed() };
     if unsafe { sys::statvfs(c.as_ptr(), &mut st) } != 0 {
@@ -1100,7 +1293,13 @@ fn disk_space(root: Option<String>) -> (u64, u64, u64) {
     (st.f_bavail * bs, st.f_blocks * bs, st.f_bfree * bs)
 }
 
-fn disk_free(root: Option<String>, spc: *mut u32, bps: *mut u32, free: *mut u32, total: *mut u32) -> i32 {
+fn disk_free(
+    root: Option<String>,
+    spc: *mut u32,
+    bps: *mut u32,
+    free: *mut u32,
+    total: *mut u32,
+) -> i32 {
     let (avail, tot, _) = disk_space(root);
     let cluster = 4096u64;
     unsafe {
@@ -1112,11 +1311,23 @@ fn disk_free(root: Option<String>, spc: *mut u32, bps: *mut u32, free: *mut u32,
     1
 }
 
-extern "win64" fn get_disk_free_space_a(root: *const c_char, spc: *mut u32, bps: *mut u32, f: *mut u32, t: *mut u32) -> i32 {
+extern "win64" fn get_disk_free_space_a(
+    root: *const c_char,
+    spc: *mut u32,
+    bps: *mut u32,
+    f: *mut u32,
+    t: *mut u32,
+) -> i32 {
     disk_free(opt_a(root), spc, bps, f, t)
 }
 
-extern "win64" fn get_disk_free_space_w(root: *const u16, spc: *mut u32, bps: *mut u32, f: *mut u32, t: *mut u32) -> i32 {
+extern "win64" fn get_disk_free_space_w(
+    root: *const u16,
+    spc: *mut u32,
+    bps: *mut u32,
+    f: *mut u32,
+    t: *mut u32,
+) -> i32 {
     disk_free(opt_w(root), spc, bps, f, t)
 }
 
@@ -1130,11 +1341,21 @@ fn disk_free_ex(root: Option<String>, avail: *mut u64, total: *mut u64, free: *m
     1
 }
 
-extern "win64" fn get_disk_free_space_ex_a(root: *const c_char, a: *mut u64, t: *mut u64, f: *mut u64) -> i32 {
+extern "win64" fn get_disk_free_space_ex_a(
+    root: *const c_char,
+    a: *mut u64,
+    t: *mut u64,
+    f: *mut u64,
+) -> i32 {
     disk_free_ex(opt_a(root), a, t, f)
 }
 
-extern "win64" fn get_disk_free_space_ex_w(root: *const u16, a: *mut u64, t: *mut u64, f: *mut u64) -> i32 {
+extern "win64" fn get_disk_free_space_ex_w(
+    root: *const u16,
+    a: *mut u64,
+    t: *mut u64,
+    f: *mut u64,
+) -> i32 {
     disk_free_ex(opt_w(root), a, t, f)
 }
 
@@ -1190,7 +1411,14 @@ extern "win64" fn lock_file(_h: usize, _a: u32, _b: u32, _c: u32, _d: u32) -> i3
     1
 }
 
-extern "win64" fn lock_file_ex(_h: usize, _f: u32, _r: u32, _l: u32, _hi: u32, _ov: *mut c_void) -> i32 {
+extern "win64" fn lock_file_ex(
+    _h: usize,
+    _f: u32,
+    _r: u32,
+    _l: u32,
+    _hi: u32,
+    _ov: *mut c_void,
+) -> i32 {
     1
 }
 
@@ -1221,7 +1449,13 @@ fn memfd(size: u64) -> Option<File> {
     Some(f)
 }
 
-fn create_file_mapping(file: usize, protect: u32, size_high: u32, size_low: u32, name: Option<String>) -> usize {
+fn create_file_mapping(
+    file: usize,
+    protect: u32,
+    size_high: u32,
+    size_low: u32,
+    name: Option<String>,
+) -> usize {
     let size = ((size_high as u64) << 32) | size_low as u64;
     if let Some(n) = name.as_ref().filter(|n| !n.is_empty()) {
         if let Some((f, s, p)) = named_mappings().lock().unwrap().get(n).cloned() {
@@ -1247,24 +1481,45 @@ fn create_file_mapping(file: usize, protect: u32, size_high: u32, size_low: u32,
         if size > cur && writable {
             let _ = f.set_len(size);
         }
-        let len = if size == 0 { cur } else { size.max(if writable { size } else { cur }) };
+        let len = if size == 0 {
+            cur
+        } else {
+            size.max(if writable { size } else { cur })
+        };
         if len == 0 {
             return fail(1006, 0); // ERROR_FILE_INVALID: empty file
         }
         (f, len)
     };
     if let Some(n) = name.filter(|n| !n.is_empty()) {
-        named_mappings().lock().unwrap().insert(n, (backing.clone(), len, protect));
+        named_mappings()
+            .lock()
+            .unwrap()
+            .insert(n, (backing.clone(), len, protect));
     }
     nt::set_last_error(0);
     handles::insert(Obj::Mapping(Some(backing), len, protect))
 }
 
-extern "win64" fn create_file_mapping_a(file: usize, _sa: *mut c_void, protect: u32, hi: u32, lo: u32, name: *const c_char) -> usize {
+extern "win64" fn create_file_mapping_a(
+    file: usize,
+    _sa: *mut c_void,
+    protect: u32,
+    hi: u32,
+    lo: u32,
+    name: *const c_char,
+) -> usize {
     create_file_mapping(file, protect, hi, lo, opt_a(name))
 }
 
-extern "win64" fn create_file_mapping_w(file: usize, _sa: *mut c_void, protect: u32, hi: u32, lo: u32, name: *const u16) -> usize {
+extern "win64" fn create_file_mapping_w(
+    file: usize,
+    _sa: *mut c_void,
+    protect: u32,
+    hi: u32,
+    lo: u32,
+    name: *const u16,
+) -> usize {
     create_file_mapping(file, protect, hi, lo, opt_w(name))
 }
 
@@ -1288,7 +1543,14 @@ const FILE_MAP_COPY: u32 = 0x1;
 const FILE_MAP_WRITE: u32 = 0x2;
 const FILE_MAP_EXECUTE: u32 = 0x20;
 
-fn map_view(mapping: usize, access: u32, off_hi: u32, off_lo: u32, size: usize, want: usize) -> *mut c_void {
+fn map_view(
+    mapping: usize,
+    access: u32,
+    off_hi: u32,
+    off_lo: u32,
+    size: usize,
+    want: usize,
+) -> *mut c_void {
     let info = handles::with(mapping, |o| match o {
         Obj::Mapping(Some(f), len, prot) => Some((f.clone(), *len, *prot)),
         _ => None,
@@ -1301,7 +1563,11 @@ fn map_view(mapping: usize, access: u32, off_hi: u32, off_lo: u32, size: usize, 
     if offset >= len {
         return fail(ERROR_INVALID_PARAMETER, core::ptr::null_mut());
     }
-    let view_len = if size == 0 { (len - offset) as usize } else { size };
+    let view_len = if size == 0 {
+        (len - offset) as usize
+    } else {
+        size
+    };
     let mut prot = sys::PROT_READ;
     if access & (FILE_MAP_WRITE | FILE_MAP_COPY) != 0 {
         prot |= sys::PROT_WRITE;
@@ -1309,8 +1575,21 @@ fn map_view(mapping: usize, access: u32, off_hi: u32, off_lo: u32, size: usize, 
     if access & FILE_MAP_EXECUTE != 0 {
         prot |= sys::PROT_EXEC;
     }
-    let flags = if access & FILE_MAP_COPY != 0 { sys::MAP_PRIVATE } else { 0x01 }; // MAP_SHARED
-    let p = unsafe { sys::mmap(want as *mut c_void, view_len, prot, flags, file.as_raw_fd(), offset as isize) };
+    let flags = if access & FILE_MAP_COPY != 0 {
+        sys::MAP_PRIVATE
+    } else {
+        0x01
+    }; // MAP_SHARED
+    let p = unsafe {
+        sys::mmap(
+            want as *mut c_void,
+            view_len,
+            prot,
+            flags,
+            file.as_raw_fd(),
+            offset as isize,
+        )
+    };
     if p == sys::map_failed() {
         return fail(ERROR_ACCESS_DENIED_CODE, core::ptr::null_mut());
     }
@@ -1320,11 +1599,24 @@ fn map_view(mapping: usize, access: u32, off_hi: u32, off_lo: u32, size: usize, 
 
 const ERROR_ACCESS_DENIED_CODE: u32 = 5;
 
-extern "win64" fn map_view_of_file(mapping: usize, access: u32, hi: u32, lo: u32, size: usize) -> *mut c_void {
+extern "win64" fn map_view_of_file(
+    mapping: usize,
+    access: u32,
+    hi: u32,
+    lo: u32,
+    size: usize,
+) -> *mut c_void {
     map_view(mapping, access, hi, lo, size, 0)
 }
 
-extern "win64" fn map_view_of_file_ex(mapping: usize, access: u32, hi: u32, lo: u32, size: usize, base: usize) -> *mut c_void {
+extern "win64" fn map_view_of_file_ex(
+    mapping: usize,
+    access: u32,
+    hi: u32,
+    lo: u32,
+    size: usize,
+    base: usize,
+) -> *mut c_void {
     map_view(mapping, access, hi, lo, size, base)
 }
 
@@ -1336,7 +1628,16 @@ extern "win64" fn unmap_view_of_file(base: *const c_void) -> i32 {
 }
 
 extern "win64" fn flush_view_of_file(base: *const c_void, len: usize) -> i32 {
-    let l = if len == 0 { views().lock().unwrap().get(&(base as usize)).copied().unwrap_or(0) } else { len };
+    let l = if len == 0 {
+        views()
+            .lock()
+            .unwrap()
+            .get(&(base as usize))
+            .copied()
+            .unwrap_or(0)
+    } else {
+        len
+    };
     (unsafe { sys::msync(base as *mut c_void, l, 4) } == 0) as i32 // MS_SYNC
 }
 
@@ -1344,7 +1645,12 @@ extern "win64" fn flush_view_of_file(base: *const c_void, len: usize) -> i32 {
 // Pipes
 // ---------------------------------------------------------------------------
 
-extern "win64" fn create_pipe(read: *mut usize, write: *mut usize, _sa: *mut c_void, _size: u32) -> i32 {
+extern "win64" fn create_pipe(
+    read: *mut usize,
+    write: *mut usize,
+    _sa: *mut c_void,
+    _size: u32,
+) -> i32 {
     let mut fds: [c_int; 2] = [0; 2];
     if unsafe { sys::pipe(fds.as_mut_ptr()) } != 0 {
         return fail(crate::kernel32::ERROR_NOT_ENOUGH_MEMORY, 0);
@@ -1358,7 +1664,14 @@ extern "win64" fn create_pipe(read: *mut usize, write: *mut usize, _sa: *mut c_v
     1
 }
 
-extern "win64" fn peek_named_pipe(h: usize, _buf: *mut u8, _size: u32, read: *mut u32, avail: *mut u32, left: *mut u32) -> i32 {
+extern "win64" fn peek_named_pipe(
+    h: usize,
+    _buf: *mut u8,
+    _size: u32,
+    read: *mut u32,
+    avail: *mut u32,
+    left: *mut u32,
+) -> i32 {
     let fd = match io_target(h) {
         Some(Target::Fd(fd)) => fd,
         Some(Target::File(f)) => f.as_raw_fd(),
@@ -1404,11 +1717,23 @@ extern "win64" fn verify_console_io_handle(h: usize) -> i32 {
     is_console(h).is_some() as i32
 }
 
-extern "win64" fn write_console_a(h: usize, buf: *const u8, len: u32, written: *mut u32, _r: *mut c_void) -> i32 {
+extern "win64" fn write_console_a(
+    h: usize,
+    buf: *const u8,
+    len: u32,
+    written: *mut u32,
+    _r: *mut c_void,
+) -> i32 {
     write_file(h, buf, len, written, core::ptr::null_mut())
 }
 
-extern "win64" fn write_console_w(h: usize, buf: *const u16, len: u32, written: *mut u32, _r: *mut c_void) -> i32 {
+extern "win64" fn write_console_w(
+    h: usize,
+    buf: *const u16,
+    len: u32,
+    written: *mut u32,
+    _r: *mut c_void,
+) -> i32 {
     if buf.is_null() {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
@@ -1441,7 +1766,13 @@ fn read_console_line(h: usize, max: usize) -> Result<Vec<u8>, u32> {
     Ok(line)
 }
 
-extern "win64" fn read_console_a(h: usize, buf: *mut u8, len: u32, read: *mut u32, _ctl: *mut c_void) -> i32 {
+extern "win64" fn read_console_a(
+    h: usize,
+    buf: *mut u8,
+    len: u32,
+    read: *mut u32,
+    _ctl: *mut c_void,
+) -> i32 {
     match read_console_line(h, len as usize) {
         Ok(line) => {
             let n = line.len().min(len as usize);
@@ -1455,7 +1786,13 @@ extern "win64" fn read_console_a(h: usize, buf: *mut u8, len: u32, read: *mut u3
     }
 }
 
-extern "win64" fn read_console_w(h: usize, buf: *mut u16, len: u32, read: *mut u32, _ctl: *mut c_void) -> i32 {
+extern "win64" fn read_console_w(
+    h: usize,
+    buf: *mut u16,
+    len: u32,
+    read: *mut u32,
+    _ctl: *mut c_void,
+) -> i32 {
     match read_console_line(h, len as usize) {
         Ok(line) => {
             let w: Vec<u16> = String::from_utf8_lossy(&line).encode_utf16().collect();
@@ -1536,7 +1873,11 @@ fn console_escape(h: usize, seq: &str) {
 }
 
 extern "win64" fn set_console_text_attribute(h: usize, attr: u16) -> i32 {
-    let rgb = |b: u16| -> u16 { (if b & 4 != 0 { 1 } else { 0 }) | (if b & 2 != 0 { 2 } else { 0 }) | (if b & 1 != 0 { 4 } else { 0 }) };
+    let rgb = |b: u16| -> u16 {
+        (if b & 4 != 0 { 1 } else { 0 })
+            | (if b & 2 != 0 { 2 } else { 0 })
+            | (if b & 1 != 0 { 4 } else { 0 })
+    };
     let fg = rgb(attr & 7) + if attr & 8 != 0 { 90 } else { 30 };
     let bg = rgb((attr >> 4) & 7) + if attr & 0x80 != 0 { 100 } else { 40 };
     console_escape(h, &format!("\x1b[0;{};{}m", fg, bg));
@@ -1550,7 +1891,13 @@ extern "win64" fn set_console_cursor_position(h: usize, coord: u32) -> i32 {
     1
 }
 
-extern "win64" fn fill_console_output_character(h: usize, ch: u16, len: u32, coord: u32, written: *mut u32) -> i32 {
+extern "win64" fn fill_console_output_character(
+    h: usize,
+    ch: u16,
+    len: u32,
+    coord: u32,
+    written: *mut u32,
+) -> i32 {
     let (cols, rows) = console_size();
     if ch == b' ' as u16 && coord == 0 && len >= cols as u32 * rows as u32 {
         console_escape(h, "\x1b[2J\x1b[H");
@@ -1559,18 +1906,30 @@ extern "win64" fn fill_console_output_character(h: usize, ch: u16, len: u32, coo
     1
 }
 
-extern "win64" fn fill_console_output_attribute(_h: usize, _attr: u16, len: u32, _coord: u32, written: *mut u32) -> i32 {
+extern "win64" fn fill_console_output_attribute(
+    _h: usize,
+    _attr: u16,
+    len: u32,
+    _coord: u32,
+    written: *mut u32,
+) -> i32 {
     unsafe { put(written, len) };
     1
 }
 
 extern "win64" fn set_console_title_a(title: *const c_char) -> i32 {
-    console_escape(handles::std_handle(1), &format!("\x1b]0;{}\x07", unsafe { ansi_ptr_to_string(title) }));
+    console_escape(
+        handles::std_handle(1),
+        &format!("\x1b]0;{}\x07", unsafe { ansi_ptr_to_string(title) }),
+    );
     1
 }
 
 extern "win64" fn set_console_title_w(title: *const u16) -> i32 {
-    console_escape(handles::std_handle(1), &format!("\x1b]0;{}\x07", unsafe { wide_ptr_to_string(title) }));
+    console_escape(
+        handles::std_handle(1),
+        &format!("\x1b]0;{}\x07", unsafe { wide_ptr_to_string(title) }),
+    );
     1
 }
 
@@ -1701,14 +2060,27 @@ fn create_process(
     si: *const u8,
     pi: *mut u8,
 ) -> i32 {
-    let line = cmdline.clone().filter(|c| !c.trim().is_empty()).or_else(|| app.clone()).unwrap_or_default();
+    let line = cmdline
+        .clone()
+        .filter(|c| !c.trim().is_empty())
+        .or_else(|| app.clone())
+        .unwrap_or_default();
     let args = split_command_line(&line);
-    let program = app.clone().unwrap_or_else(|| args.first().cloned().unwrap_or_default());
+    let program = app
+        .clone()
+        .unwrap_or_else(|| args.first().cloned().unwrap_or_default());
     if program.is_empty() {
         return fail(ERROR_FILE_NOT_FOUND, 0);
     }
-    let base = program.rsplit(['\\', '/']).next().unwrap_or(&program).to_ascii_lowercase();
-    let mut cmd = if (base == "cmd" || base == "cmd.exe") && args.len() >= 2 && args[1].eq_ignore_ascii_case("/c") {
+    let base = program
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(&program)
+        .to_ascii_lowercase();
+    let mut cmd = if (base == "cmd" || base == "cmd.exe")
+        && args.len() >= 2
+        && args[1].eq_ignore_ascii_case("/c")
+    {
         // cmd.exe /c ... runs through the Linux shell.
         let mut c = Command::new("/bin/sh");
         c.arg("-c").arg(args[2..].join(" "));
@@ -1719,7 +2091,8 @@ fn create_process(
             return fail(ERROR_FILE_NOT_FOUND, 0);
         };
         let mut c = if is_pe_file(&exe) {
-            let mut c = Command::new(std::env::current_exe().unwrap_or_else(|_| PathBuf::from("peloader")));
+            let mut c =
+                Command::new(std::env::current_exe().unwrap_or_else(|_| PathBuf::from("peloader")));
             c.arg("--").arg(&exe);
             c
         } else {
@@ -1738,7 +2111,8 @@ fn create_process(
     if !si.is_null() {
         let si_flags = unsafe { core::ptr::read_unaligned(si.add(60) as *const u32) };
         if si_flags & 0x100 != 0 {
-            let get = |off: usize| unsafe { core::ptr::read_unaligned(si.add(off) as *const usize) };
+            let get =
+                |off: usize| unsafe { core::ptr::read_unaligned(si.add(off) as *const usize) };
             cmd.stdin(stdio_for(get(80)));
             cmd.stdout(stdio_for(get(88)));
             cmd.stderr(stdio_for(get(96)));
@@ -1898,7 +2272,9 @@ pub fn resolve(name: &str) -> Option<usize> {
         "GetConsoleScreenBufferInfo" => a!(get_console_screen_buffer_info),
         "SetConsoleTextAttribute" => a!(set_console_text_attribute),
         "SetConsoleCursorPosition" => a!(set_console_cursor_position),
-        "FillConsoleOutputCharacterA" | "FillConsoleOutputCharacterW" => a!(fill_console_output_character),
+        "FillConsoleOutputCharacterA" | "FillConsoleOutputCharacterW" => {
+            a!(fill_console_output_character)
+        }
         "FillConsoleOutputAttribute" => a!(fill_console_output_attribute),
         "SetConsoleTitleA" => a!(set_console_title_a),
         "SetConsoleTitleW" => a!(set_console_title_w),
@@ -1907,8 +2283,14 @@ pub fn resolve(name: &str) -> Option<usize> {
         "GetConsoleCursorInfo" => a!(get_console_cursor_info),
         "SetConsoleCursorInfo" => a!(set_console_cursor_info),
         "GetConsoleCP" | "GetConsoleOutputCP" => a!(get_console_cp),
-        "SetConsoleCP" | "SetConsoleOutputCP" | "AllocConsole" | "FreeConsole" | "AttachConsole"
-        | "FlushConsoleInputBuffer" | "SetConsoleScreenBufferSize" | "SetConsoleWindowInfo" => a!(ok_bool),
+        "SetConsoleCP"
+        | "SetConsoleOutputCP"
+        | "AllocConsole"
+        | "FreeConsole"
+        | "AttachConsole"
+        | "FlushConsoleInputBuffer"
+        | "SetConsoleScreenBufferSize"
+        | "SetConsoleWindowInfo" => a!(ok_bool),
         "CreateProcessA" => a!(create_process_a),
         "CreateProcessW" => a!(create_process_w),
         _ => return None,
@@ -1921,7 +2303,12 @@ mod tests {
 
     #[test]
     fn wildcards() {
-        let m = |p: &str, n: &str| wildcard_match(&p.chars().collect::<Vec<_>>(), &n.chars().collect::<Vec<_>>());
+        let m = |p: &str, n: &str| {
+            wildcard_match(
+                &p.chars().collect::<Vec<_>>(),
+                &n.chars().collect::<Vec<_>>(),
+            )
+        };
         assert!(m("*.txt", "a.txt"));
         assert!(!m("*.txt", "a.txt.bak"));
         assert!(m("a?c", "abc"));

@@ -64,7 +64,10 @@ fn main() {
 }
 
 fn print_help() {
-    println!("seal-settings {} — Seal Linux System Settings Center", VERSION);
+    println!(
+        "seal-settings {} — Seal Linux System Settings Center",
+        VERSION
+    );
     println!();
     println!("USAGE:");
     println!("    seal-settings                                 Interactive settings menu");
@@ -132,8 +135,12 @@ fn cmd_gui(panel: Option<&str>) -> i32 {
     } else if has_cmd("systemsettings5") {
         "systemsettings5"
     } else {
-        eprintln!("seal-settings: KDE System Settings GUI is not installed (running in console mode).");
-        eprintln!("Use `seal-settings display`, `audio`, `network`, `power`, etc. in the terminal.");
+        eprintln!(
+            "seal-settings: KDE System Settings GUI is not installed (running in console mode)."
+        );
+        eprintln!(
+            "Use `seal-settings display`, `audio`, `network`, `power`, etc. in the terminal."
+        );
         return 1;
     };
 
@@ -196,7 +203,9 @@ fn cmd_display(args: &[String]) -> i32 {
             }
             if !found {
                 println!("  No active graphical display detected (headless / WSL / TTY).");
-                println!("  On KDE Plasma, use `seal-settings gui display` or `kscreen-doctor -o`.");
+                println!(
+                    "  On KDE Plasma, use `seal-settings gui display` or `kscreen-doctor -o`."
+                );
             }
             0
         }
@@ -239,7 +248,9 @@ fn cmd_display(args: &[String]) -> i32 {
         "rotate" | "rotation" => {
             // Usage: seal-settings display rotate <output> <normal|left|right|inverted>
             if args.len() < 3 {
-                eprintln!("Usage: seal-settings display rotate <output> <normal|left|right|inverted>");
+                eprintln!(
+                    "Usage: seal-settings display rotate <output> <normal|left|right|inverted>"
+                );
                 return 2;
             }
             let out = &args[1];
@@ -370,7 +381,15 @@ fn cmd_display(args: &[String]) -> i32 {
             };
             let rc = run_cmd(
                 kwrite,
-                &["--file", "kwinrc", "--group", "NightColor", "--key", "Active", val],
+                &[
+                    "--file",
+                    "kwinrc",
+                    "--group",
+                    "NightColor",
+                    "--key",
+                    "Active",
+                    val,
+                ],
             );
             if rc == 0 {
                 kwin_reconfigure();
@@ -589,7 +608,9 @@ fn cmd_power(args: &[String]) -> i32 {
     match sub {
         "status" => {
             println!("=== Power & Performance Settings ===");
-            if let Ok(gov) = fs::read_to_string("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor") {
+            if let Ok(gov) =
+                fs::read_to_string("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+            {
                 println!("  CPU Governor : {}", gov.trim());
             } else {
                 println!("  CPU Governor : managed by firmware / host");
@@ -654,12 +675,18 @@ fn cmd_power(args: &[String]) -> i32 {
                 eprintln!("Install power profiles for laptops/desktops with: seal-store install power-profiles-daemon");
                 return 1;
             }
-            let applied = govs.iter().filter(|p| write_root(p, &format!("{}\n", gov))).count();
+            let applied = govs
+                .iter()
+                .filter(|p| write_root(p, &format!("{}\n", gov)))
+                .count();
             if applied > 0 {
                 println!("Set CPU governor '{}' on {} cores.", gov, applied);
                 0
             } else {
-                eprintln!("seal-settings: unable to set governor '{}' (try sudo).", gov);
+                eprintln!(
+                    "seal-settings: unable to set governor '{}' (try sudo).",
+                    gov
+                );
                 1
             }
         }
@@ -708,7 +735,10 @@ fn desktop_file_exists(name: &str) -> bool {
     ];
     if let Ok(home) = env::var("HOME") {
         dirs.push(format!("{}/.local/share/applications", home));
-        dirs.push(format!("{}/.local/share/flatpak/exports/share/applications", home));
+        dirs.push(format!(
+            "{}/.local/share/flatpak/exports/share/applications",
+            home
+        ));
     }
     dirs.iter().any(|d| Path::new(d).join(name).is_file())
 }
@@ -752,7 +782,9 @@ fn set_default_apps(text: &str, desk: &str) -> String {
 }
 
 fn kread(file: &str, group: &str, key: &str) -> Option<String> {
-    let bin = ["kreadconfig6", "kreadconfig5"].into_iter().find(|b| has_cmd(b))?;
+    let bin = ["kreadconfig6", "kreadconfig5"]
+        .into_iter()
+        .find(|b| has_cmd(b))?;
     capture_cmd(bin, &["--file", file, "--group", group, "--key", key])
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -783,7 +815,8 @@ fn cmd_appearance(args: &[String]) -> i32 {
             );
             println!(
                 "  Look and feel   : {}",
-                kread("kdeglobals", "KDE", "LookAndFeelPackage").unwrap_or_else(|| "default".into())
+                kread("kdeglobals", "KDE", "LookAndFeelPackage")
+                    .unwrap_or_else(|| "default".into())
             );
             let browser = capture_cmd("xdg-settings", &["get", "default-web-browser"])
                 .map(|s| s.trim().to_string())
@@ -885,13 +918,18 @@ if (allDesktops.length > 0) {
                     eval_plasma_js(&js)
                 }
                 _ => {
-                    eprintln!("Usage: seal-settings customize dock <bottom|left|right|floating|full>");
+                    eprintln!(
+                        "Usage: seal-settings customize dock <bottom|left|right|floating|full>"
+                    );
                     2
                 }
             }
         }
         "browser" => {
-            let desktop = args.get(1).map(|s| s.as_str()).unwrap_or("google-chrome.desktop");
+            let desktop = args
+                .get(1)
+                .map(|s| s.as_str())
+                .unwrap_or("google-chrome.desktop");
             let desk_file = if desktop.ends_with(".desktop") {
                 desktop.to_string()
             } else {
@@ -953,13 +991,27 @@ if (allDesktops.length > 0) {
                 eprintln!("seal-settings: KDE kwriteconfig not installed.");
                 return 1;
             };
-            run_cmd(kwrite, &["--file", "kdeglobals", "--group", "Icons", "--key", "Theme", theme])
+            run_cmd(
+                kwrite,
+                &[
+                    "--file",
+                    "kdeglobals",
+                    "--group",
+                    "Icons",
+                    "--key",
+                    "Theme",
+                    theme,
+                ],
+            )
         }
         "theme" => {
             let mode = args.get(1).map(|s| s.as_str()).unwrap_or("dark");
-            let seal = ["/usr/share/plasma/look-and-feel/org.kde.seal.arctic", "/opt/kf6/share/plasma/look-and-feel/org.kde.seal.arctic"]
-                .iter()
-                .any(|p| Path::new(p).is_dir());
+            let seal = [
+                "/usr/share/plasma/look-and-feel/org.kde.seal.arctic",
+                "/opt/kf6/share/plasma/look-and-feel/org.kde.seal.arctic",
+            ]
+            .iter()
+            .any(|p| Path::new(p).is_dir());
             let lnf = match mode {
                 "light" => "org.kde.breeze.desktop",
                 "breeze-dark" => "org.kde.breezedark.desktop",
@@ -997,7 +1049,15 @@ if (allDesktops.length > 0) {
             };
             let rc = run_cmd(
                 kwrite,
-                &["--file", "baloofilerc", "--group", "Basic Settings", "--key", "Indexing-Enabled", val],
+                &[
+                    "--file",
+                    "baloofilerc",
+                    "--group",
+                    "Basic Settings",
+                    "--key",
+                    "Indexing-Enabled",
+                    val,
+                ],
             );
             if rc == 0 {
                 println!("KDE Baloo file indexer set to Indexing-Enabled={}", val);
@@ -1159,7 +1219,9 @@ fn find_sealboot_conf() -> Option<&'static str> {
 }
 
 fn is_root() -> bool {
-    capture_cmd("id", &["-u"]).map(|s| s.trim() == "0").unwrap_or(false)
+    capture_cmd("id", &["-u"])
+        .map(|s| s.trim() == "0")
+        .unwrap_or(false)
 }
 
 /// Runs a command as root (directly, or through sudo which asks for the password).
@@ -1171,7 +1233,10 @@ fn run_root(prog: &str, args: &[&str]) -> i32 {
         full.extend_from_slice(args);
         run_cmd("sudo", &full)
     } else {
-        eprintln!("seal-settings: '{}' needs administrator rights (run as root)", prog);
+        eprintln!(
+            "seal-settings: '{}' needs administrator rights (run as root)",
+            prog
+        );
         1
     }
 }
@@ -1221,7 +1286,9 @@ fn grub_menu_entries() -> Vec<String> {
     fs::read_to_string("/boot/grub/grub.cfg")
         .unwrap_or_default()
         .lines()
-        .filter(|l| l.trim_start().starts_with("menuentry ") && !l.starts_with(' ') && !l.starts_with('\t'))
+        .filter(|l| {
+            l.trim_start().starts_with("menuentry ") && !l.starts_with(' ') && !l.starts_with('\t')
+        })
         .filter_map(|l| l.split(['\'', '"']).nth(1).map(|s| s.to_string()))
         .collect()
 }
@@ -1240,7 +1307,10 @@ fn cmd_grub(sub: &str, val: Option<&String>) -> i32 {
             };
             println!("  Wait time (timeout) : {} s", get("GRUB_TIMEOUT"));
             println!("  Default entry       : {}", get("GRUB_DEFAULT"));
-            println!("  Kernel options      : {}", get("GRUB_CMDLINE_LINUX_DEFAULT"));
+            println!(
+                "  Kernel options      : {}",
+                get("GRUB_CMDLINE_LINUX_DEFAULT")
+            );
             let entries = grub_menu_entries();
             if entries.is_empty() {
                 println!("  Menu entries        : (only root can read /boot/grub/grub.cfg: sudo seal-settings bootloader)");
@@ -1262,7 +1332,11 @@ fn cmd_grub(sub: &str, val: Option<&String>) -> i32 {
                 eprintln!("seal-settings: {} must be a whole number", sub);
                 return 2;
             }
-            let key = if sub == "timeout" { "GRUB_TIMEOUT" } else { "GRUB_DEFAULT" };
+            let key = if sub == "timeout" {
+                "GRUB_TIMEOUT"
+            } else {
+                "GRUB_DEFAULT"
+            };
             if !write_root(path, &set_kv(&text, key, v)) {
                 eprintln!("seal-settings: could not write {} (try with sudo)", path);
                 return 1;
@@ -1286,9 +1360,13 @@ fn cmd_bootloader(args: &[String]) -> i32 {
     if Path::new("/etc/default/grub").is_file() {
         return cmd_grub(sub, args.get(1));
     }
-    let sdboot = ["/boot/efi/loader/loader.conf", "/efi/loader/loader.conf", "/boot/loader/loader.conf"]
-        .into_iter()
-        .find(|p| Path::new(p).is_file());
+    let sdboot = [
+        "/boot/efi/loader/loader.conf",
+        "/efi/loader/loader.conf",
+        "/boot/loader/loader.conf",
+    ]
+    .into_iter()
+    .find(|p| Path::new(p).is_file());
     if let Some(conf) = sdboot {
         let text = fs::read_to_string(conf).unwrap_or_default();
         return match sub {
@@ -1326,7 +1404,9 @@ fn cmd_bootloader(args: &[String]) -> i32 {
     }
     let Some(conf_path) = find_sealboot_conf() else {
         println!("=== Boot menu ===");
-        println!("  No GRUB, systemd-boot or SealBoot configuration found (is /boot/efi mounted?).");
+        println!(
+            "  No GRUB, systemd-boot or SealBoot configuration found (is /boot/efi mounted?)."
+        );
         return 0;
     };
 
@@ -1390,7 +1470,11 @@ fn cmd_win32(args: &[String]) -> i32 {
             println!("=== Windows PE32+ (peloader + LiberNT) ===");
             println!(
                 "  peloader     : {}",
-                if has_cmd("peloader") { "installed" } else { "not installed" }
+                if has_cmd("peloader") {
+                    "installed"
+                } else {
+                    "not installed"
+                }
             );
             println!(
                 "  peloader-gui : {}",
@@ -1412,7 +1496,10 @@ fn cmd_win32(args: &[String]) -> i32 {
                         .count()
                 })
                 .unwrap_or(0);
-            println!("  LiberNT DLLs : {} PE32+ .dll files in /usr/lib/peloader/sys32", dll_count);
+            println!(
+                "  LiberNT DLLs : {} PE32+ .dll files in /usr/lib/peloader/sys32",
+                dll_count
+            );
             println!(
                 "  binfmt_misc  : {}",
                 if Path::new("/proc/sys/fs/binfmt_misc/peloader").exists() {
@@ -1447,9 +1534,11 @@ fn cmd_info() {
     let os_name = fs::read_to_string("/etc/os-release")
         .ok()
         .and_then(|s| {
-            s.lines()
-                .find(|l| l.starts_with("PRETTY_NAME="))
-                .map(|l| l.trim_start_matches("PRETTY_NAME=").trim_matches('"').to_string())
+            s.lines().find(|l| l.starts_with("PRETTY_NAME=")).map(|l| {
+                l.trim_start_matches("PRETTY_NAME=")
+                    .trim_matches('"')
+                    .to_string()
+            })
         })
         .unwrap_or_else(|| "Seal Linux 1.0".to_string());
     let kernel = capture_cmd("uname", &["-r"])
@@ -1471,13 +1560,25 @@ fn cmd_info() {
             let mut avail = 0u64;
             for l in s.lines() {
                 if l.starts_with("MemTotal:") {
-                    total = l.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(0);
+                    total = l
+                        .split_whitespace()
+                        .nth(1)
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0);
                 } else if l.starts_with("MemAvailable:") {
-                    avail = l.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(0);
+                    avail = l
+                        .split_whitespace()
+                        .nth(1)
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0);
                 }
             }
             if total > 0 {
-                Some(format!("{} MiB / {} MiB", (total.saturating_sub(avail)) / 1024, total / 1024))
+                Some(format!(
+                    "{} MiB / {} MiB",
+                    (total.saturating_sub(avail)) / 1024,
+                    total / 1024
+                ))
             } else {
                 None
             }
@@ -1492,7 +1593,11 @@ fn cmd_info() {
         });
     let session = env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "tty".into());
     let disk = capture_cmd("df", &["-h", "--output=used,size", "/"])
-        .and_then(|s| s.lines().nth(1).map(|l| l.split_whitespace().collect::<Vec<_>>().join(" used of ")))
+        .and_then(|s| {
+            s.lines()
+                .nth(1)
+                .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" used of "))
+        })
         .unwrap_or_else(|| "unknown".into());
 
     println!("  OS          : {}", os_name);
@@ -1526,7 +1631,9 @@ fn run_interactive_menu() {
         println!("  [3] Network & Wi-Fi (NetworkManager)");
         println!("  [4] Bluetooth");
         println!("  [5] Power, CPU Profile & zram Swap");
-        println!("  [6] Customize Desktop (Widgets On/Off, App Dock, Default Browser, Theme, Icons)");
+        println!(
+            "  [6] Customize Desktop (Widgets On/Off, App Dock, Default Browser, Theme, Icons)"
+        );
         println!("  [7] System (Hostname, Timezone, Keyboard, Storage, Services)");
         println!("  [8] Boot Menu (GRUB / SealBoot: wait time & default entry)");
         println!("  [9] Windows .exe Compatibility (peloader & LiberNT DLLs)");
@@ -1542,7 +1649,8 @@ fn run_interactive_menu() {
                 let _ = cmd_display(&["list".into()]);
                 let sub = prompt("Action (enter=back, `set <out> <WxH@Hz>`, `scale <out> <f>`, `rotate <out> <dir>`, `primary <out>`, `brightness <0-100>`, `nightlight on|off`, `gui`): ");
                 if !sub.is_empty() {
-                    let parts: Vec<String> = sub.split_whitespace().map(|s| s.to_string()).collect();
+                    let parts: Vec<String> =
+                        sub.split_whitespace().map(|s| s.to_string()).collect();
                     let _ = cmd_display(&parts);
                 }
             }
@@ -1550,7 +1658,8 @@ fn run_interactive_menu() {
                 let _ = cmd_audio(&["status".into()]);
                 let sub = prompt("Action (enter=back, `volume <0-150%>`, `mute`, `gui`): ");
                 if !sub.is_empty() {
-                    let parts: Vec<String> = sub.split_whitespace().map(|s| s.to_string()).collect();
+                    let parts: Vec<String> =
+                        sub.split_whitespace().map(|s| s.to_string()).collect();
                     let _ = cmd_audio(&parts);
                 }
             }
@@ -1558,7 +1667,8 @@ fn run_interactive_menu() {
                 let _ = cmd_network(&["status".into()]);
                 let sub = prompt("Action (enter=back, `scan`, `connect <ssid> <pass>`, `gui`): ");
                 if !sub.is_empty() {
-                    let parts: Vec<String> = sub.split_whitespace().map(|s| s.to_string()).collect();
+                    let parts: Vec<String> =
+                        sub.split_whitespace().map(|s| s.to_string()).collect();
                     let _ = cmd_network(&parts);
                 }
             }
@@ -1566,15 +1676,19 @@ fn run_interactive_menu() {
                 let _ = cmd_bluetooth(&["status".into()]);
                 let sub = prompt("Action (enter=back, `on`, `off`, `scan`, `gui`): ");
                 if !sub.is_empty() {
-                    let parts: Vec<String> = sub.split_whitespace().map(|s| s.to_string()).collect();
+                    let parts: Vec<String> =
+                        sub.split_whitespace().map(|s| s.to_string()).collect();
                     let _ = cmd_bluetooth(&parts);
                 }
             }
             "5" => {
                 let _ = cmd_power(&["status".into()]);
-                let sub = prompt("Action (enter=back, `profile performance|balanced|power-saver`, `gui`): ");
+                let sub = prompt(
+                    "Action (enter=back, `profile performance|balanced|power-saver`, `gui`): ",
+                );
                 if !sub.is_empty() {
-                    let parts: Vec<String> = sub.split_whitespace().map(|s| s.to_string()).collect();
+                    let parts: Vec<String> =
+                        sub.split_whitespace().map(|s| s.to_string()).collect();
                     let _ = cmd_power(&parts);
                 }
             }
@@ -1582,7 +1696,8 @@ fn run_interactive_menu() {
                 let _ = cmd_appearance(&["status".into()]);
                 let sub = prompt("Action (enter=back, `widgets on|off|edit`, `dock bottom|left|right`, `browser google-chrome`, `icons Papirus-Dark`, `theme dark|light`, `rice-reset`, `gui`): ");
                 if !sub.is_empty() {
-                    let parts: Vec<String> = sub.split_whitespace().map(|s| s.to_string()).collect();
+                    let parts: Vec<String> =
+                        sub.split_whitespace().map(|s| s.to_string()).collect();
                     let _ = cmd_appearance(&parts);
                 }
             }
@@ -1590,7 +1705,8 @@ fn run_interactive_menu() {
                 let _ = cmd_system(&["status".into()]);
                 let sub = prompt("Action (enter=back, `hostname <name>`, `timezone <tz>`, `keyboard <layout>`, `disk`, `services`): ");
                 if !sub.is_empty() {
-                    let parts: Vec<String> = sub.split_whitespace().map(|s| s.to_string()).collect();
+                    let parts: Vec<String> =
+                        sub.split_whitespace().map(|s| s.to_string()).collect();
                     let _ = cmd_system(&parts);
                 }
             }
@@ -1598,7 +1714,8 @@ fn run_interactive_menu() {
                 let _ = cmd_bootloader(&["status".into()]);
                 let sub = prompt("Action (enter=back, `timeout <sec>`, `default <idx>`): ");
                 if !sub.is_empty() {
-                    let parts: Vec<String> = sub.split_whitespace().map(|s| s.to_string()).collect();
+                    let parts: Vec<String> =
+                        sub.split_whitespace().map(|s| s.to_string()).collect();
                     let _ = cmd_bootloader(&parts);
                 }
             }
@@ -1606,7 +1723,8 @@ fn run_interactive_menu() {
                 let _ = cmd_win32(&["status".into()]);
                 let sub = prompt("Action (enter=back, `install-libernt`): ");
                 if !sub.is_empty() {
-                    let parts: Vec<String> = sub.split_whitespace().map(|s| s.to_string()).collect();
+                    let parts: Vec<String> =
+                        sub.split_whitespace().map(|s| s.to_string()).collect();
                     let _ = cmd_win32(&parts);
                 }
             }

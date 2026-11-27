@@ -69,7 +69,12 @@ pub fn read_file_pool(
     let mut info_buf = [0u8; 512];
     let mut info_len = info_buf.len();
     let info_st = unsafe {
-        ((*file).get_info)(file, &EFI_FILE_INFO_GUID, &mut info_len, info_buf.as_mut_ptr())
+        ((*file).get_info)(
+            file,
+            &EFI_FILE_INFO_GUID,
+            &mut info_len,
+            info_buf.as_mut_ptr(),
+        )
     };
     if info_st != EFI_SUCCESS || info_len < 16 {
         unsafe { ((*file).close)(file) };

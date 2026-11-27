@@ -125,8 +125,7 @@ pub fn is_device_removable(dev_path: &str) -> bool {
 #[cfg(target_os = "windows")]
 pub fn is_device_removable(dev_path: &str) -> bool {
     let list = list_usb_devices();
-    list.iter()
-        .any(|d| d.path.eq_ignore_ascii_case(dev_path))
+    list.iter().any(|d| d.path.eq_ignore_ascii_case(dev_path))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]

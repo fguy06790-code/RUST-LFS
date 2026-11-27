@@ -22,7 +22,10 @@ struct Arena {
     used: usize,
 }
 
-static ARENA: Mutex<Arena> = Mutex::new(Arena { page: 0, used: PAGE });
+static ARENA: Mutex<Arena> = Mutex::new(Arena {
+    page: 0,
+    used: PAGE,
+});
 static REPORTED: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
 
 extern "win64" fn unimplemented_called(name: *const c_char) -> usize {
@@ -32,11 +35,17 @@ extern "win64" fn unimplemented_called(name: *const c_char) -> usize {
         .unwrap_or(true);
     let label = unsafe { CStr::from_ptr(name) }.to_string_lossy();
     if std::env::var_os("PELOADER_STRICT").is_some() {
-        eprintln!("peloader: the program called unimplemented function {} (PELOADER_STRICT set)", label);
+        eprintln!(
+            "peloader: the program called unimplemented function {} (PELOADER_STRICT set)",
+            label
+        );
         unsafe { sys::_exit(127) };
     }
     if first {
-        eprintln!("peloader: warning: unimplemented function {} called (returning 0)", label);
+        eprintln!(
+            "peloader: warning: unimplemented function {} called (returning 0)",
+            label
+        );
     }
     nt::set_last_error(ERROR_CALL_NOT_IMPLEMENTED);
     0

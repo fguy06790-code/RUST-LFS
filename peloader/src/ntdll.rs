@@ -62,7 +62,12 @@ extern "win64" fn rtl_free_heap(heap: usize, flags: u32, p: *mut c_void) -> u8 {
     kernel32::heap_free(heap, flags, p) as u8
 }
 
-extern "win64" fn rtl_re_allocate_heap(heap: usize, flags: u32, p: *mut c_void, size: usize) -> *mut c_void {
+extern "win64" fn rtl_re_allocate_heap(
+    heap: usize,
+    flags: u32,
+    p: *mut c_void,
+    size: usize,
+) -> *mut c_void {
     kernel32::heap_re_alloc(heap, flags, p, size)
 }
 
@@ -70,7 +75,14 @@ extern "win64" fn rtl_size_heap(heap: usize, flags: u32, p: *const c_void) -> us
     kernel32::heap_size(heap, flags, p)
 }
 
-extern "win64" fn rtl_create_heap(_flags: u32, _base: usize, _reserve: usize, _commit: usize, _lock: usize, _params: usize) -> usize {
+extern "win64" fn rtl_create_heap(
+    _flags: u32,
+    _base: usize,
+    _reserve: usize,
+    _commit: usize,
+    _lock: usize,
+    _params: usize,
+) -> usize {
     nt::PROCESS_HEAP + 0x800
 }
 
@@ -168,7 +180,13 @@ extern "win64" fn nt_close(h: usize) -> u32 {
     }
 }
 
-extern "win64" fn nt_query_information_process(_h: usize, class: u32, buf: *mut u8, len: u32, ret: *mut u32) -> u32 {
+extern "win64" fn nt_query_information_process(
+    _h: usize,
+    class: u32,
+    buf: *mut u8,
+    len: u32,
+    ret: *mut u32,
+) -> u32 {
     match class {
         0 => {
             if (len as usize) < 48 {
@@ -188,10 +206,17 @@ extern "win64" fn nt_query_information_process(_h: usize, class: u32, buf: *mut 
     }
 }
 
-extern "win64" fn nt_query_information_file(h: usize, iosb: *mut usize, buf: *mut u8, len: u32, class: u32) -> u32 {
+extern "win64" fn nt_query_information_file(
+    h: usize,
+    iosb: *mut usize,
+    buf: *mut u8,
+    len: u32,
+    class: u32,
+) -> u32 {
     // FileStandardInformation(5) and FilePositionInformation(14) via kernel32 helpers.
     let geth = crate::kernel32_io::resolve("GetFileInformationByHandleEx").unwrap();
-    let getinfo: extern "win64" fn(usize, u32, *mut u8, u32) -> i32 = unsafe { core::mem::transmute(geth) };
+    let getinfo: extern "win64" fn(usize, u32, *mut u8, u32) -> i32 =
+        unsafe { core::mem::transmute(geth) };
     let status = match class {
         5 if len >= 24 => {
             if getinfo(h, 1, buf, len) != 0 {
@@ -202,7 +227,8 @@ extern "win64" fn nt_query_information_file(h: usize, iosb: *mut usize, buf: *mu
         }
         14 if len >= 8 => {
             let sp = crate::kernel32_io::resolve("SetFilePointerEx").unwrap();
-            let seek: extern "win64" fn(usize, i64, *mut i64, u32) -> i32 = unsafe { core::mem::transmute(sp) };
+            let seek: extern "win64" fn(usize, i64, *mut i64, u32) -> i32 =
+                unsafe { core::mem::transmute(sp) };
             let mut pos = 0i64;
             if seek(h, 0, &mut pos, 1) != 0 {
                 unsafe { put(buf as *mut i64, pos) };
@@ -221,7 +247,17 @@ extern "win64" fn nt_query_information_file(h: usize, iosb: *mut usize, buf: *mu
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn nt_write_file(h: usize, _ev: usize, _apc: usize, _ctx: usize, iosb: *mut usize, buf: *const u8, len: u32, _off: *const i64, _key: *const u32) -> u32 {
+extern "win64" fn nt_write_file(
+    h: usize,
+    _ev: usize,
+    _apc: usize,
+    _ctx: usize,
+    iosb: *mut usize,
+    buf: *const u8,
+    len: u32,
+    _off: *const i64,
+    _key: *const u32,
+) -> u32 {
     let data = unsafe { core::slice::from_raw_parts(buf, len as usize) };
     match crate::kernel32_io::write_handle(h, data) {
         Ok(n) => {
@@ -236,7 +272,17 @@ extern "win64" fn nt_write_file(h: usize, _ev: usize, _apc: usize, _ctx: usize, 
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn nt_read_file(h: usize, _ev: usize, _apc: usize, _ctx: usize, iosb: *mut usize, buf: *mut u8, len: u32, _off: *const i64, _key: *const u32) -> u32 {
+extern "win64" fn nt_read_file(
+    h: usize,
+    _ev: usize,
+    _apc: usize,
+    _ctx: usize,
+    iosb: *mut usize,
+    buf: *mut u8,
+    len: u32,
+    _off: *const i64,
+    _key: *const u32,
+) -> u32 {
     let data = unsafe { core::slice::from_raw_parts_mut(buf, len as usize) };
     match crate::kernel32_io::read_handle(h, data) {
         Ok(n) => {
@@ -254,7 +300,14 @@ extern "win64" fn nt_read_file(h: usize, _ev: usize, _apc: usize, _ctx: usize, i
     }
 }
 
-extern "win64" fn nt_allocate_virtual_memory(_proc: usize, base: *mut usize, _zero: usize, size: *mut usize, alloc: u32, prot: u32) -> u32 {
+extern "win64" fn nt_allocate_virtual_memory(
+    _proc: usize,
+    base: *mut usize,
+    _zero: usize,
+    size: *mut usize,
+    alloc: u32,
+    prot: u32,
+) -> u32 {
     let va = kernel32::resolve("VirtualAlloc").unwrap();
     let f: extern "win64" fn(usize, usize, u32, u32) -> usize = unsafe { core::mem::transmute(va) };
     let p = unsafe { f(*base, *size, alloc, prot) };
@@ -268,7 +321,12 @@ extern "win64" fn nt_allocate_virtual_memory(_proc: usize, base: *mut usize, _ze
     STATUS_SUCCESS
 }
 
-extern "win64" fn nt_free_virtual_memory(_proc: usize, base: *mut usize, size: *mut usize, ftype: u32) -> u32 {
+extern "win64" fn nt_free_virtual_memory(
+    _proc: usize,
+    base: *mut usize,
+    size: *mut usize,
+    ftype: u32,
+) -> u32 {
     let vf = kernel32::resolve("VirtualFree").unwrap();
     let f: extern "win64" fn(usize, usize, u32) -> i32 = unsafe { core::mem::transmute(vf) };
     if unsafe { f(*base, *size, ftype) } != 0 {
@@ -278,9 +336,16 @@ extern "win64" fn nt_free_virtual_memory(_proc: usize, base: *mut usize, size: *
     }
 }
 
-extern "win64" fn nt_protect_virtual_memory(_proc: usize, base: *mut usize, size: *mut usize, prot: u32, old: *mut u32) -> u32 {
+extern "win64" fn nt_protect_virtual_memory(
+    _proc: usize,
+    base: *mut usize,
+    size: *mut usize,
+    prot: u32,
+    old: *mut u32,
+) -> u32 {
     let vp = kernel32::resolve("VirtualProtect").unwrap();
-    let f: extern "win64" fn(usize, usize, u32, *mut u32) -> i32 = unsafe { core::mem::transmute(vp) };
+    let f: extern "win64" fn(usize, usize, u32, *mut u32) -> i32 =
+        unsafe { core::mem::transmute(vp) };
     if unsafe { f(*base, *size, prot, old) } != 0 {
         STATUS_SUCCESS
     } else {
@@ -291,7 +356,10 @@ extern "win64" fn nt_protect_virtual_memory(_proc: usize, base: *mut usize, size
 // --- bitmaps (RTL_BITMAP { SizeOfBitMap: u32, Buffer: *mut u32 }) ---------------------
 
 unsafe fn bitmap_parts(bm: *const u8) -> (u32, *mut u32) {
-    (core::ptr::read_unaligned(bm as *const u32), core::ptr::read_unaligned(bm.add(8) as *const *mut u32))
+    (
+        core::ptr::read_unaligned(bm as *const u32),
+        core::ptr::read_unaligned(bm.add(8) as *const *mut u32),
+    )
 }
 
 unsafe fn bit_get(buf: *mut u32, i: u32) -> bool {
@@ -375,10 +443,17 @@ extern "win64" fn rtl_init_unicode_string(dst: *mut u8, src: *const u16) {
     if dst.is_null() {
         return;
     }
-    let len = if src.is_null() { 0 } else { unsafe { wide_ptr_to_string(src).encode_utf16().count() * 2 } };
+    let len = if src.is_null() {
+        0
+    } else {
+        unsafe { wide_ptr_to_string(src).encode_utf16().count() * 2 }
+    };
     unsafe {
         put(dst as *mut u16, len as u16);
-        put(dst.add(2) as *mut u16, if src.is_null() { 0 } else { (len + 2) as u16 });
+        put(
+            dst.add(2) as *mut u16,
+            if src.is_null() { 0 } else { (len + 2) as u16 },
+        );
         put(dst.add(8) as *mut *const u16, src);
     }
 }
@@ -387,10 +462,17 @@ extern "win64" fn rtl_init_ansi_string(dst: *mut u8, src: *const c_char) {
     if dst.is_null() {
         return;
     }
-    let len = if src.is_null() { 0 } else { unsafe { std::ffi::CStr::from_ptr(src).to_bytes().len() } };
+    let len = if src.is_null() {
+        0
+    } else {
+        unsafe { std::ffi::CStr::from_ptr(src).to_bytes().len() }
+    };
     unsafe {
         put(dst as *mut u16, len as u16);
-        put(dst.add(2) as *mut u16, if src.is_null() { 0 } else { (len + 1) as u16 });
+        put(
+            dst.add(2) as *mut u16,
+            if src.is_null() { 0 } else { (len + 1) as u16 },
+        );
         put(dst.add(8) as *mut *const c_char, src);
     }
 }
@@ -406,7 +488,11 @@ extern "win64" fn rtl_free_unicode_string(s: *mut u8) {
     }
 }
 
-extern "win64" fn rtl_ansi_string_to_unicode_string(dst: *mut u8, src: *const u8, alloc: u8) -> u32 {
+extern "win64" fn rtl_ansi_string_to_unicode_string(
+    dst: *mut u8,
+    src: *const u8,
+    alloc: u8,
+) -> u32 {
     unsafe {
         let len = core::ptr::read_unaligned(src as *const u16) as usize;
         let p = core::ptr::read_unaligned(src.add(8) as *const *const u8);
@@ -432,7 +518,11 @@ extern "win64" fn rtl_ansi_string_to_unicode_string(dst: *mut u8, src: *const u8
     STATUS_SUCCESS
 }
 
-extern "win64" fn rtl_unicode_string_to_ansi_string(dst: *mut u8, src: *const u8, alloc: u8) -> u32 {
+extern "win64" fn rtl_unicode_string_to_ansi_string(
+    dst: *mut u8,
+    src: *const u8,
+    alloc: u8,
+) -> u32 {
     unsafe {
         let len = core::ptr::read_unaligned(src as *const u16) as usize / 2;
         let p = core::ptr::read_unaligned(src.add(8) as *const *const u16);
@@ -457,8 +547,15 @@ extern "win64" fn rtl_unicode_string_to_ansi_string(dst: *mut u8, src: *const u8
     STATUS_SUCCESS
 }
 
-extern "win64" fn rtl_multi_byte_to_unicode_n(dst: *mut u16, max_bytes: u32, out_bytes: *mut u32, src: *const u8, src_bytes: u32) -> u32 {
-    let s = String::from_utf8_lossy(unsafe { core::slice::from_raw_parts(src, src_bytes as usize) });
+extern "win64" fn rtl_multi_byte_to_unicode_n(
+    dst: *mut u16,
+    max_bytes: u32,
+    out_bytes: *mut u32,
+    src: *const u8,
+    src_bytes: u32,
+) -> u32 {
+    let s =
+        String::from_utf8_lossy(unsafe { core::slice::from_raw_parts(src, src_bytes as usize) });
     let w: Vec<u16> = s.encode_utf16().collect();
     let n = w.len().min(max_bytes as usize / 2);
     unsafe {
@@ -468,8 +565,16 @@ extern "win64" fn rtl_multi_byte_to_unicode_n(dst: *mut u16, max_bytes: u32, out
     STATUS_SUCCESS
 }
 
-extern "win64" fn rtl_unicode_to_multi_byte_n(dst: *mut u8, max: u32, out: *mut u32, src: *const u16, src_bytes: u32) -> u32 {
-    let s = String::from_utf16_lossy(unsafe { core::slice::from_raw_parts(src, src_bytes as usize / 2) });
+extern "win64" fn rtl_unicode_to_multi_byte_n(
+    dst: *mut u8,
+    max: u32,
+    out: *mut u32,
+    src: *const u16,
+    src_bytes: u32,
+) -> u32 {
+    let s = String::from_utf16_lossy(unsafe {
+        core::slice::from_raw_parts(src, src_bytes as usize / 2)
+    });
     let n = s.len().min(max as usize);
     unsafe {
         core::ptr::copy_nonoverlapping(s.as_ptr(), dst, n);
@@ -523,7 +628,13 @@ extern "win64" fn dbg_print_ex_impl(args: *const u64) -> u64 {
     dbg_print_impl(unsafe { args.add(2) })
 }
 
-extern "win64" fn v_dbg_print_ex_with_prefix(_prefix: *const c_char, _comp: u32, _level: u32, fmt: *const u8, va: *const u64) -> u32 {
+extern "win64" fn v_dbg_print_ex_with_prefix(
+    _prefix: *const c_char,
+    _comp: u32,
+    _level: u32,
+    fmt: *const u8,
+    va: *const u64,
+) -> u32 {
     if win32::trace_enabled() || std::env::var_os("PELOADER_DEBUG_OUTPUT").is_some() {
         let mut list = crate::fmt::VaList::new(va);
         let text = unsafe { crate::fmt::format_c(fmt, &mut list, crate::fmt::Flavor::Msvcrt) };
@@ -551,7 +662,11 @@ extern "win64" fn rtl_random(seed: *mut u32) -> u32 {
         return 0;
     }
     unsafe {
-        *seed = seed.read().wrapping_mul(0x7FFF_FFED).wrapping_add(0x7FFF_FFC3) % 0x7FFF_FFFF;
+        *seed = seed
+            .read()
+            .wrapping_mul(0x7FFF_FFED)
+            .wrapping_add(0x7FFF_FFC3)
+            % 0x7FFF_FFFF;
         *seed
     }
 }
@@ -600,12 +715,16 @@ pub fn resolve(name: &str) -> Option<usize> {
         "NtQuerySystemTime" | "ZwQuerySystemTime" => a!(nt_query_system_time),
         "RtlTimeToSecondsSince1970" => a!(rtl_time_to_seconds_since_1970),
         "RtlSecondsSince1970ToTime" => a!(rtl_seconds_since_1970_to_time),
-        "NtQueryPerformanceCounter" | "RtlQueryPerformanceCounter" => a!(nt_query_performance_counter),
+        "NtQueryPerformanceCounter" | "RtlQueryPerformanceCounter" => {
+            a!(nt_query_performance_counter)
+        }
         "NtDelayExecution" | "ZwDelayExecution" => a!(nt_delay_execution),
         "NtYieldExecution" | "ZwYieldExecution" => a!(nt_yield_execution),
         "NtTerminateProcess" | "ZwTerminateProcess" => a!(nt_terminate_process),
         "NtClose" | "ZwClose" => a!(nt_close),
-        "NtQueryInformationProcess" | "ZwQueryInformationProcess" => a!(nt_query_information_process),
+        "NtQueryInformationProcess" | "ZwQueryInformationProcess" => {
+            a!(nt_query_information_process)
+        }
         "NtQueryInformationFile" | "ZwQueryInformationFile" => a!(nt_query_information_file),
         "NtWriteFile" | "ZwWriteFile" => a!(nt_write_file),
         "NtReadFile" | "ZwReadFile" => a!(nt_read_file),
@@ -638,19 +757,36 @@ pub fn resolve(name: &str) -> Option<usize> {
         "RtlExitUserProcess" => a!(rtl_exit_user_process),
         "RtlRandom" | "RtlRandomEx" | "RtlUniform" => a!(rtl_random),
         "NlsMbCodePageTag" | "NlsMbOemCodePageTag" => &NLS_MB_CODE_PAGE_TAG as *const u8 as usize,
-        "RtlEnterCriticalSection" | "RtlLeaveCriticalSection" | "RtlInitializeCriticalSection"
-        | "RtlDeleteCriticalSection" | "RtlTryEnterCriticalSection" | "RtlInitializeCriticalSectionEx"
+        "RtlEnterCriticalSection"
+        | "RtlLeaveCriticalSection"
+        | "RtlInitializeCriticalSection"
+        | "RtlDeleteCriticalSection"
+        | "RtlTryEnterCriticalSection"
+        | "RtlInitializeCriticalSectionEx"
         | "RtlInitializeCriticalSectionAndSpinCount" => {
             kernel32::resolve(&name.replacen("Rtl", "", 1))?
         }
-        "RtlAcquireSRWLockExclusive" | "RtlAcquireSRWLockShared" | "RtlReleaseSRWLockExclusive"
-        | "RtlReleaseSRWLockShared" | "RtlInitializeSRWLock" | "RtlTryAcquireSRWLockExclusive"
-        | "RtlTryAcquireSRWLockShared" | "RtlInitializeConditionVariable" | "RtlWakeConditionVariable"
-        | "RtlWakeAllConditionVariable" | "RtlSleepConditionVariableCS" | "RtlSleepConditionVariableSRW" => {
-            kernel32::resolve(&name.replacen("Rtl", "", 1))?
-        }
-        "NtCreateFile" | "NtOpenFile" | "NtCreateSection" | "NtMapViewOfSection" | "NtOpenKey"
-        | "NtQueryValueKey" | "NtSetInformationFile" | "NtQueryDirectoryFile" | "NtDeviceIoControlFile" => {
+        "RtlAcquireSRWLockExclusive"
+        | "RtlAcquireSRWLockShared"
+        | "RtlReleaseSRWLockExclusive"
+        | "RtlReleaseSRWLockShared"
+        | "RtlInitializeSRWLock"
+        | "RtlTryAcquireSRWLockExclusive"
+        | "RtlTryAcquireSRWLockShared"
+        | "RtlInitializeConditionVariable"
+        | "RtlWakeConditionVariable"
+        | "RtlWakeAllConditionVariable"
+        | "RtlSleepConditionVariableCS"
+        | "RtlSleepConditionVariableSRW" => kernel32::resolve(&name.replacen("Rtl", "", 1))?,
+        "NtCreateFile"
+        | "NtOpenFile"
+        | "NtCreateSection"
+        | "NtMapViewOfSection"
+        | "NtOpenKey"
+        | "NtQueryValueKey"
+        | "NtSetInformationFile"
+        | "NtQueryDirectoryFile"
+        | "NtDeviceIoControlFile" => {
             a!(status_not_implemented)
         }
         _ => {
@@ -675,10 +811,14 @@ pub fn resolve_kernel32_forward(name: &str) -> Option<usize> {
         "RtlAddFunctionTable" => a!(seh::rtl_add_function_table),
         "RtlDeleteFunctionTable" => a!(seh::rtl_delete_function_table),
         "RtlInstallFunctionTableCallback" => a!(seh::rtl_install_function_table_callback),
-        "AddVectoredExceptionHandler" | "RtlAddVectoredExceptionHandler" | "AddVectoredContinueHandler" => {
+        "AddVectoredExceptionHandler"
+        | "RtlAddVectoredExceptionHandler"
+        | "AddVectoredContinueHandler" => {
             a!(seh::add_vectored_exception_handler)
         }
-        "RemoveVectoredExceptionHandler" | "RtlRemoveVectoredExceptionHandler" | "RemoveVectoredContinueHandler" => {
+        "RemoveVectoredExceptionHandler"
+        | "RtlRemoveVectoredExceptionHandler"
+        | "RemoveVectoredContinueHandler" => {
             a!(seh::remove_vectored_exception_handler)
         }
         "__C_specific_handler" => a!(seh::c_specific_handler),

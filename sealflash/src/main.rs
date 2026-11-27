@@ -12,11 +12,18 @@ use std::process;
 const VERSION: &str = "0.1.0";
 
 fn print_usage() {
-    println!("sealflash {} — Bootable USB creator for Seal Linux (Linux & Windows)", VERSION);
+    println!(
+        "sealflash {} — Bootable USB creator for Seal Linux (Linux & Windows)",
+        VERSION
+    );
     println!();
     println!("USAGE:");
-    println!("    sealflash                                            (Interactive USB flash wizard)");
-    println!("    sealflash list                                       (List removable USB drives)");
+    println!(
+        "    sealflash                                            (Interactive USB flash wizard)"
+    );
+    println!(
+        "    sealflash list                                       (List removable USB drives)"
+    );
     println!("    sealflash write <image.iso|.img> <device> [OPTIONS]  (Flash image to USB)");
     println!("    sealflash verify <image.iso|.img> <device>           (Verify USB SHA-256)");
     println!();
@@ -46,7 +53,13 @@ fn cmd_list() {
     }
     println!("Detected removable USB drives:");
     for (i, d) in devs.iter().enumerate() {
-        println!("  {}) {:<20} {:>10}  {}", i + 1, d.path, d.size_human(), d.model);
+        println!(
+            "  {}) {:<20} {:>10}  {}",
+            i + 1,
+            d.path,
+            d.size_human(),
+            d.model
+        );
     }
 }
 
@@ -67,7 +80,13 @@ fn run_interactive() -> Result<(), String> {
     } else {
         println!("\nRemovable USB drives:");
         for (i, d) in devs.iter().enumerate() {
-            println!("  {}) {:<20} {:>10}  {}", i + 1, d.path, d.size_human(), d.model);
+            println!(
+                "  {}) {:<20} {:>10}  {}",
+                i + 1,
+                d.path,
+                d.size_human(),
+                d.model
+            );
         }
         let sel = prompt("Select drive number (or enter path): ");
         if let Ok(idx) = sel.parse::<usize>() {
@@ -85,7 +104,10 @@ fn run_interactive() -> Result<(), String> {
         return Err("no target USB device selected".into());
     }
 
-    println!("\nWARNING: ALL DATA ON '{}' WILL BE PERMANENTLY ERASED!", target);
+    println!(
+        "\nWARNING: ALL DATA ON '{}' WILL BE PERMANENTLY ERASED!",
+        target
+    );
     if prompt("Type YES to flash: ") != "YES" {
         println!("Cancelled.");
         return Ok(());
@@ -158,7 +180,10 @@ fn main() {
                 flash::verify_image(Path::new(&args[2]), &args[3])
             }
         }
-        other => Err(format!("unknown command '{}' (try 'sealflash --help')", other)),
+        other => Err(format!(
+            "unknown command '{}' (try 'sealflash --help')",
+            other
+        )),
     };
 
     if let Err(e) = res {

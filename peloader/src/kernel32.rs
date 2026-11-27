@@ -95,7 +95,9 @@ fn start_instant() -> Instant {
 }
 
 pub fn filetime_now() -> u64 {
-    let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let d = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
     FILETIME_UNIX_EPOCH + d.as_secs() * 10_000_000 + (d.subsec_nanos() / 100) as u64
 }
 
@@ -164,12 +166,16 @@ extern "win64" fn debug_break() {
 }
 
 extern "win64" fn fatal_app_exit_a(_action: u32, msg: *const c_char) {
-    eprintln!("peloader: FatalAppExit: {}", unsafe { ansi_ptr_to_string(msg) });
+    eprintln!("peloader: FatalAppExit: {}", unsafe {
+        ansi_ptr_to_string(msg)
+    });
     exit_process(255);
 }
 
 extern "win64" fn fatal_app_exit_w(_action: u32, msg: *const u16) {
-    eprintln!("peloader: FatalAppExit: {}", unsafe { wide_ptr_to_string(msg) });
+    eprintln!("peloader: FatalAppExit: {}", unsafe {
+        wide_ptr_to_string(msg)
+    });
     exit_process(255);
 }
 
@@ -325,7 +331,12 @@ extern "win64" fn create_thread(
     let tid = rx.recv().unwrap_or(0);
     THREAD_IDS.lock().unwrap().get_map().insert(h, tid);
     unsafe { put(tid_out, tid) };
-    trace(|| format!("CreateThread(start=0x{:x}) -> handle 0x{:x} tid {}", start, h, tid));
+    trace(|| {
+        format!(
+            "CreateThread(start=0x{:x}) -> handle 0x{:x} tid {}",
+            start, h, tid
+        )
+    });
     h
 }
 
@@ -444,8 +455,17 @@ fn wait_signal(kind: WaitKind, sig: &Arc<Signal>, ms: u32) -> u32 {
     }
 }
 
-fn wait_process(sig: &Arc<Signal>, child: &Arc<Mutex<Option<std::process::Child>>>, ms: u32) -> u32 {
-    let deadline = Instant::now() + Duration::from_millis(if ms == INFINITE { u64::MAX / 4 } else { ms as u64 });
+fn wait_process(
+    sig: &Arc<Signal>,
+    child: &Arc<Mutex<Option<std::process::Child>>>,
+    ms: u32,
+) -> u32 {
+    let deadline = Instant::now()
+        + Duration::from_millis(if ms == INFINITE {
+            u64::MAX / 4
+        } else {
+            ms as u64
+        });
     loop {
         {
             let mut c = child.lock().unwrap();
@@ -510,7 +530,12 @@ extern "win64" fn wait_for_single_object_ex(h: usize, ms: u32, _alertable: i32) 
     wait_one(h, ms)
 }
 
-extern "win64" fn wait_for_multiple_objects(count: u32, hs: *const usize, wait_all: i32, ms: u32) -> u32 {
+extern "win64" fn wait_for_multiple_objects(
+    count: u32,
+    hs: *const usize,
+    wait_all: i32,
+    ms: u32,
+) -> u32 {
     if hs.is_null() || count == 0 || count > 64 {
         return fail(ERROR_INVALID_PARAMETER, WAIT_FAILED);
     }
@@ -542,7 +567,13 @@ extern "win64" fn wait_for_multiple_objects(count: u32, hs: *const usize, wait_a
     }
 }
 
-extern "win64" fn wait_for_multiple_objects_ex(count: u32, hs: *const usize, wait_all: i32, ms: u32, _alertable: i32) -> u32 {
+extern "win64" fn wait_for_multiple_objects_ex(
+    count: u32,
+    hs: *const usize,
+    wait_all: i32,
+    ms: u32,
+    _alertable: i32,
+) -> u32 {
     wait_for_multiple_objects(count, hs, wait_all, ms)
 }
 
@@ -571,9 +602,17 @@ extern "win64" fn get_thread_priority(_h: usize) -> i32 {
     0
 }
 
-extern "win64" fn get_process_affinity_mask(_h: usize, proc_mask: *mut usize, sys_mask: *mut usize) -> i32 {
+extern "win64" fn get_process_affinity_mask(
+    _h: usize,
+    proc_mask: *mut usize,
+    sys_mask: *mut usize,
+) -> i32 {
     let n = unsafe { sys::sysconf(sys::SC_NPROCESSORS_ONLN) }.clamp(1, 64) as u32;
-    let mask = if n >= 64 { usize::MAX } else { (1usize << n) - 1 };
+    let mask = if n >= 64 {
+        usize::MAX
+    } else {
+        (1usize << n) - 1
+    };
     unsafe {
         put(proc_mask, mask);
         put(sys_mask, mask);
@@ -581,7 +620,13 @@ extern "win64" fn get_process_affinity_mask(_h: usize, proc_mask: *mut usize, sy
     1
 }
 
-extern "win64" fn get_process_times(_h: usize, c: *mut u64, e: *mut u64, k: *mut u64, u: *mut u64) -> i32 {
+extern "win64" fn get_process_times(
+    _h: usize,
+    c: *mut u64,
+    e: *mut u64,
+    k: *mut u64,
+    u: *mut u64,
+) -> i32 {
     unsafe {
         put(c, filetime_now());
         put(e, 0);
@@ -669,7 +714,11 @@ extern "win64" fn get_system_info(si: *mut u8) {
         put(si.add(16) as *mut usize, 0x7FFF_FFFE_FFFF);
         put(
             si.add(24) as *mut usize,
-            if cpus >= 64 { usize::MAX } else { (1usize << cpus) - 1 },
+            if cpus >= 64 {
+                usize::MAX
+            } else {
+                (1usize << cpus) - 1
+            },
         );
         put(si.add(32) as *mut u32, cpus);
         put(si.add(36) as *mut u32, 8664); // PROCESSOR_AMD_X8664
@@ -765,7 +814,11 @@ pub unsafe fn version_matches(info: *const u8, type_mask: u32, cond: u64, wide: 
     if type_mask & 0x40 != 0 {
         let ours = 0x0100u16; // VER_SUITE_SINGLEUSERTS
         let want = rd16(tail + 4);
-        let ok = if cond_of(0x40) == 7 { ours & want != 0 } else { ours & want == want };
+        let ok = if cond_of(0x40) == 7 {
+            ours & want != 0
+        } else {
+            ours & want == want
+        };
         if !ok {
             return false;
         }
@@ -798,7 +851,14 @@ extern "win64" fn verify_version_info_a(info: *const u8, type_mask: u32, cond: u
 }
 
 /// FindStringOrdinal: ordinal (binary) search, optionally case-insensitive.
-extern "win64" fn find_string_ordinal(flags: u32, src: *const u16, src_len: i32, val: *const u16, val_len: i32, ignore_case: i32) -> i32 {
+extern "win64" fn find_string_ordinal(
+    flags: u32,
+    src: *const u16,
+    src_len: i32,
+    val: *const u16,
+    val_len: i32,
+    ignore_case: i32,
+) -> i32 {
     if src.is_null() || val.is_null() {
         return fail(ERROR_INVALID_PARAMETER, -1);
     }
@@ -825,17 +885,21 @@ extern "win64" fn find_string_ordinal(flags: u32, src: *const u16, src_len: i32,
             c
         }
     };
-    let eq_at = |i: usize| v.iter().enumerate().all(|(k, c)| fold(s[i + k]) == fold(*c));
+    let eq_at = |i: usize| {
+        v.iter()
+            .enumerate()
+            .all(|(k, c)| fold(s[i + k]) == fold(*c))
+    };
     nt::set_last_error(0);
     if v.len() > s.len() {
         return -1;
     }
     let last = s.len() - v.len();
     let found = match flags {
-        0x0010_0000 => eq_at(0).then_some(0),                                 // FIND_STARTSWITH
-        0x0020_0000 => eq_at(last).then_some(last),                           // FIND_ENDSWITH
-        0x0080_0000 => (0..=last).rev().find(|i| eq_at(*i)),                   // FIND_FROMEND
-        _ => (0..=last).find(|i| eq_at(*i)),                                  // FIND_FROMSTART
+        0x0010_0000 => eq_at(0).then_some(0),       // FIND_STARTSWITH
+        0x0020_0000 => eq_at(last).then_some(last), // FIND_ENDSWITH
+        0x0080_0000 => (0..=last).rev().find(|i| eq_at(*i)), // FIND_FROMEND
+        _ => (0..=last).find(|i| eq_at(*i)),        // FIND_FROMSTART
     };
     found.map_or(-1, |i| i as i32)
 }
@@ -849,7 +913,11 @@ extern "win64" fn is_text_unicode(buf: *const u8, size: i32, result: *mut i32) -
     const REVERSE_SIGNATURE: i32 = 0x80;
     const ODD_LENGTH: i32 = 0x200;
     const NULL_BYTES: i32 = 0x1000;
-    let want = if result.is_null() { -1 } else { unsafe { *result } };
+    let want = if result.is_null() {
+        -1
+    } else {
+        unsafe { *result }
+    };
     if buf.is_null() || size < 2 {
         if !result.is_null() {
             unsafe { *result = 0 };
@@ -885,18 +953,32 @@ extern "win64" fn is_text_unicode(buf: *const u8, size: i32, result: *mut i32) -
     if !result.is_null() {
         unsafe { *result = out };
     }
-    (out & (SIGNATURE | STATISTICS | ASCII16) != 0 && out & (ODD_LENGTH | REVERSE_SIGNATURE) == 0) as i32
+    (out & (SIGNATURE | STATISTICS | ASCII16) != 0 && out & (ODD_LENGTH | REVERSE_SIGNATURE) == 0)
+        as i32
 }
 
 /// Get{Thread,User,System,Process}PreferredUILanguages: one language, en-US.
-extern "win64" fn get_preferred_ui_languages(flags: u32, num: *mut u32, buf: *mut u16, cch: *mut u32) -> i32 {
+extern "win64" fn get_preferred_ui_languages(
+    flags: u32,
+    num: *mut u32,
+    buf: *mut u16,
+    cch: *mut u32,
+) -> i32 {
     if cch.is_null() {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
     let lang: &[u16] = if flags & 0x4 != 0 {
         &[b'0' as u16, b'4' as u16, b'0' as u16, b'9' as u16, 0, 0] // MUI_LANGUAGE_ID
     } else {
-        &[b'e' as u16, b'n' as u16, b'-' as u16, b'U' as u16, b'S' as u16, 0, 0]
+        &[
+            b'e' as u16,
+            b'n' as u16,
+            b'-' as u16,
+            b'U' as u16,
+            b'S' as u16,
+            0,
+            0,
+        ]
     };
     unsafe {
         if !num.is_null() {
@@ -914,7 +996,11 @@ extern "win64" fn get_preferred_ui_languages(flags: u32, num: *mut u32, buf: *mu
     1
 }
 
-extern "win64" fn set_thread_preferred_ui_languages(_flags: u32, _langs: *const u16, num: *mut u32) -> i32 {
+extern "win64" fn set_thread_preferred_ui_languages(
+    _flags: u32,
+    _langs: *const u16,
+    num: *mut u32,
+) -> i32 {
     if !num.is_null() {
         unsafe { *num = 1 };
     }
@@ -929,7 +1015,11 @@ extern "win64" fn api_set_query_api_set_presence(name: *const u8, present: *mut 
     unsafe {
         let len = core::ptr::read_unaligned(name as *const u16) as usize / 2;
         let buf = core::ptr::read_unaligned(name.add(8) as *const *const u16);
-        let s = if buf.is_null() { String::new() } else { String::from_utf16_lossy(core::slice::from_raw_parts(buf, len)) };
+        let s = if buf.is_null() {
+            String::new()
+        } else {
+            String::from_utf16_lossy(core::slice::from_raw_parts(buf, len))
+        };
         *present = (crate::win32::dll_kind(&s) != crate::win32::DllKind::None) as u8;
     }
     0
@@ -1008,7 +1098,14 @@ pub fn filetime_to_systemtime(ft: u64) -> [u16; 8] {
 }
 
 pub fn systemtime_to_filetime(st: &[u16; 8]) -> Option<u64> {
-    if st[1] == 0 || st[1] > 12 || st[3] == 0 || st[3] > 31 || st[4] > 23 || st[5] > 59 || st[6] > 59 {
+    if st[1] == 0
+        || st[1] > 12
+        || st[3] == 0
+        || st[3] > 31
+        || st[4] > 23
+        || st[5] > 59
+        || st[6] > 59
+    {
         return None;
     }
     let days = days_from_civil(st[0] as i64, st[1] as u32, st[3] as u32);
@@ -1100,7 +1197,11 @@ extern "win64" fn local_file_time_to_file_time(local: *const u64, ft: *mut u64) 
     1
 }
 
-extern "win64" fn system_time_to_tz_local(_tz: *const c_void, utc: *const u16, local: *mut u16) -> i32 {
+extern "win64" fn system_time_to_tz_local(
+    _tz: *const c_void,
+    utc: *const u16,
+    local: *mut u16,
+) -> i32 {
     if utc.is_null() || local.is_null() {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
@@ -1113,7 +1214,11 @@ extern "win64" fn system_time_to_tz_local(_tz: *const c_void, utc: *const u16, l
     }
 }
 
-extern "win64" fn tz_local_to_system_time(_tz: *const c_void, local: *const u16, utc: *mut u16) -> i32 {
+extern "win64" fn tz_local_to_system_time(
+    _tz: *const c_void,
+    local: *const u16,
+    utc: *mut u16,
+) -> i32 {
     if utc.is_null() || local.is_null() {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
@@ -1132,7 +1237,10 @@ extern "win64" fn get_time_zone_information(tzi: *mut u8) -> u32 {
     if tzi.is_null() {
         return fail(ERROR_INVALID_PARAMETER, 0xFFFF_FFFF);
     }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
     let bias = -(local_offset_secs(now) / 60) as i32;
     unsafe {
         core::ptr::write_bytes(tzi, 0, 172);
@@ -1235,7 +1343,10 @@ extern "win64" fn global_memory_status_ex(p: *mut u8) -> i32 {
     let total = pages * 4096;
     let free = avail * 4096;
     unsafe {
-        put(p.add(4) as *mut u32, (100 - free * 100 / total.max(1)) as u32);
+        put(
+            p.add(4) as *mut u32,
+            (100 - free * 100 / total.max(1)) as u32,
+        );
         put(p.add(8) as *mut u64, total);
         put(p.add(16) as *mut u64, free);
         put(p.add(24) as *mut u64, total);
@@ -1255,7 +1366,10 @@ extern "win64" fn global_memory_status(p: *mut u8) {
     ex[0] = 64;
     global_memory_status_ex(ex.as_mut_ptr());
     unsafe {
-        put(p.add(4) as *mut u32, u32::from_le_bytes(ex[4..8].try_into().unwrap()));
+        put(
+            p.add(4) as *mut u32,
+            u32::from_le_bytes(ex[4..8].try_into().unwrap()),
+        );
         for (i, off) in [8usize, 16, 24, 32, 40, 48].iter().enumerate() {
             let v = u64::from_le_bytes(ex[*off..*off + 8].try_into().unwrap());
             put(p.add(8 + i * 8) as *mut usize, v as usize);
@@ -1272,7 +1386,10 @@ extern "win64" fn get_current_package_id(_len: *mut u32, _buf: *mut u8) -> u32 {
     APPMODEL_ERROR_NO_PACKAGE
 }
 
-extern "win64" fn app_policy_get_process_termination_method(_token: usize, policy: *mut u32) -> u32 {
+extern "win64" fn app_policy_get_process_termination_method(
+    _token: usize,
+    policy: *mut u32,
+) -> u32 {
     unsafe { put(policy, 0) }; // AppPolicyProcessTerminationMethod_ExitProcess
     0
 }
@@ -1318,7 +1435,9 @@ pub fn win_prot_to_unix(protect: u32) -> i32 {
         PAGE_READWRITE | PAGE_WRITECOPY => sys::PROT_READ | sys::PROT_WRITE,
         PAGE_EXECUTE => sys::PROT_EXEC | sys::PROT_READ,
         PAGE_EXECUTE_READ => sys::PROT_READ | sys::PROT_EXEC,
-        PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY => sys::PROT_READ | sys::PROT_WRITE | sys::PROT_EXEC,
+        PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY => {
+            sys::PROT_READ | sys::PROT_WRITE | sys::PROT_EXEC
+        }
         _ => sys::PROT_READ | sys::PROT_WRITE,
     }
 }
@@ -1344,7 +1463,12 @@ fn region_containing(addr: usize) -> Option<(usize, usize)> {
         .map(|(b, s)| (*b, *s))
 }
 
-extern "win64" fn virtual_alloc(addr: *mut c_void, size: usize, alloc_type: u32, protect: u32) -> *mut c_void {
+extern "win64" fn virtual_alloc(
+    addr: *mut c_void,
+    size: usize,
+    alloc_type: u32,
+    protect: u32,
+) -> *mut c_void {
     if size == 0 {
         return fail(ERROR_INVALID_PARAMETER, core::ptr::null_mut());
     }
@@ -1364,7 +1488,11 @@ extern "win64" fn virtual_alloc(addr: *mut c_void, size: usize, alloc_type: u32,
         }
     }
     let len = (size + 0xFFF) & !0xFFF;
-    let map_prot = if alloc_type & MEM_COMMIT != 0 { prot } else { sys::PROT_NONE };
+    let map_prot = if alloc_type & MEM_COMMIT != 0 {
+        prot
+    } else {
+        sys::PROT_NONE
+    };
     let mut flags = sys::MAP_PRIVATE | sys::MAP_ANONYMOUS | sys::MAP_NORESERVE;
     if a != 0 {
         flags |= sys::MAP_FIXED_NOREPLACE;
@@ -1380,7 +1508,12 @@ extern "win64" fn virtual_alloc(addr: *mut c_void, size: usize, alloc_type: u32,
         return fail(ERROR_NOT_ENOUGH_MEMORY, core::ptr::null_mut());
     }
     REGIONS.lock().unwrap().get_map().insert(p as usize, len);
-    trace(|| format!("VirtualAlloc(0x{:x}, {}, 0x{:x}, 0x{:x}) -> {:p}", a, size, alloc_type, protect, p));
+    trace(|| {
+        format!(
+            "VirtualAlloc(0x{:x}, {}, 0x{:x}, 0x{:x}) -> {:p}",
+            a, size, alloc_type, protect, p
+        )
+    });
     p
 }
 
@@ -1431,14 +1564,25 @@ fn find_mapping(addr: usize) -> Option<(usize, usize, bool, bool, bool, bool)> {
     None
 }
 
-extern "win64" fn virtual_protect(addr: *mut c_void, size: usize, new_prot: u32, old: *mut u32) -> i32 {
+extern "win64" fn virtual_protect(
+    addr: *mut c_void,
+    size: usize,
+    new_prot: u32,
+    old: *mut u32,
+) -> i32 {
     let a = addr as usize;
     let start = a & !0xFFF;
     let end = (a + size.max(1) + 0xFFF) & !0xFFF;
     let prev = find_mapping(a)
         .map(|(_, _, r, w, x, _)| unix_prot_to_win(r, w, x))
         .unwrap_or(PAGE_READWRITE);
-    let rc = unsafe { sys::mprotect(start as *mut c_void, end - start, win_prot_to_unix(new_prot)) };
+    let rc = unsafe {
+        sys::mprotect(
+            start as *mut c_void,
+            end - start,
+            win_prot_to_unix(new_prot),
+        )
+    };
     if rc != 0 {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
@@ -1465,11 +1609,24 @@ extern "win64" fn virtual_query(addr: *const c_void, mbi: *mut u8, len: usize) -
                 put(mbi.add(8) as *mut usize, alloc_base);
                 put(mbi.add(16) as *mut u32, PAGE_EXECUTE_READWRITE);
                 put(mbi.add(24) as *mut usize, e - page);
-                put(mbi.add(32) as *mut u32, if prot == PAGE_NOACCESS && !is_image { MEM_RESERVE } else { MEM_COMMIT });
+                put(
+                    mbi.add(32) as *mut u32,
+                    if prot == PAGE_NOACCESS && !is_image {
+                        MEM_RESERVE
+                    } else {
+                        MEM_COMMIT
+                    },
+                );
                 put(mbi.add(36) as *mut u32, prot);
                 put(
                     mbi.add(40) as *mut u32,
-                    if is_image { MEM_IMAGE } else if file { MEM_MAPPED } else { MEM_PRIVATE },
+                    if is_image {
+                        MEM_IMAGE
+                    } else if file {
+                        MEM_MAPPED
+                    } else {
+                        MEM_PRIVATE
+                    },
                 );
             }
         }
@@ -1523,13 +1680,22 @@ pub extern "win64" fn heap_alloc(_heap: usize, flags: u32, bytes: usize) -> *mut
     p
 }
 
-pub extern "win64" fn heap_re_alloc(heap: usize, flags: u32, mem: *mut c_void, bytes: usize) -> *mut c_void {
+pub extern "win64" fn heap_re_alloc(
+    heap: usize,
+    flags: u32,
+    mem: *mut c_void,
+    bytes: usize,
+) -> *mut c_void {
     if mem.is_null() {
         return heap_alloc(heap, flags, bytes);
     }
     if flags & HEAP_REALLOC_IN_PLACE_ONLY != 0 {
         let cur = unsafe { sys::malloc_usable_size(mem) };
-        return if bytes <= cur { mem } else { fail(ERROR_NOT_ENOUGH_MEMORY, core::ptr::null_mut()) };
+        return if bytes <= cur {
+            mem
+        } else {
+            fail(ERROR_NOT_ENOUGH_MEMORY, core::ptr::null_mut())
+        };
     }
     let old = unsafe { sys::malloc_usable_size(mem) };
     let p = unsafe { sys::realloc(mem, bytes.max(1)) };
@@ -1564,7 +1730,13 @@ extern "win64" fn heap_walk(_heap: usize, _entry: *mut c_void) -> i32 {
     fail(ERROR_NO_MORE_ITEMS, 0)
 }
 
-extern "win64" fn heap_query_information(_heap: usize, class: u32, info: *mut u32, len: usize, ret_len: *mut usize) -> i32 {
+extern "win64" fn heap_query_information(
+    _heap: usize,
+    class: u32,
+    info: *mut u32,
+    len: usize,
+    ret_len: *mut usize,
+) -> i32 {
     if class == 0 && len >= 4 {
         unsafe {
             put(info, 2); // low-fragmentation heap
@@ -1578,11 +1750,28 @@ extern "win64" fn heap_query_information(_heap: usize, class: u32, info: *mut u3
 const LMEM_ZEROINIT: u32 = 0x40;
 
 extern "win64" fn local_alloc(flags: u32, bytes: usize) -> *mut c_void {
-    heap_alloc(0, if flags & LMEM_ZEROINIT != 0 { HEAP_ZERO_MEMORY } else { 0 }, bytes)
+    heap_alloc(
+        0,
+        if flags & LMEM_ZEROINIT != 0 {
+            HEAP_ZERO_MEMORY
+        } else {
+            0
+        },
+        bytes,
+    )
 }
 
 extern "win64" fn local_re_alloc(mem: *mut c_void, bytes: usize, flags: u32) -> *mut c_void {
-    heap_re_alloc(0, if flags & LMEM_ZEROINIT != 0 { HEAP_ZERO_MEMORY } else { 0 }, mem, bytes)
+    heap_re_alloc(
+        0,
+        if flags & LMEM_ZEROINIT != 0 {
+            HEAP_ZERO_MEMORY
+        } else {
+            0
+        },
+        mem,
+        bytes,
+    )
 }
 
 extern "win64" fn local_free(mem: *mut c_void) -> *mut c_void {
@@ -1743,7 +1932,11 @@ fn named_objects() -> &'static Mutex<HashMap<String, (WaitKind, Arc<Signal>)>> {
     M.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn create_waitable(kind: WaitKind, name: Option<String>, make: impl FnOnce() -> Arc<Signal>) -> usize {
+fn create_waitable(
+    kind: WaitKind,
+    name: Option<String>,
+    make: impl FnOnce() -> Arc<Signal>,
+) -> usize {
     if let Some(n) = name.filter(|n| !n.is_empty()) {
         let mut objs = named_objects().lock().unwrap();
         if let Some((k, s)) = objs.get(&n) {
@@ -1775,21 +1968,49 @@ fn opt_name_w(p: *const u16) -> Option<String> {
     }
 }
 
-extern "win64" fn create_event_a(_sa: *mut c_void, manual: i32, initial: i32, name: *const c_char) -> usize {
-    create_waitable(WaitKind::Event, opt_name_a(name), || Signal::new(initial != 0, manual != 0))
+extern "win64" fn create_event_a(
+    _sa: *mut c_void,
+    manual: i32,
+    initial: i32,
+    name: *const c_char,
+) -> usize {
+    create_waitable(WaitKind::Event, opt_name_a(name), || {
+        Signal::new(initial != 0, manual != 0)
+    })
 }
 
-extern "win64" fn create_event_w(_sa: *mut c_void, manual: i32, initial: i32, name: *const u16) -> usize {
-    create_waitable(WaitKind::Event, opt_name_w(name), || Signal::new(initial != 0, manual != 0))
+extern "win64" fn create_event_w(
+    _sa: *mut c_void,
+    manual: i32,
+    initial: i32,
+    name: *const u16,
+) -> usize {
+    create_waitable(WaitKind::Event, opt_name_w(name), || {
+        Signal::new(initial != 0, manual != 0)
+    })
 }
 
-extern "win64" fn create_event_ex_w(_sa: *mut c_void, name: *const u16, flags: u32, _access: u32) -> usize {
+extern "win64" fn create_event_ex_w(
+    _sa: *mut c_void,
+    name: *const u16,
+    flags: u32,
+    _access: u32,
+) -> usize {
     // CREATE_EVENT_MANUAL_RESET = 1, CREATE_EVENT_INITIAL_SET = 2
-    create_waitable(WaitKind::Event, opt_name_w(name), || Signal::new(flags & 2 != 0, flags & 1 != 0))
+    create_waitable(WaitKind::Event, opt_name_w(name), || {
+        Signal::new(flags & 2 != 0, flags & 1 != 0)
+    })
 }
 
-extern "win64" fn create_event_ex_a(_sa: *mut c_void, name: *const c_char, flags: u32, _access: u32) -> usize {
-    create_waitable(WaitKind::Event, opt_name_a(name), || Signal::new(flags & 2 != 0, flags & 1 != 0))
+extern "win64" fn create_event_ex_a(
+    _sa: *mut c_void,
+    name: *const c_char,
+    flags: u32,
+    _access: u32,
+) -> usize {
+    create_waitable(WaitKind::Event, opt_name_a(name), || {
+        Signal::new(flags & 2 != 0, flags & 1 != 0)
+    })
 }
 
 fn open_named(name: Option<String>) -> usize {
@@ -1864,8 +2085,15 @@ extern "win64" fn create_mutex_w(_sa: *mut c_void, owned: i32, name: *const u16)
     create_waitable(WaitKind::Mutex, opt_name_w(name), || new_mutex(owned != 0))
 }
 
-extern "win64" fn create_mutex_ex_w(_sa: *mut c_void, name: *const u16, flags: u32, _access: u32) -> usize {
-    create_waitable(WaitKind::Mutex, opt_name_w(name), || new_mutex(flags & 1 != 0))
+extern "win64" fn create_mutex_ex_w(
+    _sa: *mut c_void,
+    name: *const u16,
+    flags: u32,
+    _access: u32,
+) -> usize {
+    create_waitable(WaitKind::Mutex, opt_name_w(name), || {
+        new_mutex(flags & 1 != 0)
+    })
 }
 
 extern "win64" fn open_mutex_w(_access: u32, _inherit: i32, name: *const u16) -> usize {
@@ -1900,16 +2128,39 @@ fn new_semaphore(initial: i32, max: i32) -> Arc<Signal> {
     s
 }
 
-extern "win64" fn create_semaphore_a(_sa: *mut c_void, initial: i32, max: i32, name: *const c_char) -> usize {
-    create_waitable(WaitKind::Semaphore, opt_name_a(name), || new_semaphore(initial, max))
+extern "win64" fn create_semaphore_a(
+    _sa: *mut c_void,
+    initial: i32,
+    max: i32,
+    name: *const c_char,
+) -> usize {
+    create_waitable(WaitKind::Semaphore, opt_name_a(name), || {
+        new_semaphore(initial, max)
+    })
 }
 
-extern "win64" fn create_semaphore_w(_sa: *mut c_void, initial: i32, max: i32, name: *const u16) -> usize {
-    create_waitable(WaitKind::Semaphore, opt_name_w(name), || new_semaphore(initial, max))
+extern "win64" fn create_semaphore_w(
+    _sa: *mut c_void,
+    initial: i32,
+    max: i32,
+    name: *const u16,
+) -> usize {
+    create_waitable(WaitKind::Semaphore, opt_name_w(name), || {
+        new_semaphore(initial, max)
+    })
 }
 
-extern "win64" fn create_semaphore_ex_w(_sa: *mut c_void, initial: i32, max: i32, name: *const u16, _f: u32, _a: u32) -> usize {
-    create_waitable(WaitKind::Semaphore, opt_name_w(name), || new_semaphore(initial, max))
+extern "win64" fn create_semaphore_ex_w(
+    _sa: *mut c_void,
+    initial: i32,
+    max: i32,
+    name: *const u16,
+    _f: u32,
+    _a: u32,
+) -> usize {
+    create_waitable(WaitKind::Semaphore, opt_name_w(name), || {
+        new_semaphore(initial, max)
+    })
 }
 
 extern "win64" fn release_semaphore(h: usize, n: i32, prev: *mut i32) -> i32 {
@@ -2080,7 +2331,12 @@ extern "win64" fn sleep_condition_variable_cs(cv: *mut usize, cs: *mut u8, ms: u
     }
 }
 
-extern "win64" fn sleep_condition_variable_srw(cv: *mut usize, lock: *mut usize, ms: u32, flags: u32) -> i32 {
+extern "win64" fn sleep_condition_variable_srw(
+    cv: *mut usize,
+    lock: *mut usize,
+    ms: u32,
+    flags: u32,
+) -> i32 {
     let shared = flags & 1 != 0; // CONDITION_VARIABLE_LOCKMODE_SHARED
     let l = lock as usize;
     let ok = cv_wait(
@@ -2119,8 +2375,17 @@ extern "win64" fn wake_all_condition_variable(cv: *mut usize) {
 
 // --- WaitOnAddress -------------------------------------------------------------
 
-extern "win64" fn wait_on_address(addr: *const u8, compare: *const u8, size: usize, ms: u32) -> i32 {
-    let deadline = if ms == INFINITE { None } else { Some(Instant::now() + Duration::from_millis(ms as u64)) };
+extern "win64" fn wait_on_address(
+    addr: *const u8,
+    compare: *const u8,
+    size: usize,
+    ms: u32,
+) -> i32 {
+    let deadline = if ms == INFINITE {
+        None
+    } else {
+        Some(Instant::now() + Duration::from_millis(ms as u64))
+    };
     loop {
         let same = unsafe {
             core::slice::from_raw_parts(addr, size) == core::slice::from_raw_parts(compare, size)
@@ -2143,7 +2408,12 @@ extern "win64" fn wake_by_address(_addr: *const u8) {}
 
 static INIT_ONCE_LOCK: Mutex<()> = Mutex::new(());
 
-extern "win64" fn init_once_execute_once(once: *mut usize, func: usize, param: usize, ctx: *mut usize) -> i32 {
+extern "win64" fn init_once_execute_once(
+    once: *mut usize,
+    func: usize,
+    param: usize,
+    ctx: *mut usize,
+) -> i32 {
     if once.is_null() {
         return 0;
     }
@@ -2164,7 +2434,12 @@ extern "win64" fn init_once_execute_once(once: *mut usize, func: usize, param: u
     }
 }
 
-extern "win64" fn init_once_begin_initialize(once: *mut usize, _flags: u32, pending: *mut i32, ctx: *mut usize) -> i32 {
+extern "win64" fn init_once_begin_initialize(
+    once: *mut usize,
+    _flags: u32,
+    pending: *mut i32,
+    ctx: *mut usize,
+) -> i32 {
     unsafe {
         if *once & 3 == 2 {
             put(pending, 0);
@@ -2287,11 +2562,17 @@ extern "win64" fn free_environment_strings(p: *mut c_void) -> i32 {
 fn env_lookup(name: &str) -> Option<String> {
     std::env::var(name).ok().or_else(|| {
         let up = name.to_uppercase();
-        std::env::vars().find(|(k, _)| k.to_uppercase() == up).map(|(_, v)| v)
+        std::env::vars()
+            .find(|(k, _)| k.to_uppercase() == up)
+            .map(|(_, v)| v)
     })
 }
 
-extern "win64" fn get_environment_variable_a(name: *const c_char, buf: *mut c_char, size: u32) -> u32 {
+extern "win64" fn get_environment_variable_a(
+    name: *const c_char,
+    buf: *mut c_char,
+    size: u32,
+) -> u32 {
     let n = unsafe { ansi_ptr_to_string(name) };
     match env_lookup(&n) {
         Some(v) => unsafe { copy_out_ansi(&v, buf, size) },
@@ -2356,7 +2637,11 @@ pub fn expand_env(src: &str) -> String {
     out
 }
 
-extern "win64" fn expand_environment_strings_a(src: *const c_char, dst: *mut c_char, size: u32) -> u32 {
+extern "win64" fn expand_environment_strings_a(
+    src: *const c_char,
+    dst: *mut c_char,
+    size: u32,
+) -> u32 {
     let s = expand_env(&unsafe { ansi_ptr_to_string(src) });
     let need = s.len() as u32 + 1;
     if !dst.is_null() && need <= size {
@@ -2389,7 +2674,10 @@ pub fn set_command_line(line: &str) {
 }
 
 pub fn command_line() -> String {
-    CMDLINE.get().map(|c| c.a.to_string_lossy().into_owned()).unwrap_or_default()
+    CMDLINE
+        .get()
+        .map(|c| c.a.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 extern "win64" fn get_command_line_a() -> *const c_char {
@@ -2398,7 +2686,10 @@ extern "win64" fn get_command_line_a() -> *const c_char {
 
 extern "win64" fn get_command_line_w() -> *const u16 {
     static EMPTY: [u16; 1] = [0];
-    CMDLINE.get().map(|c| c.w.as_ptr()).unwrap_or(EMPTY.as_ptr())
+    CMDLINE
+        .get()
+        .map(|c| c.w.as_ptr())
+        .unwrap_or(EMPTY.as_ptr())
 }
 
 unsafe fn fill_startup_info(p: *mut u8, wide: bool) {
@@ -2452,12 +2743,20 @@ fn module_handle_ex(flags: u32, name: Option<String>, raw: usize, out: *mut usiz
 }
 
 extern "win64" fn get_module_handle_ex_a(flags: u32, name: *const c_char, out: *mut usize) -> i32 {
-    let n = if flags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS != 0 { None } else { opt_name_a(name) };
+    let n = if flags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS != 0 {
+        None
+    } else {
+        opt_name_a(name)
+    };
     module_handle_ex(flags, n, name as usize, out)
 }
 
 extern "win64" fn get_module_handle_ex_w(flags: u32, name: *const u16, out: *mut usize) -> i32 {
-    let n = if flags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS != 0 { None } else { opt_name_w(name) };
+    let n = if flags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS != 0 {
+        None
+    } else {
+        opt_name_w(name)
+    };
     module_handle_ex(flags, n, name as usize, out)
 }
 
@@ -2470,7 +2769,11 @@ extern "win64" fn get_module_file_name_a(module: usize, buf: *mut c_char, size: 
                     let b = p.as_bytes();
                     let m = (size - 1) as usize;
                     unsafe {
-                        core::ptr::copy_nonoverlapping(b.as_ptr() as *const c_char, buf, m.min(b.len()));
+                        core::ptr::copy_nonoverlapping(
+                            b.as_ptr() as *const c_char,
+                            buf,
+                            m.min(b.len()),
+                        );
                         *buf.add(m.min(b.len())) = 0;
                     }
                 }
@@ -2546,7 +2849,14 @@ extern "win64" fn get_proc_address(module: usize, name: *const c_char) -> usize 
     } else {
         let n = unsafe { ansi_ptr_to_string(name) };
         let a = loader::get_proc_address(module, &n);
-        trace(|| format!("GetProcAddress(0x{:x}, {:?}) -> 0x{:x}", module, n, a.unwrap_or(0)));
+        trace(|| {
+            format!(
+                "GetProcAddress(0x{:x}, {:?}) -> 0x{:x}",
+                module,
+                n,
+                a.unwrap_or(0)
+            )
+        });
         a
     };
     match addr {
@@ -2713,7 +3023,13 @@ const FORMAT_MESSAGE_FROM_STRING: u32 = 0x400;
 const FORMAT_MESSAGE_FROM_SYSTEM: u32 = 0x1000;
 const FORMAT_MESSAGE_ARGUMENT_ARRAY: u32 = 0x2000;
 
-fn format_message(flags: u32, src: Option<String>, id: u32, args: *const usize, wide_args: bool) -> Option<String> {
+fn format_message(
+    flags: u32,
+    src: Option<String>,
+    id: u32,
+    args: *const usize,
+    wide_args: bool,
+) -> Option<String> {
     let template = if flags & FORMAT_MESSAGE_FROM_STRING != 0 {
         src?
     } else if flags & FORMAT_MESSAGE_FROM_SYSTEM != 0 {
@@ -2899,15 +3215,40 @@ pub fn resolve(name: &str) -> Option<usize> {
         "WaitForMultipleObjectsEx" => a!(wait_for_multiple_objects_ex),
         "IsWow64Process" => a!(is_wow64_process),
         "GetPriorityClass" => a!(get_priority_class),
-        "SetPriorityClass" | "SetThreadPriority" | "SetThreadPriorityBoost" | "SetProcessPriorityBoost"
-        | "SetThreadStackGuarantee" | "SetProcessAffinityMask" | "SetProcessDEPPolicy"
-        | "SetThreadAffinityMask" | "SetProcessWorkingSetSize" | "SetThreadIdealProcessor"
-        | "SetProcessShutdownParameters" | "SetHandleInformation" | "VirtualLock" | "VirtualUnlock"
-        | "HeapValidate" | "HeapLock" | "HeapUnlock" | "HeapSetInformation" | "HeapDestroy"
-        | "SetConsoleCtrlHandler" | "SetFileApisToANSI" | "SetFileApisToOEM" | "DisableThreadLibraryCalls"
-        | "SetDllDirectoryA" | "SetDllDirectoryW" | "SetDefaultDllDirectories" | "SetSearchPathMode"
-        | "LocalUnlock2" | "GlobalUnlock" | "UnregisterWaitEx" | "SetProcessMitigationPolicy"
-        | "AreFileApisANSI" | "SetThreadDescription" | "CloseThreadpoolWork" => a!(return_true),
+        "SetPriorityClass"
+        | "SetThreadPriority"
+        | "SetThreadPriorityBoost"
+        | "SetProcessPriorityBoost"
+        | "SetThreadStackGuarantee"
+        | "SetProcessAffinityMask"
+        | "SetProcessDEPPolicy"
+        | "SetThreadAffinityMask"
+        | "SetProcessWorkingSetSize"
+        | "SetThreadIdealProcessor"
+        | "SetProcessShutdownParameters"
+        | "SetHandleInformation"
+        | "VirtualLock"
+        | "VirtualUnlock"
+        | "HeapValidate"
+        | "HeapLock"
+        | "HeapUnlock"
+        | "HeapSetInformation"
+        | "HeapDestroy"
+        | "SetConsoleCtrlHandler"
+        | "SetFileApisToANSI"
+        | "SetFileApisToOEM"
+        | "DisableThreadLibraryCalls"
+        | "SetDllDirectoryA"
+        | "SetDllDirectoryW"
+        | "SetDefaultDllDirectories"
+        | "SetSearchPathMode"
+        | "LocalUnlock2"
+        | "GlobalUnlock"
+        | "UnregisterWaitEx"
+        | "SetProcessMitigationPolicy"
+        | "AreFileApisANSI"
+        | "SetThreadDescription"
+        | "CloseThreadpoolWork" => a!(return_true),
         "GetThreadPriority" => a!(get_thread_priority),
         "GetProcessAffinityMask" => a!(get_process_affinity_mask),
         "GetProcessTimes" | "GetThreadTimes" => a!(get_process_times),
@@ -2930,9 +3271,13 @@ pub fn resolve(name: &str) -> Option<usize> {
         "VerifyVersionInfoA" => a!(verify_version_info_a),
         "FindStringOrdinal" => a!(find_string_ordinal),
         "IsTextUnicode" => a!(is_text_unicode),
-        "GetThreadPreferredUILanguages" | "GetUserPreferredUILanguages" | "GetSystemPreferredUILanguages"
+        "GetThreadPreferredUILanguages"
+        | "GetUserPreferredUILanguages"
+        | "GetSystemPreferredUILanguages"
         | "GetProcessPreferredUILanguages" => a!(get_preferred_ui_languages),
-        "SetThreadPreferredUILanguages" | "SetProcessPreferredUILanguages" => a!(set_thread_preferred_ui_languages),
+        "SetThreadPreferredUILanguages" | "SetProcessPreferredUILanguages" => {
+            a!(set_thread_preferred_ui_languages)
+        }
         "ApiSetQueryApiSetPresence" => a!(api_set_query_api_set_presence),
         "ResolveDelayLoadedAPI" => a!(crate::loader::resolve_delay_loaded_api),
         "GetTickCount" => a!(get_tick_count),
@@ -2940,7 +3285,9 @@ pub fn resolve(name: &str) -> Option<usize> {
         "QueryPerformanceCounter" => a!(query_performance_counter),
         "QueryPerformanceFrequency" => a!(query_performance_frequency),
         "QueryUnbiasedInterruptTime" | "QueryInterruptTime" => a!(query_unbiased_interrupt_time),
-        "GetSystemTimeAsFileTime" | "GetSystemTimePreciseAsFileTime" => a!(get_system_time_as_file_time),
+        "GetSystemTimeAsFileTime" | "GetSystemTimePreciseAsFileTime" => {
+            a!(get_system_time_as_file_time)
+        }
         "GetSystemTime" => a!(get_system_time),
         "GetLocalTime" => a!(get_local_time),
         "SetLocalTime" | "SetSystemTime" => a!(set_time_denied),
@@ -2948,8 +3295,12 @@ pub fn resolve(name: &str) -> Option<usize> {
         "SystemTimeToFileTime" => a!(system_time_to_file_time),
         "FileTimeToLocalFileTime" => a!(file_time_to_local_file_time),
         "LocalFileTimeToFileTime" => a!(local_file_time_to_file_time),
-        "SystemTimeToTzSpecificLocalTime" | "SystemTimeToTzSpecificLocalTimeEx" => a!(system_time_to_tz_local),
-        "TzSpecificLocalTimeToSystemTime" | "TzSpecificLocalTimeToSystemTimeEx" => a!(tz_local_to_system_time),
+        "SystemTimeToTzSpecificLocalTime" | "SystemTimeToTzSpecificLocalTimeEx" => {
+            a!(system_time_to_tz_local)
+        }
+        "TzSpecificLocalTimeToSystemTime" | "TzSpecificLocalTimeToSystemTimeEx" => {
+            a!(tz_local_to_system_time)
+        }
         "GetTimeZoneInformation" => a!(get_time_zone_information),
         "GetDynamicTimeZoneInformation" => a!(get_dynamic_time_zone_information),
         "CompareFileTime" => a!(compare_file_time),
@@ -2964,14 +3315,20 @@ pub fn resolve(name: &str) -> Option<usize> {
         "GlobalMemoryStatusEx" => a!(global_memory_status_ex),
         "GlobalMemoryStatus" => a!(global_memory_status),
         "Beep" => a!(beep),
-        "GetCurrentPackageId" | "GetCurrentPackageFullName" | "GetCurrentPackageFamilyName"
+        "GetCurrentPackageId"
+        | "GetCurrentPackageFullName"
+        | "GetCurrentPackageFamilyName"
         | "GetPackageFamilyName" => a!(get_current_package_id),
-        "AppPolicyGetProcessTerminationMethod" | "AppPolicyGetThreadInitializationType"
-        | "AppPolicyGetShowDeveloperDiagnostic" | "AppPolicyGetWindowingModel" => {
+        "AppPolicyGetProcessTerminationMethod"
+        | "AppPolicyGetThreadInitializationType"
+        | "AppPolicyGetShowDeveloperDiagnostic"
+        | "AppPolicyGetWindowingModel" => {
             a!(app_policy_get_process_termination_method)
         }
         "GetLargePageMinimum" => a!(get_large_page_minimum),
-        "EncodePointer" | "DecodePointer" | "EncodeSystemPointer" | "DecodeSystemPointer" => a!(identity_pointer),
+        "EncodePointer" | "DecodePointer" | "EncodeSystemPointer" | "DecodeSystemPointer" => {
+            a!(identity_pointer)
+        }
         "VirtualAlloc" => a!(virtual_alloc),
         "VirtualFree" => a!(virtual_free),
         "VirtualProtect" => a!(virtual_protect),
@@ -2993,7 +3350,8 @@ pub fn resolve(name: &str) -> Option<usize> {
         "LocalSize" | "GlobalSize" => a!(local_size),
         "LocalLock" | "GlobalLock" | "LocalHandle" | "GlobalHandle" => a!(local_lock),
         "LocalUnlock" => a!(local_unlock),
-        "IsBadReadPtr" | "IsBadWritePtr" | "IsBadCodePtr" | "IsBadStringPtrA" | "IsBadStringPtrW" => {
+        "IsBadReadPtr" | "IsBadWritePtr" | "IsBadCodePtr" | "IsBadStringPtrA"
+        | "IsBadStringPtrW" => {
             a!(return_false)
         }
         "InitializeCriticalSection" => a!(initialize_critical_section),

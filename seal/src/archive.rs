@@ -194,10 +194,18 @@ pub fn inspect_archive(pkg_path: &Path) -> Result<(PackageMeta, Vec<FileEntry>),
         return Err(format!("failed to extract archive {}", pkg_path.display()));
     }
 
-    let info_text = fs::read_to_string(tmp.path().join(SEALINFO_NAME))
-        .map_err(|_| format!("{} is not a valid seal archive (missing .SEALINFO)", pkg_path.display()))?;
-    let files_text = fs::read_to_string(tmp.path().join(SEALFILES_NAME))
-        .map_err(|_| format!("{} is not a valid seal archive (missing .SEALFILES)", pkg_path.display()))?;
+    let info_text = fs::read_to_string(tmp.path().join(SEALINFO_NAME)).map_err(|_| {
+        format!(
+            "{} is not a valid seal archive (missing .SEALINFO)",
+            pkg_path.display()
+        )
+    })?;
+    let files_text = fs::read_to_string(tmp.path().join(SEALFILES_NAME)).map_err(|_| {
+        format!(
+            "{} is not a valid seal archive (missing .SEALFILES)",
+            pkg_path.display()
+        )
+    })?;
 
     let meta = PackageMeta::from_sealinfo(&info_text)?;
     let files = parse_manifest(&files_text)?;
@@ -205,10 +213,9 @@ pub fn inspect_archive(pkg_path: &Path) -> Result<(PackageMeta, Vec<FileEntry>),
 }
 
 fn has_shared_libs(files: &[FileEntry]) -> bool {
-    files.iter().any(|f| {
-        f.kind != FileKind::Dir
-            && (f.path.ends_with(".so") || f.path.contains(".so."))
-    })
+    files
+        .iter()
+        .any(|f| f.kind != FileKind::Dir && (f.path.ends_with(".so") || f.path.contains(".so.")))
 }
 
 fn has_desktop_files(files: &[FileEntry]) -> bool {

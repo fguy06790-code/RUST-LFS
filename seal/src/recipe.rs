@@ -109,10 +109,8 @@ pub fn build_recipe(recipe_path: &Path, out_dir: &Path) -> Result<(PackageMeta, 
     let work = TempDir::new(&format!("seal-build-{}", recipe.name))?;
     let build_dir = work.path().join("build");
     let dest_dir = work.path().join("dest");
-    fs::create_dir_all(&build_dir)
-        .map_err(|e| format!("failed creating build dir: {}", e))?;
-    fs::create_dir_all(&dest_dir)
-        .map_err(|e| format!("failed creating dest dir: {}", e))?;
+    fs::create_dir_all(&build_dir).map_err(|e| format!("failed creating build dir: {}", e))?;
+    fs::create_dir_all(&dest_dir).map_err(|e| format!("failed creating dest dir: {}", e))?;
 
     let jobs = env::var("JOBS").unwrap_or_else(|_| "1".to_string());
     let prefix = env::var("PREFIX").unwrap_or_else(|_| "/usr".to_string());

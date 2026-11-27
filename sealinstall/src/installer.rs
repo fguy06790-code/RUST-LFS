@@ -176,9 +176,7 @@ fn root_has_prog(root: &Path, prog: &str) -> bool {
 pub fn bootloader_available(root: &Path, name: &str) -> bool {
     match name {
         "grub-efi" => root.join(GRUB_EFI_DIR).is_dir() && root_has_prog(root, "grub-install"),
-        "systemd-boot" => {
-            root.join(SYSTEMD_BOOT_EFI).is_file() && root_has_prog(root, "bootctl")
-        }
+        "systemd-boot" => root.join(SYSTEMD_BOOT_EFI).is_file() && root_has_prog(root, "bootctl"),
         "sealboot" => root.join(SEALBOOT_EFI).is_file(),
         _ => false,
     }
@@ -414,7 +412,11 @@ fn find_kernel_in_boot(root: &Path) -> Option<(String, Option<String>)> {
         .filter_map(|e| e.file_name().into_string().ok())
         .collect();
     names.sort();
-    let kernel = names.iter().rev().find(|n| n.starts_with("vmlinuz"))?.clone();
+    let kernel = names
+        .iter()
+        .rev()
+        .find(|n| n.starts_with("vmlinuz"))?
+        .clone();
     let version = kernel
         .trim_start_matches("vmlinuz")
         .trim_start_matches('-')
@@ -546,7 +548,10 @@ fn secure_accounts(mount_root: &Path, mnt: &str, cfg: &InstallConfig) -> Result<
 
     if u != LIVE_USER && user_exists(mount_root, LIVE_USER) {
         if run_step(false, "chroot", &[mnt, "userdel", "-r", LIVE_USER]).is_err() {
-            println!("warning: could not fully remove the live user '{}'", LIVE_USER);
+            println!(
+                "warning: could not fully remove the live user '{}'",
+                LIVE_USER
+            );
         }
     }
 
@@ -829,7 +834,10 @@ fn install_systemd_boot(t: &BootTarget) -> Result<(), String> {
     }
     entry.push_str(&format!("options {} quiet\n", t.kernel_opts));
     write_file(&esp.join("loader/entries/seal.conf"), &entry)?;
-    write_file(&esp.join("loader/loader.conf"), "default seal.conf\ntimeout 5\n")?;
+    write_file(
+        &esp.join("loader/loader.conf"),
+        "default seal.conf\ntimeout 5\n",
+    )?;
 
     let in_target = bootloader_available(t.mount_root, "systemd-boot");
     if bootctl_install(t, in_target, false).is_err() {
@@ -883,14 +891,24 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
     let mut bios_disk: Option<String> = None;
     let (efi_part, root_part, should_format_efi) = match cfg.target_mode.as_str() {
         "image" => {
-            run_step(dry_run, "truncate", &["-s", &cfg.image_size, &cfg.target_path])?;
+            run_step(
+                dry_run,
+                "truncate",
+                &["-s", &cfg.image_size, &cfg.target_path],
+            )?;
             make_gpt_layout(dry_run, &cfg.target_path, &cfg.filesystem)?;
 
             let ldev = if dry_run {
-                println!("[dry-run] losetup --find --show --partscan {}", cfg.target_path);
+                println!(
+                    "[dry-run] losetup --find --show --partscan {}",
+                    cfg.target_path
+                );
                 "/dev/loop0".to_string()
             } else {
-                let d = capture_cmd("losetup", &["--find", "--show", "--partscan", &cfg.target_path])?;
+                let d = capture_cmd(
+                    "losetup",
+                    &["--find", "--show", "--partscan", &cfg.target_path],
+                )?;
                 guard.loop_dev = Some(d.clone());
                 d
             };
@@ -950,8 +968,14 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
     let efi_mnt = mount_root.join("boot/efi");
     let efi_mnt_str = efi_mnt.to_string_lossy().into_owned();
     if dry_run {
-        println!("[dry-run] mkdir -p {} && mount {} {}", mnt_str, root_part, mnt_str);
-        println!("[dry-run] mkdir -p {} && mount {} {}", efi_mnt_str, efi_part, efi_mnt_str);
+        println!(
+            "[dry-run] mkdir -p {} && mount {} {}",
+            mnt_str, root_part, mnt_str
+        );
+        println!(
+            "[dry-run] mkdir -p {} && mount {} {}",
+            efi_mnt_str, efi_part, efi_mnt_str
+        );
     } else {
         fs::create_dir_all(&mount_root).map_err(|e| format!("mkdir {}: {}", mnt_str, e))?;
         run_step(false, "mount", &[&root_part, &mnt_str])?;
@@ -1012,7 +1036,10 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
 
     // 5. Identify the new partitions. The kernel line uses root=PARTUUID=, which the kernel
     //    resolves by itself; root=UUID= only works when an initramfs is present (LFS has none).
-    stage(3, "Setting up your account, computer name, time zone and keyboard");
+    stage(
+        3,
+        "Setting up your account, computer name, time zone and keyboard",
+    );
     let (efi_uuid, root_uuid, root_partuuid) = if dry_run {
         (
             "DRYRUN-EFI-UUID".to_string(),
@@ -1044,7 +1071,11 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
     );
 
     if cfg.swap_mode == "swapfile" {
-        run_step(dry_run, "fallocate", &["-l", "4G", &format!("{}/swapfile", mnt_str)])?;
+        run_step(
+            dry_run,
+            "fallocate",
+            &["-l", "4G", &format!("{}/swapfile", mnt_str)],
+        )?;
         run_step(dry_run, "chmod", &["600", &format!("{}/swapfile", mnt_str)])?;
         run_step(dry_run, "mkswap", &[&format!("{}/swapfile", mnt_str)])?;
         fstab.push_str("/swapfile  none  swap  sw  0 0\n");
@@ -1069,7 +1100,10 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
             }
         );
         println!("[dry-run] kernel command line: {}", kernel_opts);
-        println!("[dry-run] keyboard layout {} (console + desktop), locale {}", cfg.keyboard, cfg.locale);
+        println!(
+            "[dry-run] keyboard layout {} (console + desktop), locale {}",
+            cfg.keyboard, cfg.locale
+        );
         if cfg.install_source == "netinstall" {
             println!(
                 "[dry-run] chroot seal-setup-desktop --profile {}{}{}: KDE Plasma, Seal Store (Flatpak + Flathub + Discover){}{}",
@@ -1125,7 +1159,10 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
     let _ = run_step(false, "chmod", &["1777", &format!("{}/tmp", mnt_str)]);
 
     write_file(&mount_root.join("etc/fstab"), &fstab)?;
-    write_file(&mount_root.join("etc/hostname"), &format!("{}\n", cfg.hostname))?;
+    write_file(
+        &mount_root.join("etc/hostname"),
+        &format!("{}\n", cfg.hostname),
+    )?;
     write_file(
         &mount_root.join("etc/hosts"),
         &format!(
@@ -1148,15 +1185,34 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
     // Virtual filesystems for the chroot steps. /sys is bound recursively so efivarfs is
     // visible and grub-install / bootctl can create UEFI boot entries.
     // --rbind so /dev/pts (terminals for apt and package scripts) is there too.
-    run_step(false, "mount", &["--rbind", "/dev", &format!("{}/dev", mnt_str)])?;
-    run_step(false, "mount", &["-t", "proc", "proc", &format!("{}/proc", mnt_str)])?;
-    run_step(false, "mount", &["--rbind", "/sys", &format!("{}/sys", mnt_str)])?;
-    run_step(false, "mount", &["-t", "tmpfs", "tmpfs", &format!("{}/run", mnt_str)])?;
+    run_step(
+        false,
+        "mount",
+        &["--rbind", "/dev", &format!("{}/dev", mnt_str)],
+    )?;
+    run_step(
+        false,
+        "mount",
+        &["-t", "proc", "proc", &format!("{}/proc", mnt_str)],
+    )?;
+    run_step(
+        false,
+        "mount",
+        &["--rbind", "/sys", &format!("{}/sys", mnt_str)],
+    )?;
+    run_step(
+        false,
+        "mount",
+        &["-t", "tmpfs", "tmpfs", &format!("{}/run", mnt_str)],
+    )?;
 
     // Timezone
     let tz_target = format!("/usr/share/zoneinfo/{}", cfg.timezone);
     if !mount_root.join(tz_target.trim_start_matches('/')).exists() {
-        println!("warning: timezone '{}' not found in the new system", cfg.timezone);
+        println!(
+            "warning: timezone '{}' not found in the new system",
+            cfg.timezone
+        );
     }
     let _ = run_step(
         false,
@@ -1174,7 +1230,10 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
     // Download the desktop: KDE Plasma, Seal Store (Flatpak + Flathub + Discover), Chrome,
     // Windows support. A failure here (no internet) still leaves a bootable console system.
     if cfg.install_source == "netinstall" {
-        stage(4, "Downloading KDE Plasma, the Seal Store, Chrome and Windows support");
+        stage(
+            4,
+            "Downloading KDE Plasma, the Seal Store, Chrome and Windows support",
+        );
         if debian {
             if let Err(e) = run_desktop_setup(&mount_root, &mnt_str, cfg, bios_disk.as_deref()) {
                 warnings.push(format!(
@@ -1183,10 +1242,15 @@ pub fn run_install(cfg: &InstallConfig, dry_run: bool) -> Result<(), String> {
                 ));
             }
         } else {
-            warnings.push("netinstall needs a Debian-based Seal ISO; the desktop was not downloaded".into());
+            warnings.push(
+                "netinstall needs a Debian-based Seal ISO; the desktop was not downloaded".into(),
+            );
         }
     } else {
-        stage(4, "Desktop download skipped (live-clone copies the running system as it is)");
+        stage(
+            4,
+            "Desktop download skipped (live-clone copies the running system as it is)",
+        );
     }
     configure_locale(&mount_root, &mnt_str, cfg, &mut warnings);
 
@@ -1271,11 +1335,27 @@ fn stage(n: u32, msg: &str) {
 ///   3  rest    Seal Linux root
 fn make_gpt_layout(dry_run: bool, dev: &str, fs_type: &str) -> Result<(), String> {
     run_step(dry_run, "parted", &["-s", dev, "mklabel", "gpt"])?;
-    run_step(dry_run, "parted", &["-s", dev, "mkpart", "BIOSBOOT", "1MiB", "2MiB"])?;
-    run_step(dry_run, "parted", &["-s", dev, "set", "1", "bios_grub", "on"])?;
-    run_step(dry_run, "parted", &["-s", dev, "mkpart", "ESP", "fat32", "2MiB", "514MiB"])?;
+    run_step(
+        dry_run,
+        "parted",
+        &["-s", dev, "mkpart", "BIOSBOOT", "1MiB", "2MiB"],
+    )?;
+    run_step(
+        dry_run,
+        "parted",
+        &["-s", dev, "set", "1", "bios_grub", "on"],
+    )?;
+    run_step(
+        dry_run,
+        "parted",
+        &["-s", dev, "mkpart", "ESP", "fat32", "2MiB", "514MiB"],
+    )?;
     run_step(dry_run, "parted", &["-s", dev, "set", "2", "esp", "on"])?;
-    run_step(dry_run, "parted", &["-s", dev, "mkpart", "SEALROOT", fs_type, "514MiB", "100%"])?;
+    run_step(
+        dry_run,
+        "parted",
+        &["-s", dev, "mkpart", "SEALROOT", fs_type, "514MiB", "100%"],
+    )?;
     Ok(())
 }
 
@@ -1299,7 +1379,11 @@ fn disk_by_id(disk: &str) -> String {
         let mut names: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
         names.sort();
         for p in names {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+            let name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
             if name.contains("-part") {
                 continue;
             }
@@ -1323,7 +1407,10 @@ fn copy_resolv_conf(mount_root: &Path) {
         return;
     };
     let dst = mount_root.join("etc/resolv.conf");
-    if fs::symlink_metadata(&dst).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+    if fs::symlink_metadata(&dst)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
         let _ = fs::remove_file(&dst);
     }
     let _ = fs::write(&dst, text);
@@ -1374,7 +1461,10 @@ fn configure_keyboard(mount_root: &Path, cfg: &InstallConfig) {
             k
         ),
     );
-    let _ = fs::write(mount_root.join("etc/vconsole.conf"), format!("KEYMAP={}\n", k));
+    let _ = fs::write(
+        mount_root.join("etc/vconsole.conf"),
+        format!("KEYMAP={}\n", k),
+    );
     let xorg = mount_root.join("etc/X11/xorg.conf.d");
     if fs::create_dir_all(&xorg).is_ok() {
         let _ = fs::write(
@@ -1426,15 +1516,24 @@ fn configure_locale(mount_root: &Path, mnt: &str, cfg: &InstallConfig, warnings:
             lang = "C.UTF-8".into();
         }
     }
-    let _ = fs::write(mount_root.join("etc/locale.conf"), format!("LANG={}\n", lang));
-    let _ = fs::write(mount_root.join("etc/default/locale"), format!("LANG={}\n", lang));
+    let _ = fs::write(
+        mount_root.join("etc/locale.conf"),
+        format!("LANG={}\n", lang),
+    );
+    let _ = fs::write(
+        mount_root.join("etc/default/locale"),
+        format!("LANG={}\n", lang),
+    );
 }
 
 /// Windows installations on this computer: (partition, label) for every NTFS partition that
 /// holds Windows\System32. The partitions are mounted read-only just long enough to look.
 pub fn detect_windows_partitions() -> Vec<(String, String)> {
     let mut found = Vec::new();
-    let Ok(rows) = capture_cmd("lsblk", &["-pnr", "-o", "NAME,FSTYPE,TYPE,MOUNTPOINT,LABEL"]) else {
+    let Ok(rows) = capture_cmd(
+        "lsblk",
+        &["-pnr", "-o", "NAME,FSTYPE,TYPE,MOUNTPOINT,LABEL"],
+    ) else {
         return found;
     };
     let probe = Path::new("/mnt/seal-winprobe");
@@ -1444,7 +1543,10 @@ pub fn detect_windows_partitions() -> Vec<(String, String)> {
             continue;
         }
         let dev = cols[0];
-        let label = cols.get(4).map(|s| s.replace("\\x20", " ")).unwrap_or_default();
+        let label = cols
+            .get(4)
+            .map(|s| s.replace("\\x20", " "))
+            .unwrap_or_default();
         if let Some(mp) = cols.get(3).filter(|m| !m.is_empty()) {
             if find_system32(Path::new(&mp.replace("\\x20", " "))).is_some() {
                 found.push((dev.to_string(), label));
@@ -1525,7 +1627,9 @@ fn import_windows_dlls(mount_root: &Path, mnt: &str, cfg: &InstallConfig) -> Res
         None => Err(format!("no Windows\\System32 found on {}", src)),
         Some(dir) => {
             let home_rel = format!("home/{}", cfg.username);
-            let drive_c = mount_root.join(&home_rel).join(".local/share/peloader/drive_c");
+            let drive_c = mount_root
+                .join(&home_rel)
+                .join(".local/share/peloader/drive_c");
             println!(
                 "    Copying DLLs from {} (your own Windows; never redistributed)",
                 dir.display()
@@ -1584,11 +1688,20 @@ fn install_grub_debian(
         let res = run_step(
             false,
             "chroot",
-            &[t.mnt, "grub-install", "--target=i386-pc", "--boot-directory=/boot", disk],
+            &[
+                t.mnt,
+                "grub-install",
+                "--target=i386-pc",
+                "--boot-directory=/boot",
+                disk,
+            ],
         );
         if let Err(e) = res {
             if uefi {
-                warnings.push(format!("BIOS boot code was not installed ({}); the disk still boots on UEFI", e));
+                warnings.push(format!(
+                    "BIOS boot code was not installed ({}); the disk still boots on UEFI",
+                    e
+                ));
             } else {
                 return Err(e);
             }
@@ -1644,7 +1757,10 @@ fn install_grub_debian(
         if uefi {
             return Err(e);
         }
-        warnings.push(format!("UEFI boot loader was not installed ({}); the disk still boots on BIOS", e));
+        warnings.push(format!(
+            "UEFI boot loader was not installed ({}); the disk still boots on BIOS",
+            e
+        ));
     }
 
     run_step(false, "chroot", &[t.mnt, "update-grub"])

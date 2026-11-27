@@ -5,7 +5,10 @@
 
 use std::os::raw::{c_char, c_void};
 
-use crate::kernel32::{fail, filetime_now, filetime_to_systemtime, local_offset_secs, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, FILETIME_UNIX_EPOCH};
+use crate::kernel32::{
+    fail, filetime_now, filetime_to_systemtime, local_offset_secs, ERROR_INSUFFICIENT_BUFFER,
+    ERROR_INVALID_PARAMETER, FILETIME_UNIX_EPOCH,
+};
 use crate::winpath::{ansi_ptr_to_string, copy_out_ansi, copy_out_wide, wide_ptr_to_string};
 
 macro_rules! a {
@@ -34,9 +37,9 @@ fn effective_cp(cp: u32) -> u32 {
 
 /// Windows-1252 characters for bytes 0x80..0x9F (others are identical to Latin-1).
 const CP1252_HIGH: [u16; 32] = [
-    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152,
-    0x008D, 0x017D, 0x008F, 0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122,
-    0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
+    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039,
+    0x0152, 0x008D, 0x017D, 0x008F, 0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
 ];
 
 fn decode(cp: u32, bytes: &[u8], strict: bool) -> Result<Vec<u16>, u32> {
@@ -49,7 +52,13 @@ fn decode(cp: u32, bytes: &[u8], strict: bool) -> Result<Vec<u16>, u32> {
         }
         1252 => Ok(bytes
             .iter()
-            .map(|b| if (0x80..0xA0).contains(b) { CP1252_HIGH[(*b - 0x80) as usize] } else { *b as u16 })
+            .map(|b| {
+                if (0x80..0xA0).contains(b) {
+                    CP1252_HIGH[(*b - 0x80) as usize]
+                } else {
+                    *b as u16
+                }
+            })
             .collect()),
         _ => Ok(bytes.iter().map(|b| *b as u16).collect()),
     }
@@ -93,13 +102,22 @@ fn encode(cp: u32, units: &[u16], default: u8) -> (Vec<u8>, bool) {
     }
 }
 
-extern "win64" fn multi_byte_to_wide_char(cp: u32, flags: u32, src: *const u8, src_len: i32, dst: *mut u16, dst_len: i32) -> i32 {
+extern "win64" fn multi_byte_to_wide_char(
+    cp: u32,
+    flags: u32,
+    src: *const u8,
+    src_len: i32,
+    dst: *mut u16,
+    dst_len: i32,
+) -> i32 {
     if src.is_null() || dst_len < 0 || src_len == 0 {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
     let bytes = unsafe {
         if src_len < 0 {
-            let n = std::ffi::CStr::from_ptr(src as *const c_char).to_bytes_with_nul().len();
+            let n = std::ffi::CStr::from_ptr(src as *const c_char)
+                .to_bytes_with_nul()
+                .len();
             core::slice::from_raw_parts(src, n)
         } else {
             core::slice::from_raw_parts(src, src_len as usize)
@@ -143,7 +161,11 @@ extern "win64" fn wide_char_to_multi_byte(
             core::slice::from_raw_parts(src, src_len as usize)
         }
     };
-    let def = if default_char.is_null() { b'?' } else { unsafe { *default_char as u8 } };
+    let def = if default_char.is_null() {
+        b'?'
+    } else {
+        unsafe { *default_char as u8 }
+    };
     let (bytes, used) = encode(cp, units, def);
     unsafe { put(used_default, used as i32) };
     if dst_len == 0 {
@@ -161,7 +183,10 @@ extern "win64" fn get_acp() -> u32 {
 }
 
 fn valid_cp(cp: u32) -> bool {
-    matches!(effective_cp(cp), CP_UTF8 | 1252 | 28591 | 20127 | 437 | 850 | 1200 | 1201 | 65000)
+    matches!(
+        effective_cp(cp),
+        CP_UTF8 | 1252 | 28591 | 20127 | 437 | 850 | 1200 | 1201 | 65000
+    )
 }
 
 extern "win64" fn is_valid_code_page(cp: u32) -> i32 {
@@ -173,7 +198,10 @@ unsafe fn fill_cpinfo(cp: u32, info: *mut u8) -> bool {
         return false;
     }
     core::ptr::write_bytes(info, 0, 20);
-    put(info as *mut u32, if effective_cp(cp) == CP_UTF8 { 4 } else { 1 });
+    put(
+        info as *mut u32,
+        if effective_cp(cp) == CP_UTF8 { 4 } else { 1 },
+    );
     put(info.add(4), b'?');
     true
 }
@@ -190,7 +218,11 @@ extern "win64" fn get_cp_info_ex_w(cp: u32, _flags: u32, info: *mut u8) -> i32 {
     if !unsafe { fill_cpinfo(cp, info) } {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
-    let name = if effective_cp(cp) == CP_UTF8 { "65001 (UTF-8)" } else { "1252 (ANSI - Latin I)" };
+    let name = if effective_cp(cp) == CP_UTF8 {
+        "65001 (UTF-8)"
+    } else {
+        "1252 (ANSI - Latin I)"
+    };
     unsafe {
         put(info.add(18) as *mut u16, b'?' as u16);
         put(info.add(20) as *mut u32, effective_cp(cp));
@@ -236,7 +268,9 @@ fn ctype1(c: u16) -> u16 {
     if ch.is_whitespace() {
         t |= 0x8;
     }
-    if ch.is_ascii_punctuation() || (!ch.is_alphanumeric() && !ch.is_whitespace() && !ch.is_control() && c > 0x7F) {
+    if ch.is_ascii_punctuation()
+        || (!ch.is_alphanumeric() && !ch.is_whitespace() && !ch.is_control() && c > 0x7F)
+    {
         t |= 0x10;
     }
     if ch.is_control() {
@@ -305,19 +339,45 @@ unsafe fn string_type_w(info_type: u32, src: *const u16, len: i32, out: *mut u16
     1
 }
 
-extern "win64" fn get_string_type_w(info_type: u32, src: *const u16, len: i32, out: *mut u16) -> i32 {
+extern "win64" fn get_string_type_w(
+    info_type: u32,
+    src: *const u16,
+    len: i32,
+    out: *mut u16,
+) -> i32 {
     unsafe { string_type_w(info_type, src, len, out) }
 }
 
-extern "win64" fn get_string_type_ex_w(_lcid: u32, info_type: u32, src: *const u16, len: i32, out: *mut u16) -> i32 {
+extern "win64" fn get_string_type_ex_w(
+    _lcid: u32,
+    info_type: u32,
+    src: *const u16,
+    len: i32,
+    out: *mut u16,
+) -> i32 {
     unsafe { string_type_w(info_type, src, len, out) }
 }
 
-extern "win64" fn get_string_type_a(_lcid: u32, info_type: u32, src: *const u8, len: i32, out: *mut u16) -> i32 {
+extern "win64" fn get_string_type_a(
+    _lcid: u32,
+    info_type: u32,
+    src: *const u8,
+    len: i32,
+    out: *mut u16,
+) -> i32 {
     if src.is_null() || out.is_null() {
         return fail(ERROR_INVALID_PARAMETER, 0);
     }
-    let n = if len < 0 { unsafe { std::ffi::CStr::from_ptr(src as *const c_char).to_bytes().len() + 1 } } else { len as usize };
+    let n = if len < 0 {
+        unsafe {
+            std::ffi::CStr::from_ptr(src as *const c_char)
+                .to_bytes()
+                .len()
+                + 1
+        }
+    } else {
+        len as usize
+    };
     for i in 0..n {
         unsafe { *out.add(i) = ctype_for(info_type, *src.add(i) as u16) };
     }
@@ -364,7 +424,11 @@ fn map_units(flags: u32, src: &[u16]) -> Vec<u16> {
             .iter()
             .map(|u| {
                 let c = char::from_u32(*u as u32).unwrap_or('?');
-                let m: Vec<char> = if flags & LCMAP_LOWERCASE != 0 { c.to_lowercase().collect() } else { c.to_uppercase().collect() };
+                let m: Vec<char> = if flags & LCMAP_LOWERCASE != 0 {
+                    c.to_lowercase().collect()
+                } else {
+                    c.to_uppercase().collect()
+                };
                 if m.len() == 1 && (m[0] as u32) < 0x10000 {
                     m[0] as u16
                 } else {
@@ -409,7 +473,14 @@ unsafe fn lc_map_w(flags: u32, src: *const u16, src_len: i32, dst: *mut u16, dst
     out.len() as i32
 }
 
-extern "win64" fn lc_map_string_w(_lcid: u32, flags: u32, src: *const u16, src_len: i32, dst: *mut u16, dst_len: i32) -> i32 {
+extern "win64" fn lc_map_string_w(
+    _lcid: u32,
+    flags: u32,
+    src: *const u16,
+    src_len: i32,
+    dst: *mut u16,
+    dst_len: i32,
+) -> i32 {
     unsafe { lc_map_w(flags, src, src_len, dst, dst_len) }
 }
 
@@ -427,7 +498,14 @@ extern "win64" fn lc_map_string_ex(
     unsafe { lc_map_w(flags, src, src_len, dst, dst_len) }
 }
 
-extern "win64" fn lc_map_string_a(_lcid: u32, flags: u32, src: *const u8, src_len: i32, dst: *mut u8, dst_len: i32) -> i32 {
+extern "win64" fn lc_map_string_a(
+    _lcid: u32,
+    flags: u32,
+    src: *const u8,
+    src_len: i32,
+    dst: *mut u8,
+    dst_len: i32,
+) -> i32 {
     let bytes = unsafe {
         if src_len < 0 {
             std::ffi::CStr::from_ptr(src as *const c_char).to_bytes_with_nul()
@@ -474,8 +552,20 @@ fn compare(flags: u32, a: &str, b: &str) -> i32 {
     }
 }
 
-extern "win64" fn compare_string_w(_lcid: u32, flags: u32, s1: *const u16, l1: i32, s2: *const u16, l2: i32) -> i32 {
-    let (a, b) = unsafe { (String::from_utf16_lossy(slice_w(s1, l1)), String::from_utf16_lossy(slice_w(s2, l2))) };
+extern "win64" fn compare_string_w(
+    _lcid: u32,
+    flags: u32,
+    s1: *const u16,
+    l1: i32,
+    s2: *const u16,
+    l2: i32,
+) -> i32 {
+    let (a, b) = unsafe {
+        (
+            String::from_utf16_lossy(slice_w(s1, l1)),
+            String::from_utf16_lossy(slice_w(s2, l2)),
+        )
+    };
     compare(flags, &a, &b)
 }
 
@@ -493,7 +583,14 @@ extern "win64" fn compare_string_ex(
     compare_string_w(0, flags, s1, l1, s2, l2)
 }
 
-extern "win64" fn compare_string_a(_lcid: u32, flags: u32, s1: *const u8, l1: i32, s2: *const u8, l2: i32) -> i32 {
+extern "win64" fn compare_string_a(
+    _lcid: u32,
+    flags: u32,
+    s1: *const u8,
+    l1: i32,
+    s2: *const u8,
+    l2: i32,
+) -> i32 {
     let get = |p: *const u8, l: i32| unsafe {
         if l < 0 {
             ansi_ptr_to_string(p as *const c_char)
@@ -504,7 +601,13 @@ extern "win64" fn compare_string_a(_lcid: u32, flags: u32, s1: *const u8, l1: i3
     compare(flags, &get(s1, l1), &get(s2, l2))
 }
 
-extern "win64" fn compare_string_ordinal(s1: *const u16, l1: i32, s2: *const u16, l2: i32, ignore_case: i32) -> i32 {
+extern "win64" fn compare_string_ordinal(
+    s1: *const u16,
+    l1: i32,
+    s2: *const u16,
+    l2: i32,
+    ignore_case: i32,
+) -> i32 {
     let (a, b) = unsafe { (slice_w(s1, l1), slice_w(s2, l2)) };
     let ord = if ignore_case != 0 {
         map_units(LCMAP_UPPERCASE, a).cmp(&map_units(LCMAP_UPPERCASE, b))
@@ -520,9 +623,28 @@ extern "win64" fn compare_string_ordinal(s1: *const u16, l1: i32, s2: *const u16
 
 // --- Locale information --------------------------------------------------------------
 
-const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const DAYS: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
 const MONTHS: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 
 fn locale_value(lctype: u32) -> Option<String> {
@@ -614,7 +736,12 @@ extern "win64" fn get_locale_info_w(_lcid: u32, lctype: u32, buf: *mut u16, len:
     unsafe { locale_info_w(lctype, buf, len) }
 }
 
-extern "win64" fn get_locale_info_ex(_name: *const u16, lctype: u32, buf: *mut u16, len: i32) -> i32 {
+extern "win64" fn get_locale_info_ex(
+    _name: *const u16,
+    lctype: u32,
+    buf: *mut u16,
+    len: i32,
+) -> i32 {
     unsafe { locale_info_w(lctype, buf, len) }
 }
 
@@ -689,10 +816,16 @@ extern "win64" fn enum_system_locales_w(proc_: usize, _flags: u32) -> i32 {
     1
 }
 
-extern "win64" fn enum_system_locales_ex(proc_: usize, flags: u32, lparam: usize, _res: *mut c_void) -> i32 {
+extern "win64" fn enum_system_locales_ex(
+    proc_: usize,
+    flags: u32,
+    lparam: usize,
+    _res: *mut c_void,
+) -> i32 {
     if proc_ != 0 {
         let name: Vec<u16> = "en-US\0".encode_utf16().collect();
-        let f: extern "win64" fn(*const u16, u32, usize) -> i32 = unsafe { core::mem::transmute(proc_) };
+        let f: extern "win64" fn(*const u16, u32, usize) -> i32 =
+            unsafe { core::mem::transmute(proc_) };
         f(name.as_ptr(), flags, lparam);
     }
     1
@@ -748,11 +881,27 @@ fn format_picture(pic: &str, st: &[u16; 8], date: bool) -> String {
             ('g', true) => out.push_str("A.D."),
             ('h', false) => {
                 let h = if st[4] % 12 == 0 { 12 } else { st[4] % 12 };
-                out.push_str(&if n == 1 { h.to_string() } else { format!("{:02}", h) });
+                out.push_str(&if n == 1 {
+                    h.to_string()
+                } else {
+                    format!("{:02}", h)
+                });
             }
-            ('H', false) => out.push_str(&if n == 1 { st[4].to_string() } else { format!("{:02}", st[4]) }),
-            ('m', false) => out.push_str(&if n == 1 { st[5].to_string() } else { format!("{:02}", st[5]) }),
-            ('s', false) => out.push_str(&if n == 1 { st[6].to_string() } else { format!("{:02}", st[6]) }),
+            ('H', false) => out.push_str(&if n == 1 {
+                st[4].to_string()
+            } else {
+                format!("{:02}", st[4])
+            }),
+            ('m', false) => out.push_str(&if n == 1 {
+                st[5].to_string()
+            } else {
+                format!("{:02}", st[5])
+            }),
+            ('s', false) => out.push_str(&if n == 1 {
+                st[6].to_string()
+            } else {
+                format!("{:02}", st[6])
+            }),
             ('t', false) => {
                 let s = if st[4] < 12 { "AM" } else { "PM" };
                 out.push_str(if n == 1 { &s[..1] } else { s });
@@ -778,7 +927,12 @@ unsafe fn date_time_format(st: *const u16, fmt: Option<String>, flags: u32, date
     };
     let pic = fmt.unwrap_or_else(|| {
         if date {
-            if flags & 2 != 0 { "dddd, MMMM d, yyyy" } else { "M/d/yyyy" }.to_string()
+            if flags & 2 != 0 {
+                "dddd, MMMM d, yyyy"
+            } else {
+                "M/d/yyyy"
+            }
+            .to_string()
         } else if flags & 2 != 0 {
             "h:mm tt".to_string()
         } else {
@@ -828,27 +982,86 @@ fn opt_a(p: *const c_char) -> Option<String> {
     }
 }
 
-extern "win64" fn get_date_format_w(_lcid: u32, flags: u32, st: *const u16, fmt: *const u16, buf: *mut u16, len: i32) -> i32 {
-    out_w(&unsafe { date_time_format(st, opt_w(fmt), flags, true) }, buf, len)
+extern "win64" fn get_date_format_w(
+    _lcid: u32,
+    flags: u32,
+    st: *const u16,
+    fmt: *const u16,
+    buf: *mut u16,
+    len: i32,
+) -> i32 {
+    out_w(
+        &unsafe { date_time_format(st, opt_w(fmt), flags, true) },
+        buf,
+        len,
+    )
 }
 
-extern "win64" fn get_date_format_a(_lcid: u32, flags: u32, st: *const u16, fmt: *const c_char, buf: *mut c_char, len: i32) -> i32 {
-    out_a(&unsafe { date_time_format(st, opt_a(fmt), flags, true) }, buf, len)
+extern "win64" fn get_date_format_a(
+    _lcid: u32,
+    flags: u32,
+    st: *const u16,
+    fmt: *const c_char,
+    buf: *mut c_char,
+    len: i32,
+) -> i32 {
+    out_a(
+        &unsafe { date_time_format(st, opt_a(fmt), flags, true) },
+        buf,
+        len,
+    )
 }
 
-extern "win64" fn get_date_format_ex(_name: *const u16, flags: u32, st: *const u16, fmt: *const u16, buf: *mut u16, len: i32, _cal: *const u16) -> i32 {
+extern "win64" fn get_date_format_ex(
+    _name: *const u16,
+    flags: u32,
+    st: *const u16,
+    fmt: *const u16,
+    buf: *mut u16,
+    len: i32,
+    _cal: *const u16,
+) -> i32 {
     get_date_format_w(0, flags, st, fmt, buf, len)
 }
 
-extern "win64" fn get_time_format_w(_lcid: u32, flags: u32, st: *const u16, fmt: *const u16, buf: *mut u16, len: i32) -> i32 {
-    out_w(&unsafe { date_time_format(st, opt_w(fmt), flags, false) }, buf, len)
+extern "win64" fn get_time_format_w(
+    _lcid: u32,
+    flags: u32,
+    st: *const u16,
+    fmt: *const u16,
+    buf: *mut u16,
+    len: i32,
+) -> i32 {
+    out_w(
+        &unsafe { date_time_format(st, opt_w(fmt), flags, false) },
+        buf,
+        len,
+    )
 }
 
-extern "win64" fn get_time_format_a(_lcid: u32, flags: u32, st: *const u16, fmt: *const c_char, buf: *mut c_char, len: i32) -> i32 {
-    out_a(&unsafe { date_time_format(st, opt_a(fmt), flags, false) }, buf, len)
+extern "win64" fn get_time_format_a(
+    _lcid: u32,
+    flags: u32,
+    st: *const u16,
+    fmt: *const c_char,
+    buf: *mut c_char,
+    len: i32,
+) -> i32 {
+    out_a(
+        &unsafe { date_time_format(st, opt_a(fmt), flags, false) },
+        buf,
+        len,
+    )
 }
 
-extern "win64" fn get_time_format_ex(_name: *const u16, flags: u32, st: *const u16, fmt: *const u16, buf: *mut u16, len: i32) -> i32 {
+extern "win64" fn get_time_format_ex(
+    _name: *const u16,
+    flags: u32,
+    st: *const u16,
+    fmt: *const u16,
+    buf: *mut u16,
+    len: i32,
+) -> i32 {
     get_time_format_w(0, flags, st, fmt, buf, len)
 }
 
@@ -877,9 +1090,14 @@ pub fn resolve(name: &str) -> Option<usize> {
         "GetLocaleInfoEx" => a!(get_locale_info_ex),
         "GetLocaleInfoA" => a!(get_locale_info_a),
         "GetUserDefaultLCID" | "GetSystemDefaultLCID" => a!(get_user_default_lcid),
-        "GetUserDefaultLangID" | "GetSystemDefaultLangID" | "GetUserDefaultUILanguage"
-        | "GetSystemDefaultUILanguage" | "GetThreadUILanguage" => a!(get_user_default_lang_id),
-        "GetUserDefaultLocaleName" | "GetSystemDefaultLocaleName" => a!(get_user_default_locale_name),
+        "GetUserDefaultLangID"
+        | "GetSystemDefaultLangID"
+        | "GetUserDefaultUILanguage"
+        | "GetSystemDefaultUILanguage"
+        | "GetThreadUILanguage" => a!(get_user_default_lang_id),
+        "GetUserDefaultLocaleName" | "GetSystemDefaultLocaleName" => {
+            a!(get_user_default_locale_name)
+        }
         "LocaleNameToLCID" => a!(locale_name_to_lcid),
         "LCIDToLocaleName" => a!(lcid_to_locale_name),
         "IsValidLocale" => a!(is_valid_locale),
@@ -907,7 +1125,10 @@ mod tests {
         // 2026-11-26 is a Thursday (wDayOfWeek = 4)
         let st = [2026u16, 11, 4, 26, 15, 7, 9, 0];
         assert_eq!(format_picture("M/d/yyyy", &st, true), "11/26/2026");
-        assert_eq!(format_picture("dddd, MMMM d, yyyy", &st, true), "Thursday, November 26, 2026");
+        assert_eq!(
+            format_picture("dddd, MMMM d, yyyy", &st, true),
+            "Thursday, November 26, 2026"
+        );
         assert_eq!(format_picture("h:mm:ss tt", &st, false), "3:07:09 PM");
     }
 

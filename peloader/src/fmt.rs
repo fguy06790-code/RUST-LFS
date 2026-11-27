@@ -82,7 +82,9 @@ fn int_arg(raw: u64, len: Len, signed: bool) -> (bool, u64) {
         (Len::HH, false) => (false, v as u8 as u64),
         (Len::H, true) => ((v as i16) < 0, (v as i16).unsigned_abs() as u64),
         (Len::H, false) => (false, v as u16 as u64),
-        (Len::Default | Len::L | Len::I32 | Len::Wide, true) => ((v as i32) < 0, (v as i32).unsigned_abs() as u64),
+        (Len::Default | Len::L | Len::I32 | Len::Wide, true) => {
+            ((v as i32) < 0, (v as i32).unsigned_abs() as u64)
+        }
         (Len::Default | Len::L | Len::I32 | Len::Wide, false) => (false, v as u32 as u64),
         (_, true) => ((v as i64) < 0, (v as i64).unsigned_abs()),
         (_, false) => (false, v),
@@ -137,7 +139,13 @@ fn exp_form(v: f64, prec: usize, upper: bool, flavor: Flavor) -> String {
     let (mant, exp) = s.split_once('e').unwrap_or((&s, "0"));
     let e: i32 = exp.parse().unwrap_or(0);
     let digits = if flavor == Flavor::Msvcrt { 3 } else { 2 };
-    let es = format!("{}{}{:0width$}", if upper { 'E' } else { 'e' }, if e < 0 { '-' } else { '+' }, e.abs(), width = digits);
+    let es = format!(
+        "{}{}{:0width$}",
+        if upper { 'E' } else { 'e' },
+        if e < 0 { '-' } else { '+' },
+        e.abs(),
+        width = digits
+    );
     format!("{}{}", mant, es)
 }
 
@@ -146,7 +154,11 @@ fn strip_zeros(s: &str) -> String {
         Some(i) => (&s[..i], &s[i..]),
         None => (s, ""),
     };
-    let num = if num.contains('.') { num.trim_end_matches('0').trim_end_matches('.') } else { num };
+    let num = if num.contains('.') {
+        num.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        num
+    };
     format!("{}{}", num, exp)
 }
 
@@ -155,9 +167,17 @@ fn format_float(out: &mut Vec<u8>, conv: u8, v: f64, spec: &Spec, flavor: Flavor
     let neg = v.is_sign_negative() && !(v == 0.0 && !v.is_sign_negative());
     let a = v.abs();
     let body = if a.is_infinite() {
-        if upper { "INF".to_string() } else { "inf".to_string() }
+        if upper {
+            "INF".to_string()
+        } else {
+            "inf".to_string()
+        }
     } else if a.is_nan() {
-        if upper { "NAN".to_string() } else { "nan".to_string() }
+        if upper {
+            "NAN".to_string()
+        } else {
+            "nan".to_string()
+        }
     } else {
         let p = spec.prec.unwrap_or(6);
         match conv {
@@ -172,7 +192,10 @@ fn format_float(out: &mut Vec<u8>, conv: u8, v: f64, spec: &Spec, flavor: Flavor
             b'g' | b'G' => {
                 let p = if p == 0 { 1 } else { p };
                 let probe = format!("{:.*e}", p - 1, a);
-                let x: i32 = probe.split_once('e').map(|(_, e)| e.parse().unwrap_or(0)).unwrap_or(0);
+                let x: i32 = probe
+                    .split_once('e')
+                    .map(|(_, e)| e.parse().unwrap_or(0))
+                    .unwrap_or(0);
                 let s = if a == 0.0 || (x >= -4 && (x as i64) < p as i64) {
                     let fp = (p as i64 - 1 - x as i64).max(0) as usize;
                     format!("{:.*}", fp, a)
@@ -190,7 +213,11 @@ fn format_float(out: &mut Vec<u8>, conv: u8, v: f64, spec: &Spec, flavor: Flavor
                 let bits = a.to_bits();
                 let exp = ((bits >> 52) & 0x7FF) as i64;
                 let mant = bits & ((1u64 << 52) - 1);
-                let (lead, e) = if exp == 0 { (0, if mant == 0 { 0 } else { -1022 }) } else { (1, exp - 1023) };
+                let (lead, e) = if exp == 0 {
+                    (0, if mant == 0 { 0 } else { -1022 })
+                } else {
+                    (1, exp - 1023)
+                };
                 let mut hex = format!("{:013x}", mant);
                 match spec.prec {
                     Some(p) => hex.truncate(p),
@@ -200,7 +227,13 @@ fn format_float(out: &mut Vec<u8>, conv: u8, v: f64, spec: &Spec, flavor: Flavor
                         }
                     }
                 }
-                let s = format!("0x{}{}{}p{:+}", lead, if hex.is_empty() { "" } else { "." }, hex, e);
+                let s = format!(
+                    "0x{}{}{}p{:+}",
+                    lead,
+                    if hex.is_empty() { "" } else { "." },
+                    hex,
+                    e
+                );
                 if upper {
                     s.to_uppercase()
                 } else {
@@ -226,7 +259,9 @@ unsafe fn narrow_str(p: *const u8) -> Vec<u8> {
     if p.is_null() {
         return b"(null)".to_vec();
     }
-    std::ffi::CStr::from_ptr(p as *const c_char).to_bytes().to_vec()
+    std::ffi::CStr::from_ptr(p as *const c_char)
+        .to_bytes()
+        .to_vec()
 }
 
 unsafe fn wide_str(p: *const u16, max_units: Option<usize>) -> Vec<u8> {
@@ -241,7 +276,12 @@ unsafe fn wide_str(p: *const u16, max_units: Option<usize>) -> Vec<u8> {
 }
 
 /// Core formatter. `wide_fn` selects what plain `%s`/`%c` mean (wide in wprintf).
-pub unsafe fn format_bytes(fmt: &[u8], args: &mut VaList, wide_fn: bool, flavor: Flavor) -> Vec<u8> {
+pub unsafe fn format_bytes(
+    fmt: &[u8],
+    args: &mut VaList,
+    wide_fn: bool,
+    flavor: Flavor,
+) -> Vec<u8> {
     let mut out = Vec::with_capacity(fmt.len() + 16);
     let mut i = 0;
     while i < fmt.len() {
@@ -310,7 +350,11 @@ pub unsafe fn format_bytes(fmt: &[u8], args: &mut VaList, wide_fn: bool, flavor:
             (Len::LL, 3)
         } else if rest.starts_with(b"I32") {
             (Len::I32, 3)
-        } else if rest.starts_with(b"I") || rest.starts_with(b"z") || rest.starts_with(b"j") || rest.starts_with(b"t") {
+        } else if rest.starts_with(b"I")
+            || rest.starts_with(b"z")
+            || rest.starts_with(b"j")
+            || rest.starts_with(b"t")
+        {
             (Len::Size, 1)
         } else if rest.starts_with(b"L") {
             (Len::LongDouble, 1)
@@ -351,7 +395,10 @@ pub unsafe fn format_bytes(fmt: &[u8], args: &mut VaList, wide_fn: bool, flavor:
                     _ => (conv == b'c') == wide_fn,
                 };
                 let body = if wide {
-                    char::from_u32(v as u16 as u32).unwrap_or('?').to_string().into_bytes()
+                    char::from_u32(v as u16 as u32)
+                        .unwrap_or('?')
+                        .to_string()
+                        .into_bytes()
                 } else {
                     vec![v as u8]
                 };
@@ -438,7 +485,11 @@ fn skip_ws(src: &mut dyn ByteSource) {
     }
 }
 
-fn take_while(src: &mut dyn ByteSource, max: usize, mut ok: impl FnMut(u8, &[u8]) -> bool) -> Vec<u8> {
+fn take_while(
+    src: &mut dyn ByteSource,
+    max: usize,
+    mut ok: impl FnMut(u8, &[u8]) -> bool,
+) -> Vec<u8> {
     let mut v = Vec::new();
     while v.len() < max {
         match src.peek() {
@@ -533,7 +584,8 @@ pub unsafe fn scan(src: &mut dyn ByteSource, fmt: &[u8], args: &mut VaList) -> i
                     _ => 10,
                 };
                 let text = take_while(src, max, |ch, sofar| {
-                    let first = sofar.is_empty() || (sofar.len() == 1 && (sofar[0] == b'-' || sofar[0] == b'+'));
+                    let first = sofar.is_empty()
+                        || (sofar.len() == 1 && (sofar[0] == b'-' || sofar[0] == b'+'));
                     (first && (ch == b'-' || ch == b'+') && sofar.is_empty())
                         || ch.is_ascii_hexdigit()
                         || ((ch == b'x' || ch == b'X') && sofar.ends_with(b"0"))
@@ -559,12 +611,21 @@ pub unsafe fn scan(src: &mut dyn ByteSource, fmt: &[u8], args: &mut VaList) -> i
                         (10, body.clone())
                     }
                 } else if radix == 16 {
-                    (16, body.trim_start_matches("0x").trim_start_matches("0X").to_string())
+                    (
+                        16,
+                        body.trim_start_matches("0x")
+                            .trim_start_matches("0X")
+                            .to_string(),
+                    )
                 } else {
                     (radix, body.clone())
                 };
                 let mag = u64::from_str_radix(&digits, r).unwrap_or(0);
-                let v = if neg { (mag as i64).wrapping_neg() } else { mag as i64 };
+                let v = if neg {
+                    (mag as i64).wrapping_neg()
+                } else {
+                    mag as i64
+                };
                 if !suppress {
                     let p = args.next();
                     if conv == b'p' {
@@ -580,7 +641,8 @@ pub unsafe fn scan(src: &mut dyn ByteSource, fmt: &[u8], args: &mut VaList) -> i
                 let text = take_while(src, max, |ch, sofar| {
                     ch.is_ascii_digit()
                         || ch == b'.'
-                        || ((ch == b'-' || ch == b'+') && (sofar.is_empty() || sofar.ends_with(b"e") || sofar.ends_with(b"E")))
+                        || ((ch == b'-' || ch == b'+')
+                            && (sofar.is_empty() || sofar.ends_with(b"e") || sofar.ends_with(b"E")))
                         || ((ch == b'e' || ch == b'E') && !sofar.is_empty())
                 });
                 if text.is_empty() {
@@ -701,28 +763,53 @@ mod tests {
 
     fn f(fmt: &str, args: &[u64]) -> String {
         let mut va = VaList::new(args.as_ptr());
-        String::from_utf8(unsafe { format_bytes(fmt.as_bytes(), &mut va, false, Flavor::Ucrt) }).unwrap()
+        String::from_utf8(unsafe { format_bytes(fmt.as_bytes(), &mut va, false, Flavor::Ucrt) })
+            .unwrap()
     }
 
     #[test]
     fn integers() {
-        assert_eq!(f("%d|%5d|%-5d|%05d", &[42, 42, 42, (-42i64) as u64]), "42|   42|42   |-0042");
+        assert_eq!(
+            f("%d|%5d|%-5d|%05d", &[42, 42, 42, (-42i64) as u64]),
+            "42|   42|42   |-0042"
+        );
         assert_eq!(f("%x %X %#x %o", &[255, 255, 255, 8]), "ff FF 0xff 10");
-        assert_eq!(f("%ld %lld %I64u", &[u32::MAX as u64, u64::MAX, u64::MAX]), "-1 -1 18446744073709551615");
+        assert_eq!(
+            f("%ld %lld %I64u", &[u32::MAX as u64, u64::MAX, u64::MAX]),
+            "-1 -1 18446744073709551615"
+        );
         assert_eq!(f("%.3d %u", &[7, (-1i32) as u32 as u64]), "007 4294967295");
     }
 
     #[test]
     fn floats() {
         let b = |v: f64| v.to_bits();
-        assert_eq!(f("%f %.2f %8.3f", &[b(3.5), b(2.375), b(-1.0)]), "3.500000 2.38   -1.000");
-        assert_eq!(f("%e %G %g %g", &[b(1500.0), b(0.0001), b(100000.0), b(1e-5)]), "1.500000e+03 0.0001 100000 1e-05");
+        assert_eq!(
+            f("%f %.2f %8.3f", &[b(3.5), b(2.375), b(-1.0)]),
+            "3.500000 2.38   -1.000"
+        );
+        assert_eq!(
+            f("%e %G %g %g", &[b(1500.0), b(0.0001), b(100000.0), b(1e-5)]),
+            "1.500000e+03 0.0001 100000 1e-05"
+        );
     }
 
     #[test]
     fn strings() {
         let s = b"hi\0";
-        assert_eq!(f("[%s] [%5s] [%-4s] [%.1s] [%c]", &[s.as_ptr() as u64, s.as_ptr() as u64, s.as_ptr() as u64, s.as_ptr() as u64, b'z' as u64]), "[hi] [   hi] [hi  ] [h] [z]");
+        assert_eq!(
+            f(
+                "[%s] [%5s] [%-4s] [%.1s] [%c]",
+                &[
+                    s.as_ptr() as u64,
+                    s.as_ptr() as u64,
+                    s.as_ptr() as u64,
+                    s.as_ptr() as u64,
+                    b'z' as u64
+                ]
+            ),
+            "[hi] [   hi] [hi  ] [h] [z]"
+        );
     }
 
     #[test]
@@ -730,9 +817,16 @@ mod tests {
         let mut a: i32 = 0;
         let mut d: f64 = 0.0;
         let mut word = [0u8; 16];
-        let args = [&mut a as *mut i32 as u64, &mut d as *mut f64 as u64, word.as_mut_ptr() as u64];
+        let args = [
+            &mut a as *mut i32 as u64,
+            &mut d as *mut f64 as u64,
+            word.as_mut_ptr() as u64,
+        ];
         let mut va = VaList::new(args.as_ptr());
-        let mut src = StrSource { data: b"  -12 3.5 seal", pos: 0 };
+        let mut src = StrSource {
+            data: b"  -12 3.5 seal",
+            pos: 0,
+        };
         let n = unsafe { scan(&mut src, b"%d %lf %s", &mut va) };
         assert_eq!((n, a, d), (3, -12, 3.5));
         assert_eq!(&word[..5], b"seal\0");

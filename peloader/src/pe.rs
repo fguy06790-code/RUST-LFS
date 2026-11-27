@@ -227,20 +227,45 @@ impl PeFile {
         println!("  Machine:            0x{:04x} (AMD64)", self.machine);
         println!("  Subsystem:          {}", self.subsystem_name());
         println!("  Preferred Base:     0x{:016x}", self.image_base);
-        println!("  Entry Point RVA:    0x{:08x}", self.address_of_entry_point);
-        println!("  Image Size:         0x{:08x} ({} bytes)", self.size_of_image, self.size_of_image);
+        println!(
+            "  Entry Point RVA:    0x{:08x}",
+            self.address_of_entry_point
+        );
+        println!(
+            "  Image Size:         0x{:08x} ({} bytes)",
+            self.size_of_image, self.size_of_image
+        );
         println!("  Headers Size:       0x{:08x}", self.size_of_headers);
         println!("  Section Alignment:  0x{:x}", self.section_alignment);
         println!("  File Alignment:     0x{:x}", self.file_alignment);
         println!("  DLL Characteristics:0x{:04x}", self.dll_characteristics);
         println!("  Sections ({}):", self.sections.len());
         for s in &self.sections {
-            let r = if s.characteristics & IMAGE_SCN_MEM_READ != 0 { 'R' } else { '-' };
-            let w = if s.characteristics & IMAGE_SCN_MEM_WRITE != 0 { 'W' } else { '-' };
-            let x = if s.characteristics & IMAGE_SCN_MEM_EXECUTE != 0 { 'X' } else { '-' };
+            let r = if s.characteristics & IMAGE_SCN_MEM_READ != 0 {
+                'R'
+            } else {
+                '-'
+            };
+            let w = if s.characteristics & IMAGE_SCN_MEM_WRITE != 0 {
+                'W'
+            } else {
+                '-'
+            };
+            let x = if s.characteristics & IMAGE_SCN_MEM_EXECUTE != 0 {
+                'X'
+            } else {
+                '-'
+            };
             println!(
                 "    {:8} VA=0x{:08x} VSize=0x{:08x} RawOff=0x{:08x} RawSize=0x{:08x} {}{}{}",
-                s.name, s.virtual_address, s.virtual_size, s.pointer_to_raw_data, s.size_of_raw_data, r, w, x
+                s.name,
+                s.virtual_address,
+                s.virtual_size,
+                s.pointer_to_raw_data,
+                s.size_of_raw_data,
+                r,
+                w,
+                x
             );
         }
     }

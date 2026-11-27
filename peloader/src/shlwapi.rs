@@ -68,7 +68,10 @@ extern "win64" fn str_trim_w(s: *mut u16, trim: *const u16) -> i32 {
         let set = wslice(trim).to_vec();
         let v = wslice(s).to_vec();
         let start = v.iter().position(|c| !set.contains(c)).unwrap_or(v.len());
-        let end = v.iter().rposition(|c| !set.contains(c)).map_or(start, |e| e + 1);
+        let end = v
+            .iter()
+            .rposition(|c| !set.contains(c))
+            .map_or(start, |e| e + 1);
         if start == 0 && end == v.len() {
             return 0;
         }
@@ -87,7 +90,10 @@ extern "win64" fn str_trim_a(s: *mut c_char, trim: *const c_char) -> i32 {
         let set = std::ffi::CStr::from_ptr(trim).to_bytes().to_vec();
         let v = std::ffi::CStr::from_ptr(s).to_bytes().to_vec();
         let start = v.iter().position(|c| !set.contains(c)).unwrap_or(v.len());
-        let end = v.iter().rposition(|c| !set.contains(c)).map_or(start, |e| e + 1);
+        let end = v
+            .iter()
+            .rposition(|c| !set.contains(c))
+            .map_or(start, |e| e + 1);
         if start == 0 && end == v.len() {
             return 0;
         }
@@ -141,14 +147,24 @@ extern "win64" fn str_chr_w(s: *const u16, c: u16) -> *const u16 {
     if s.is_null() {
         return s;
     }
-    unsafe { wslice(s).iter().position(|x| *x == c).map_or(core::ptr::null(), |i| s.add(i)) }
+    unsafe {
+        wslice(s)
+            .iter()
+            .position(|x| *x == c)
+            .map_or(core::ptr::null(), |i| s.add(i))
+    }
 }
 
 extern "win64" fn str_chr_iw(s: *const u16, c: u16) -> *const u16 {
     if s.is_null() {
         return s;
     }
-    unsafe { wslice(s).iter().position(|x| lower(*x) == lower(c)).map_or(core::ptr::null(), |i| s.add(i)) }
+    unsafe {
+        wslice(s)
+            .iter()
+            .position(|x| lower(*x) == lower(c))
+            .map_or(core::ptr::null(), |i| s.add(i))
+    }
 }
 
 extern "win64" fn str_rchr_w(s: *const u16, end: *const u16, c: u16) -> *const u16 {
@@ -157,8 +173,15 @@ extern "win64" fn str_rchr_w(s: *const u16, end: *const u16, c: u16) -> *const u
     }
     unsafe {
         let v = wslice(s);
-        let lim = if end.is_null() { v.len() } else { (end.offset_from(s) as usize).min(v.len()) };
-        v[..lim].iter().rposition(|x| *x == c).map_or(core::ptr::null(), |i| s.add(i))
+        let lim = if end.is_null() {
+            v.len()
+        } else {
+            (end.offset_from(s) as usize).min(v.len())
+        };
+        v[..lim]
+            .iter()
+            .rposition(|x| *x == c)
+            .map_or(core::ptr::null(), |i| s.add(i))
     }
 }
 
@@ -223,7 +246,10 @@ extern "win64" fn str_cmp_logical_w(a: *const u16, b: *const u16) -> i32 {
                 }
             }
             (Some(c), Some(d)) => {
-                let (lc, ld) = (c.to_lowercase().next().unwrap_or(c), d.to_lowercase().next().unwrap_or(d));
+                let (lc, ld) = (
+                    c.to_lowercase().next().unwrap_or(c),
+                    d.to_lowercase().next().unwrap_or(d),
+                );
                 if lc != ld {
                     return if lc < ld { -1 } else { 1 };
                 }
@@ -241,9 +267,12 @@ extern "win64" fn str_to_int_w(s: *const u16) -> i32 {
         Some(r) => (true, r),
         None => (false, t.strip_prefix('+').unwrap_or(t)),
     };
-    let n: i64 = digits.chars().take_while(|c| c.is_ascii_digit()).fold(0i64, |acc, c| {
-        acc.wrapping_mul(10).wrapping_add(c as i64 - '0' as i64)
-    });
+    let n: i64 = digits
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .fold(0i64, |acc, c| {
+            acc.wrapping_mul(10).wrapping_add(c as i64 - '0' as i64)
+        });
     (if neg { -n } else { n }) as i32
 }
 
@@ -265,7 +294,9 @@ extern "win64" fn str_dup_w(s: *const u16) -> *mut u16 {
 
 unsafe fn file_name_start(p: *const u16) -> usize {
     let v = wslice(p);
-    v.iter().rposition(|c| is_sep(*c) || *c == b':' as u16).map_or(0, |i| i + 1)
+    v.iter()
+        .rposition(|c| is_sep(*c) || *c == b':' as u16)
+        .map_or(0, |i| i + 1)
 }
 
 extern "win64" fn path_find_file_name_w(p: *const u16) -> *const u16 {
@@ -338,12 +369,20 @@ extern "win64" fn path_remove_file_spec_w(p: *mut u16) -> i32 {
                 return 0;
             }
             // "C:file" -> "C:", "file" -> ""
-            let keep = if v.len() >= 2 && v[1] == b':' as u16 { 2 } else { 0 };
+            let keep = if v.len() >= 2 && v[1] == b':' as u16 {
+                2
+            } else {
+                0
+            };
             *p.add(keep) = 0;
             return 1;
         };
         // Keep the root backslash of "C:\file" and "\file".
-        let keep = if i == 0 || (i == 2 && v.get(1) == Some(&(b':' as u16))) { i + 1 } else { i };
+        let keep = if i == 0 || (i == 2 && v.get(1) == Some(&(b':' as u16))) {
+            i + 1
+        } else {
+            i
+        };
         if keep >= v.len() {
             return 0;
         }
@@ -372,7 +411,11 @@ fn join(dir: &str, more: &str) -> String {
 fn combine(dir: &str, file: &str) -> String {
     let d = dir.as_bytes();
     if file.starts_with(['\\', '/']) && !file.starts_with("\\\\") {
-        let root = if d.len() >= 2 && d[1] == b':' { &dir[..2] } else { "" };
+        let root = if d.len() >= 2 && d[1] == b':' {
+            &dir[..2]
+        } else {
+            ""
+        };
         return format!("{}{}", root, file);
     }
     join(dir, file)
@@ -403,7 +446,11 @@ extern "win64" fn path_combine_w(out: *mut u16, dir: *const u16, file: *const u1
     }
 }
 
-extern "win64" fn path_combine_a(out: *mut c_char, dir: *const c_char, file: *const c_char) -> *mut c_char {
+extern "win64" fn path_combine_a(
+    out: *mut c_char,
+    dir: *const c_char,
+    file: *const c_char,
+) -> *mut c_char {
     if out.is_null() {
         return out;
     }
@@ -541,12 +588,21 @@ fn wildcard(pat: &[char], s: &[char]) -> bool {
         None => s.is_empty(),
         Some('*') => (0..=s.len()).any(|k| wildcard(&pat[1..], &s[k..])),
         Some('?') => !s.is_empty() && wildcard(&pat[1..], &s[1..]),
-        Some(c) => s.first().is_some_and(|d| c.to_lowercase().eq(d.to_lowercase())) && wildcard(&pat[1..], &s[1..]),
+        Some(c) => {
+            s.first()
+                .is_some_and(|d| c.to_lowercase().eq(d.to_lowercase()))
+                && wildcard(&pat[1..], &s[1..])
+        }
     }
 }
 
 fn match_spec(name: &str, spec: &str) -> bool {
-    let n: Vec<char> = name.rsplit(['\\', '/']).next().unwrap_or(name).chars().collect();
+    let n: Vec<char> = name
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(name)
+        .chars()
+        .collect();
     spec.split(';').map(str::trim).any(|p| {
         let pc: Vec<char> = p.chars().collect();
         p == "*.*" || wildcard(&pc, &n)
@@ -576,7 +632,11 @@ extern "win64" fn path_canonicalize_w(out: *mut u16, src: *const u16) -> i32 {
         return 0;
     }
     let s = unsafe { wide_ptr_to_string(src) };
-    let (prefix, rest) = if s.len() >= 2 && s.as_bytes()[1] == b':' { s.split_at(2) } else { ("", s.as_str()) };
+    let (prefix, rest) = if s.len() >= 2 && s.as_bytes()[1] == b':' {
+        s.split_at(2)
+    } else {
+        ("", s.as_str())
+    };
     let rooted = rest.starts_with(['\\', '/']);
     let mut parts: Vec<&str> = Vec::new();
     for comp in rest.split(['\\', '/']) {
@@ -606,7 +666,8 @@ fn rd16(b: &[u8], o: usize) -> Option<u16> {
 }
 
 fn rd32(b: &[u8], o: usize) -> Option<u32> {
-    b.get(o..o + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
+    b.get(o..o + 4)
+        .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
 }
 
 /// Extracts the RT_VERSION resource (type 16) from a PE file on disk (PE32 or PE32+).
@@ -692,7 +753,10 @@ fn node(key: &str, text: bool, value: &[u8], children: &[Vec<u8>]) -> Vec<u8> {
 }
 
 fn wide_bytes(s: &str) -> Vec<u8> {
-    s.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()).collect()
+    s.encode_utf16()
+        .chain([0])
+        .flat_map(|u| u.to_le_bytes())
+        .collect()
 }
 
 /// Version block for DLLs peloader provides itself (kernel32.dll, ntdll.dll, ...), so
@@ -761,7 +825,11 @@ fn version_block_for(name: &str) -> Option<Vec<u8>> {
             return version_resource(&raw);
         }
     }
-    let base = name.rsplit(['\\', '/']).next().unwrap_or(name).to_ascii_lowercase();
+    let base = name
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(name)
+        .to_ascii_lowercase();
     let stem = base.strip_suffix(".dll").unwrap_or(&base);
     if crate::win32::dll_kind(stem) != crate::win32::DllKind::None {
         return Some(builtin_version_block(&base));
@@ -780,7 +848,11 @@ fn size_for(name: &str) -> u32 {
         Some(b) => (b.len() * 2 + 4) as u32,
         None => {
             let found = exists(name).is_some();
-            nt::set_last_error(if found { ERROR_RESOURCE_TYPE_NOT_FOUND } else { ERROR_FILE_NOT_FOUND });
+            nt::set_last_error(if found {
+                ERROR_RESOURCE_TYPE_NOT_FOUND
+            } else {
+                ERROR_FILE_NOT_FOUND
+            });
             0
         }
     }
@@ -814,27 +886,57 @@ extern "win64" fn get_file_version_info_size_a(name: *const c_char, handle: *mut
     size_for(&unsafe { ansi_ptr_to_string(name) })
 }
 
-extern "win64" fn get_file_version_info_size_ex_w(_flags: u32, name: *const u16, handle: *mut u32) -> u32 {
+extern "win64" fn get_file_version_info_size_ex_w(
+    _flags: u32,
+    name: *const u16,
+    handle: *mut u32,
+) -> u32 {
     get_file_version_info_size_w(name, handle)
 }
 
-extern "win64" fn get_file_version_info_size_ex_a(_flags: u32, name: *const c_char, handle: *mut u32) -> u32 {
+extern "win64" fn get_file_version_info_size_ex_a(
+    _flags: u32,
+    name: *const c_char,
+    handle: *mut u32,
+) -> u32 {
     get_file_version_info_size_a(name, handle)
 }
 
-extern "win64" fn get_file_version_info_w(name: *const u16, _h: u32, len: u32, data: *mut u8) -> i32 {
+extern "win64" fn get_file_version_info_w(
+    name: *const u16,
+    _h: u32,
+    len: u32,
+    data: *mut u8,
+) -> i32 {
     info_for(&unsafe { wide_ptr_to_string(name) }, len, data)
 }
 
-extern "win64" fn get_file_version_info_a(name: *const c_char, _h: u32, len: u32, data: *mut u8) -> i32 {
+extern "win64" fn get_file_version_info_a(
+    name: *const c_char,
+    _h: u32,
+    len: u32,
+    data: *mut u8,
+) -> i32 {
     info_for(&unsafe { ansi_ptr_to_string(name) }, len, data)
 }
 
-extern "win64" fn get_file_version_info_ex_w(_f: u32, name: *const u16, h: u32, len: u32, data: *mut u8) -> i32 {
+extern "win64" fn get_file_version_info_ex_w(
+    _f: u32,
+    name: *const u16,
+    h: u32,
+    len: u32,
+    data: *mut u8,
+) -> i32 {
     get_file_version_info_w(name, h, len, data)
 }
 
-extern "win64" fn get_file_version_info_ex_a(_f: u32, name: *const c_char, h: u32, len: u32, data: *mut u8) -> i32 {
+extern "win64" fn get_file_version_info_ex_a(
+    _f: u32,
+    name: *const c_char,
+    h: u32,
+    len: u32,
+    data: *mut u8,
+) -> i32 {
     get_file_version_info_a(name, h, len, data)
 }
 
@@ -856,8 +958,19 @@ unsafe fn query(block: *const u8, sub: &str) -> Option<(usize, u32, bool)> {
             key.push(u);
         }
         let value = align4(k);
-        let vbytes = if text { vlen as usize * 2 } else { vlen as usize };
-        Some((len, vlen, text, String::from_utf16_lossy(&key), value, align4(value + vbytes)))
+        let vbytes = if text {
+            vlen as usize * 2
+        } else {
+            vlen as usize
+        };
+        Some((
+            len,
+            vlen,
+            text,
+            String::from_utf16_lossy(&key),
+            value,
+            align4(value + vbytes),
+        ))
     };
     let (mut len, mut vlen, mut text, _, mut value, mut kids) = parse(0)?;
     let mut start = 0usize;
@@ -883,7 +996,12 @@ unsafe fn query(block: *const u8, sub: &str) -> Option<(usize, u32, bool)> {
     Some((block as usize + value, vlen as u32, text))
 }
 
-extern "win64" fn ver_query_value_w(block: *const u8, sub: *const u16, out: *mut usize, len: *mut u32) -> i32 {
+extern "win64" fn ver_query_value_w(
+    block: *const u8,
+    sub: *const u16,
+    out: *mut usize,
+    len: *mut u32,
+) -> i32 {
     if block.is_null() || out.is_null() {
         return 0;
     }
@@ -905,7 +1023,12 @@ extern "win64" fn ver_query_value_w(block: *const u8, sub: *const u16, out: *mut
     }
 }
 
-extern "win64" fn ver_query_value_a(block: *const u8, sub: *const c_char, out: *mut usize, len: *mut u32) -> i32 {
+extern "win64" fn ver_query_value_a(
+    block: *const u8,
+    sub: *const c_char,
+    out: *mut usize,
+    len: *mut u32,
+) -> i32 {
     if block.is_null() || out.is_null() {
         return 0;
     }
@@ -1003,7 +1126,8 @@ mod tests {
             assert_eq!(len, 52);
             assert!(!text);
             assert_eq!(core::ptr::read_unaligned(addr as *const u32), 0xFEEF_04BD);
-            let (addr, _, text) = query(b.as_ptr(), "\\StringFileInfo\\040904b0\\OriginalFilename").unwrap();
+            let (addr, _, text) =
+                query(b.as_ptr(), "\\StringFileInfo\\040904b0\\OriginalFilename").unwrap();
             assert!(text);
             assert_eq!(wide_ptr_to_string(addr as *const u16), "kernel32.dll");
             let (_, len, _) = query(b.as_ptr(), "\\VarFileInfo\\Translation").unwrap();

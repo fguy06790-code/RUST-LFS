@@ -159,5 +159,9 @@ fn parse_u32(s: &str) -> Option<u32> {
             return None;
         }
     }
-    if any { Some(val) } else { None }
+    if any {
+        Some(val)
+    } else {
+        None
+    }
 }

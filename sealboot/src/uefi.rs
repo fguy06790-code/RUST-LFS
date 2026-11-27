@@ -157,16 +157,14 @@ pub struct EfiBootServices {
         usize,
         *mut EfiHandle,
     ) -> EfiStatus,
-    pub start_image:
-        extern "efiapi" fn(EfiHandle, *mut usize, *mut *mut u16) -> EfiStatus,
+    pub start_image: extern "efiapi" fn(EfiHandle, *mut usize, *mut *mut u16) -> EfiStatus,
     pub exit: *const c_void,
     pub unload_image: extern "efiapi" fn(EfiHandle) -> EfiStatus,
     pub exit_boot_services: *const c_void,
     // Misc Services
     pub get_next_monotonic_count: *const c_void,
     pub stall: extern "efiapi" fn(usize) -> EfiStatus,
-    pub set_watchdog_timer:
-        extern "efiapi" fn(usize, u64, usize, *const u16) -> EfiStatus,
+    pub set_watchdog_timer: extern "efiapi" fn(usize, u64, usize, *const u16) -> EfiStatus,
     // DriverSupport Services
     pub connect_controller: *const c_void,
     pub disconnect_controller: *const c_void,
@@ -219,21 +217,15 @@ pub struct EfiSimpleFileSystemProtocol {
 #[repr(C)]
 pub struct EfiFileProtocol {
     pub revision: u64,
-    pub open: extern "efiapi" fn(
-        *mut Self,
-        *mut *mut EfiFileProtocol,
-        *const u16,
-        u64,
-        u64,
-    ) -> EfiStatus,
+    pub open:
+        extern "efiapi" fn(*mut Self, *mut *mut EfiFileProtocol, *const u16, u64, u64) -> EfiStatus,
     pub close: extern "efiapi" fn(*mut Self) -> EfiStatus,
     pub delete: *const c_void,
     pub read: extern "efiapi" fn(*mut Self, *mut usize, *mut u8) -> EfiStatus,
     pub write: *const c_void,
     pub get_position: *const c_void,
     pub set_position: *const c_void,
-    pub get_info:
-        extern "efiapi" fn(*mut Self, *const EfiGuid, *mut usize, *mut u8) -> EfiStatus,
+    pub get_info: extern "efiapi" fn(*mut Self, *const EfiGuid, *mut usize, *mut u8) -> EfiStatus,
 }
 
 #[repr(C)]

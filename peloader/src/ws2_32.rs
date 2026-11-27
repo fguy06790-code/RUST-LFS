@@ -9,8 +9,8 @@ use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
 
 use crate::kernel32::heap_alloc;
-use crate::winpath::{copy_out_wide, wide_ptr_to_string};
 use crate::nt;
+use crate::winpath::{copy_out_wide, wide_ptr_to_string};
 
 macro_rules! a {
     ($f:expr) => {
@@ -65,8 +65,22 @@ extern "C" {
     fn accept(fd: c_int, addr: *mut u8, len: *mut u32) -> c_int;
     fn send(fd: c_int, buf: *const c_void, len: usize, flags: c_int) -> isize;
     fn recv(fd: c_int, buf: *mut c_void, len: usize, flags: c_int) -> isize;
-    fn sendto(fd: c_int, buf: *const c_void, len: usize, flags: c_int, addr: *const u8, alen: u32) -> isize;
-    fn recvfrom(fd: c_int, buf: *mut c_void, len: usize, flags: c_int, addr: *mut u8, alen: *mut u32) -> isize;
+    fn sendto(
+        fd: c_int,
+        buf: *const c_void,
+        len: usize,
+        flags: c_int,
+        addr: *const u8,
+        alen: u32,
+    ) -> isize;
+    fn recvfrom(
+        fd: c_int,
+        buf: *mut c_void,
+        len: usize,
+        flags: c_int,
+        addr: *mut u8,
+        alen: *mut u32,
+    ) -> isize;
     fn shutdown(fd: c_int, how: c_int) -> c_int;
     fn close(fd: c_int) -> c_int;
     fn poll(fds: *mut PollFd, n: u64, timeout: c_int) -> c_int;
@@ -75,9 +89,22 @@ extern "C" {
     fn getsockopt(fd: c_int, level: c_int, name: c_int, val: *mut c_void, len: *mut u32) -> c_int;
     fn getsockname(fd: c_int, addr: *mut u8, len: *mut u32) -> c_int;
     fn getpeername(fd: c_int, addr: *mut u8, len: *mut u32) -> c_int;
-    fn getaddrinfo(node: *const c_char, service: *const c_char, hints: *const LinuxAddrInfo, res: *mut *mut LinuxAddrInfo) -> c_int;
+    fn getaddrinfo(
+        node: *const c_char,
+        service: *const c_char,
+        hints: *const LinuxAddrInfo,
+        res: *mut *mut LinuxAddrInfo,
+    ) -> c_int;
     fn freeaddrinfo(res: *mut LinuxAddrInfo);
-    fn getnameinfo(sa: *const u8, salen: u32, host: *mut c_char, hostlen: u32, serv: *mut c_char, servlen: u32, flags: c_int) -> c_int;
+    fn getnameinfo(
+        sa: *const u8,
+        salen: u32,
+        host: *mut c_char,
+        hostlen: u32,
+        serv: *mut c_char,
+        servlen: u32,
+        flags: c_int,
+    ) -> c_int;
     fn gethostbyname(name: *const c_char) -> *mut LinuxHostent;
     fn inet_pton(af: c_int, src: *const c_char, dst: *mut c_void) -> c_int;
     fn inet_ntop(af: c_int, src: *const c_void, dst: *mut c_char, size: u32) -> *const c_char;
@@ -211,7 +238,14 @@ extern "win64" fn ws_socket(af: i32, ty: i32, proto: i32) -> usize {
     fd as usize
 }
 
-extern "win64" fn wsa_socket(af: i32, ty: i32, proto: i32, _info: *mut c_void, _g: u32, _flags: u32) -> usize {
+extern "win64" fn wsa_socket(
+    af: i32,
+    ty: i32,
+    proto: i32,
+    _info: *mut c_void,
+    _g: u32,
+    _flags: u32,
+) -> usize {
     ws_socket(af, ty, proto)
 }
 
@@ -259,7 +293,14 @@ extern "win64" fn ws_accept(s: usize, addr: *mut u8, len: *mut i32) -> usize {
 const MSG_NOSIGNAL: c_int = 0x4000;
 
 extern "win64" fn ws_send(s: usize, buf: *const u8, len: i32, flags: i32) -> i32 {
-    let n = unsafe { send(s as c_int, buf as *const c_void, len.max(0) as usize, flags | MSG_NOSIGNAL) };
+    let n = unsafe {
+        send(
+            s as c_int,
+            buf as *const c_void,
+            len.max(0) as usize,
+            flags | MSG_NOSIGNAL,
+        )
+    };
     if n < 0 {
         return fail_errno(SOCKET_ERROR);
     }
@@ -274,20 +315,56 @@ extern "win64" fn ws_recv(s: usize, buf: *mut u8, len: i32, flags: i32) -> i32 {
     n as i32
 }
 
-extern "win64" fn ws_sendto(s: usize, buf: *const u8, len: i32, flags: i32, to: *const u8, tolen: i32) -> i32 {
+extern "win64" fn ws_sendto(
+    s: usize,
+    buf: *const u8,
+    len: i32,
+    flags: i32,
+    to: *const u8,
+    tolen: i32,
+) -> i32 {
     let a = unsafe { sockaddr_in(to, tolen) };
-    let (p, l) = if a.is_empty() { (core::ptr::null(), 0) } else { (a.as_ptr(), a.len() as u32) };
-    let n = unsafe { sendto(s as c_int, buf as *const c_void, len.max(0) as usize, flags | MSG_NOSIGNAL, p, l) };
+    let (p, l) = if a.is_empty() {
+        (core::ptr::null(), 0)
+    } else {
+        (a.as_ptr(), a.len() as u32)
+    };
+    let n = unsafe {
+        sendto(
+            s as c_int,
+            buf as *const c_void,
+            len.max(0) as usize,
+            flags | MSG_NOSIGNAL,
+            p,
+            l,
+        )
+    };
     if n < 0 {
         return fail_errno(SOCKET_ERROR);
     }
     n as i32
 }
 
-extern "win64" fn ws_recvfrom(s: usize, buf: *mut u8, len: i32, flags: i32, from: *mut u8, fromlen: *mut i32) -> i32 {
+extern "win64" fn ws_recvfrom(
+    s: usize,
+    buf: *mut u8,
+    len: i32,
+    flags: i32,
+    from: *mut u8,
+    fromlen: *mut i32,
+) -> i32 {
     let mut abuf = [0u8; 128];
     let mut l: u32 = 128;
-    let n = unsafe { recvfrom(s as c_int, buf as *mut c_void, len.max(0) as usize, flags, abuf.as_mut_ptr(), &mut l) };
+    let n = unsafe {
+        recvfrom(
+            s as c_int,
+            buf as *mut c_void,
+            len.max(0) as usize,
+            flags,
+            abuf.as_mut_ptr(),
+            &mut l,
+        )
+    };
     if n < 0 {
         return fail_errno(SOCKET_ERROR);
     }
@@ -369,7 +446,13 @@ extern "win64" fn ws_setsockopt(s: usize, level: i32, name: i32, val: *const u8,
     0
 }
 
-extern "win64" fn ws_getsockopt(s: usize, level: i32, name: i32, val: *mut u8, len: *mut i32) -> i32 {
+extern "win64" fn ws_getsockopt(
+    s: usize,
+    level: i32,
+    name: i32,
+    val: *mut u8,
+    len: *mut i32,
+) -> i32 {
     let Some((l, n)) = map_sockopt(level, name) else {
         nt::set_last_error(10042);
         return SOCKET_ERROR;
@@ -431,7 +514,9 @@ unsafe fn fdset_list(set: *const u8) -> Vec<usize> {
         return Vec::new();
     }
     let n = (core::ptr::read_unaligned(set as *const u32) as usize).min(64);
-    (0..n).map(|i| core::ptr::read_unaligned(set.add(8 + i * 8) as *const usize)).collect()
+    (0..n)
+        .map(|i| core::ptr::read_unaligned(set.add(8 + i * 8) as *const usize))
+        .collect()
 }
 
 unsafe fn fdset_write(set: *mut u8, fds: &[usize]) {
@@ -452,16 +537,32 @@ extern "win64" fn ws_select(_n: i32, rd: *mut u8, wr: *mut u8, ex: *mut u8, tv: 
         let mut polls: Vec<PollFd> = Vec::new();
         for (list, ev) in [(&r, 0x1i16), (&w, 0x4), (&e, 0x2)] {
             for fd in list {
-                polls.push(PollFd { fd: *fd as c_int, events: ev, revents: 0 });
+                polls.push(PollFd {
+                    fd: *fd as c_int,
+                    events: ev,
+                    revents: 0,
+                });
             }
         }
-        let timeout = if tv.is_null() { -1 } else { (*tv).max(0) * 1000 + (*tv.add(1)).max(0) / 1000 };
+        let timeout = if tv.is_null() {
+            -1
+        } else {
+            (*tv).max(0) * 1000 + (*tv.add(1)).max(0) / 1000
+        };
         let rc = poll(polls.as_mut_ptr(), polls.len() as u64, timeout);
         if rc < 0 {
             return fail_errno(SOCKET_ERROR);
         }
-        let ready = |fd: usize, mask: i16| polls.iter().any(|p| p.fd == fd as c_int && p.revents & mask != 0);
-        let rr: Vec<usize> = r.iter().copied().filter(|f| ready(*f, 0x1 | 0x10 | 0x8)).collect();
+        let ready = |fd: usize, mask: i16| {
+            polls
+                .iter()
+                .any(|p| p.fd == fd as c_int && p.revents & mask != 0)
+        };
+        let rr: Vec<usize> = r
+            .iter()
+            .copied()
+            .filter(|f| ready(*f, 0x1 | 0x10 | 0x8))
+            .collect();
         let ww: Vec<usize> = w.iter().copied().filter(|f| ready(*f, 0x4 | 0x8)).collect();
         let ee: Vec<usize> = e.iter().copied().filter(|f| ready(*f, 0x2)).collect();
         fdset_write(rd, &rr);
@@ -530,7 +631,10 @@ extern "win64" fn wsa_poll(fds: *mut u8, n: u32, timeout: i32) -> i32 {
             return fail_errno(SOCKET_ERROR);
         }
         for (i, p) in polls.iter().enumerate() {
-            core::ptr::write_unaligned(fds.add(i * 16 + 10) as *mut i16, linux_poll_to_win(p.revents));
+            core::ptr::write_unaligned(
+                fds.add(i * 16 + 10) as *mut i16,
+                linux_poll_to_win(p.revents),
+            );
         }
         rc
     }
@@ -548,7 +652,15 @@ unsafe fn wsabufs(bufs: *const u8, n: u32) -> Vec<IoVec> {
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn wsa_send(s: usize, bufs: *const u8, n: u32, sent: *mut u32, _flags: u32, ov: *mut c_void, _cr: usize) -> i32 {
+extern "win64" fn wsa_send(
+    s: usize,
+    bufs: *const u8,
+    n: u32,
+    sent: *mut u32,
+    _flags: u32,
+    ov: *mut c_void,
+    _cr: usize,
+) -> i32 {
     if !ov.is_null() {
         nt::set_last_error(10045);
         return SOCKET_ERROR;
@@ -565,7 +677,15 @@ extern "win64" fn wsa_send(s: usize, bufs: *const u8, n: u32, sent: *mut u32, _f
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn wsa_recv(s: usize, bufs: *const u8, n: u32, got: *mut u32, flags: *mut u32, ov: *mut c_void, _cr: usize) -> i32 {
+extern "win64" fn wsa_recv(
+    s: usize,
+    bufs: *const u8,
+    n: u32,
+    got: *mut u32,
+    flags: *mut u32,
+    ov: *mut c_void,
+    _cr: usize,
+) -> i32 {
     if !ov.is_null() {
         nt::set_last_error(10045);
         return SOCKET_ERROR;
@@ -628,7 +748,11 @@ unsafe fn convert_addrinfo(mut src: *mut LinuxAddrInfo) -> *mut u8 {
     let mut tail: *mut u8 = core::ptr::null_mut();
     while !src.is_null() {
         let s = &*src;
-        let canon = if s.canonname.is_null() { Vec::new() } else { CStr::from_ptr(s.canonname).to_bytes_with_nul().to_vec() };
+        let canon = if s.canonname.is_null() {
+            Vec::new()
+        } else {
+            CStr::from_ptr(s.canonname).to_bytes_with_nul().to_vec()
+        };
         let size = 48 + s.addrlen as usize + canon.len();
         let node = heap_alloc(0, 8, size) as *mut u8;
         core::ptr::write_unaligned(node as *mut i32, s.flags);
@@ -675,14 +799,20 @@ unsafe fn hints_from_win(h: *const u8) -> Option<LinuxAddrInfo> {
     })
 }
 
-fn getaddrinfo_impl(node: Option<CString>, service: Option<CString>, hints: *const u8, out: *mut *mut u8) -> i32 {
+fn getaddrinfo_impl(
+    node: Option<CString>,
+    service: Option<CString>,
+    hints: *const u8,
+    out: *mut *mut u8,
+) -> i32 {
     unsafe {
         let h = hints_from_win(hints);
         let mut res: *mut LinuxAddrInfo = core::ptr::null_mut();
         let rc = getaddrinfo(
             node.as_ref().map_or(core::ptr::null(), |c| c.as_ptr()),
             service.as_ref().map_or(core::ptr::null(), |c| c.as_ptr()),
-            h.as_ref().map_or(core::ptr::null(), |x| x as *const LinuxAddrInfo),
+            h.as_ref()
+                .map_or(core::ptr::null(), |x| x as *const LinuxAddrInfo),
             &mut res,
         );
         if rc != 0 {
@@ -696,16 +826,28 @@ fn getaddrinfo_impl(node: Option<CString>, service: Option<CString>, hints: *con
     0
 }
 
-extern "win64" fn ws_getaddrinfo(node: *const c_char, service: *const c_char, hints: *const u8, out: *mut *mut u8) -> i32 {
+extern "win64" fn ws_getaddrinfo(
+    node: *const c_char,
+    service: *const c_char,
+    hints: *const u8,
+    out: *mut *mut u8,
+) -> i32 {
     let n = (!node.is_null()).then(|| unsafe { CStr::from_ptr(node) }.to_owned());
     let s = (!service.is_null()).then(|| unsafe { CStr::from_ptr(service) }.to_owned());
     getaddrinfo_impl(n, s, hints, out)
 }
 
 /// GetAddrInfoW returns ADDRINFOW nodes: same layout with a wide canonical name.
-extern "win64" fn ws_getaddrinfo_w(node: *const u16, service: *const u16, hints: *const u8, out: *mut *mut u8) -> i32 {
-    let n = (!node.is_null()).then(|| CString::new(unsafe { wide_ptr_to_string(node) }).unwrap_or_default());
-    let s = (!service.is_null()).then(|| CString::new(unsafe { wide_ptr_to_string(service) }).unwrap_or_default());
+extern "win64" fn ws_getaddrinfo_w(
+    node: *const u16,
+    service: *const u16,
+    hints: *const u8,
+    out: *mut *mut u8,
+) -> i32 {
+    let n = (!node.is_null())
+        .then(|| CString::new(unsafe { wide_ptr_to_string(node) }).unwrap_or_default());
+    let s = (!service.is_null())
+        .then(|| CString::new(unsafe { wide_ptr_to_string(service) }).unwrap_or_default());
     let rc = getaddrinfo_impl(n, s, hints, out);
     if rc == 0 {
         // Replace narrow canonical names with wide copies.
@@ -755,9 +897,27 @@ fn ni_flags_to_linux(f: i32) -> i32 {
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn ws_getnameinfo(sa: *const u8, salen: i32, host: *mut c_char, hostlen: u32, serv: *mut c_char, servlen: u32, flags: i32) -> i32 {
+extern "win64" fn ws_getnameinfo(
+    sa: *const u8,
+    salen: i32,
+    host: *mut c_char,
+    hostlen: u32,
+    serv: *mut c_char,
+    servlen: u32,
+    flags: i32,
+) -> i32 {
     let a = unsafe { sockaddr_in(sa, salen) };
-    let rc = unsafe { getnameinfo(a.as_ptr(), a.len() as u32, host, hostlen, serv, servlen, ni_flags_to_linux(flags)) };
+    let rc = unsafe {
+        getnameinfo(
+            a.as_ptr(),
+            a.len() as u32,
+            host,
+            hostlen,
+            serv,
+            servlen,
+            ni_flags_to_linux(flags),
+        )
+    };
     if rc != 0 {
         let e = eai_to_wsa(rc);
         nt::set_last_error(e);
@@ -781,7 +941,10 @@ extern "win64" fn ws_gethostbyname(name: *const c_char) -> *mut u8 {
         let mut addrs: Vec<Vec<u8>> = Vec::new();
         let mut i = 0;
         while !(*he.addr_list.add(i)).is_null() {
-            addrs.push(core::slice::from_raw_parts(*he.addr_list.add(i) as *const u8, he.length as usize).to_vec());
+            addrs.push(
+                core::slice::from_raw_parts(*he.addr_list.add(i) as *const u8, he.length as usize)
+                    .to_vec(),
+            );
             i += 1;
         }
         let hname = CStr::from_ptr(he.name).to_bytes_with_nul().to_vec();
@@ -836,7 +999,12 @@ extern "win64" fn ws_inet_pton(af: i32, src: *const c_char, dst: *mut c_void) ->
     unsafe { inet_pton(af_to_linux(af), src, dst) }
 }
 
-extern "win64" fn ws_inet_ntop(af: i32, src: *const c_void, dst: *mut c_char, size: usize) -> *const c_char {
+extern "win64" fn ws_inet_ntop(
+    af: i32,
+    src: *const c_void,
+    dst: *mut c_char,
+    size: usize,
+) -> *const c_char {
     unsafe { inet_ntop(af_to_linux(af), src, dst, size as u32) }
 }
 
@@ -893,7 +1061,8 @@ pub fn resolve(name: &str) -> Option<usize> {
         "inet_ntop" | "InetNtopA" => a!(ws_inet_ntop),
         "htons" | "ntohs" => a!(ws_htons),
         "htonl" | "ntohl" => a!(ws_htonl),
-        "getservbyname" | "getservbyport" | "getprotobyname" | "getprotobynumber" | "gethostbyaddr" => a!(ws_null_ptr),
+        "getservbyname" | "getservbyport" | "getprotobyname" | "getprotobynumber"
+        | "gethostbyaddr" => a!(ws_null_ptr),
         _ => return None,
     })
 }

@@ -284,7 +284,7 @@ fn map_kuser_shared_data(cpus: u32) {
     wr::<u32>(k, 0x26C, OS_MAJOR);
     wr::<u32>(k, 0x270, OS_MINOR);
     wr::<u32>(k, 0x3C0, cpus); // ActiveProcessorCount
-    // Windows directory "C:\windows" (NtSystemRoot at 0x30)
+                               // Windows directory "C:\windows" (NtSystemRoot at 0x30)
     for (i, ch) in "C:\\windows".encode_utf16().enumerate() {
         wr::<u16>(k, 0x30 + i * 2, ch);
     }

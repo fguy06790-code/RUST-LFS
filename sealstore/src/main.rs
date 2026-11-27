@@ -54,7 +54,10 @@ const ALIASES: &[(&str, &str)] = &[
 ];
 
 fn print_usage() {
-    println!("{}{}Seal Store {}{} — apps for Seal Linux (Debian packages, Flathub, Windows)", BOLD, CYAN, VERSION, RESET);
+    println!(
+        "{}{}Seal Store {}{} — apps for Seal Linux (Debian packages, Flathub, Windows)",
+        BOLD, CYAN, VERSION, RESET
+    );
     println!();
     println!("USAGE:");
     println!("    seal-store                       Open the store (window on the desktop, menu in a terminal)");
@@ -69,7 +72,9 @@ fn print_usage() {
     println!();
     println!("  Windows programs:");
     println!("    seal-store windows               Status: peloader, .exe double-click, DLLs");
-    println!("    seal-store windows setup         Install or repair Windows support + LiberNT DLLs");
+    println!(
+        "    seal-store windows setup         Install or repair Windows support + LiberNT DLLs"
+    );
     println!("    seal-store windows import [src]  Copy DLLs from your own Windows (partition or System32 folder)");
     println!("    seal-store windows search <q>    Search the Windows app catalog (winget)");
     println!("    seal-store windows get <id>      Download a Windows app's installer to ~/Downloads/Windows");
@@ -111,11 +116,17 @@ fn cmd_exists(name: &str) -> bool {
 }
 
 fn is_root() -> bool {
-    capture("id", &["-u"]).map(|s| s.trim() == "0").unwrap_or(false)
+    capture("id", &["-u"])
+        .map(|s| s.trim() == "0")
+        .unwrap_or(false)
 }
 
 fn capture(prog: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(prog).args(args).stderr(Stdio::null()).output().ok()?;
+    let out = Command::new(prog)
+        .args(args)
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
     if out.status.success() {
         Some(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -140,11 +151,19 @@ fn run_root(prog: &str, args: &[&str]) -> Result<(), String> {
     } else if cmd_exists("sudo") {
         Command::new("sudo").arg(prog).args(args).status()
     } else {
-        return Err(format!("'{}' needs administrator rights and sudo is not installed", prog));
+        return Err(format!(
+            "'{}' needs administrator rights and sudo is not installed",
+            prog
+        ));
     };
     match status {
         Ok(s) if s.success() => Ok(()),
-        Ok(s) => Err(format!("{} {} failed (exit {:?})", prog, args.join(" "), s.code())),
+        Ok(s) => Err(format!(
+            "{} {} failed (exit {:?})",
+            prog,
+            args.join(" "),
+            s.code()
+        )),
         Err(e) => Err(format!("failed to run {}: {}", prog, e)),
     }
 }
@@ -194,7 +213,10 @@ fn has_apt() -> bool {
 
 fn apt_lists_ready() -> bool {
     std::fs::read_dir("/var/lib/apt/lists")
-        .map(|rd| rd.flatten().any(|e| e.file_name().to_string_lossy().ends_with("_Packages")))
+        .map(|rd| {
+            rd.flatten()
+                .any(|e| e.file_name().to_string_lossy().ends_with("_Packages"))
+        })
         .unwrap_or(false)
 }
 
@@ -203,7 +225,10 @@ fn ensure_apt_lists() -> Result<(), String> {
         return Err("apt is not available on this system".into());
     }
     if !apt_lists_ready() {
-        println!("{}Downloading the package lists (first time only)...{}", DIM, RESET);
+        println!(
+            "{}Downloading the package lists (first time only)...{}",
+            DIM, RESET
+        );
         run_root("apt-get", &["update"])?;
     }
     Ok(())
@@ -267,7 +292,9 @@ fn install_chrome() -> Result<(), String> {
             "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb",
         ],
     )?;
-    let _ = Command::new("chmod").args(["755", &dir.to_string_lossy()]).status();
+    let _ = Command::new("chmod")
+        .args(["755", &dir.to_string_lossy()])
+        .status();
     let res = run_root("apt-get", &["install", "-y", &deb.to_string_lossy()]);
     let _ = std::fs::remove_dir_all(&dir);
     res
@@ -286,7 +313,10 @@ fn ensure_flathub() -> Result<(), String> {
     let remotes = capture("flatpak", &["remotes", "--columns=name"]).unwrap_or_default();
     if !remotes.lines().any(|l| l.trim() == "flathub") {
         println!("Adding Flathub...");
-        run_root("flatpak", &["remote-add", "--if-not-exists", "flathub", FLATHUB_URL])?;
+        run_root(
+            "flatpak",
+            &["remote-add", "--if-not-exists", "flathub", FLATHUB_URL],
+        )?;
     }
     Ok(())
 }
@@ -294,7 +324,11 @@ fn ensure_flathub() -> Result<(), String> {
 fn looks_like_flatpak_id(s: &str) -> bool {
     let parts: Vec<&str> = s.split('.').collect();
     parts.len() >= 3
-        && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        })
 }
 
 fn flathub_search(query: &str) -> Vec<(String, String, String)> {
@@ -303,40 +337,61 @@ fn flathub_search(query: &str) -> Vec<(String, String, String)> {
             .lines()
             .filter_map(|l| {
                 let mut c = l.splitn(3, '\t');
-                Some((c.next()?.to_string(), c.next()?.to_string(), c.next().unwrap_or("").to_string()))
+                Some((
+                    c.next()?.to_string(),
+                    c.next()?.to_string(),
+                    c.next().unwrap_or("").to_string(),
+                ))
             })
             .collect(),
         Err(_) => {
             // Offline fallback: flatpak's own (possibly older) copy of the Flathub catalog.
-            capture("flatpak", &["search", "--columns=application,name,description", query])
-                .unwrap_or_default()
-                .lines()
-                .filter_map(|l| {
-                    let mut c = l.splitn(3, '\t');
-                    Some((c.next()?.to_string(), c.next()?.to_string(), c.next().unwrap_or("").to_string()))
-                })
-                .filter(|(id, _, _)| looks_like_flatpak_id(id))
-                .take(12)
-                .collect()
+            capture(
+                "flatpak",
+                &["search", "--columns=application,name,description", query],
+            )
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| {
+                let mut c = l.splitn(3, '\t');
+                Some((
+                    c.next()?.to_string(),
+                    c.next()?.to_string(),
+                    c.next().unwrap_or("").to_string(),
+                ))
+            })
+            .filter(|(id, _, _)| looks_like_flatpak_id(id))
+            .take(12)
+            .collect()
         }
     }
 }
 
 fn flatpak_installed() -> Vec<(String, String, String)> {
-    capture("flatpak", &["list", "--app", "--columns=application,name,version"])
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            let mut c = l.split('\t');
-            Some((c.next()?.to_string(), c.next().unwrap_or("").to_string(), c.next().unwrap_or("").to_string()))
-        })
-        .collect()
+    capture(
+        "flatpak",
+        &["list", "--app", "--columns=application,name,version"],
+    )
+    .unwrap_or_default()
+    .lines()
+    .filter_map(|l| {
+        let mut c = l.split('\t');
+        Some((
+            c.next()?.to_string(),
+            c.next().unwrap_or("").to_string(),
+            c.next().unwrap_or("").to_string(),
+        ))
+    })
+    .collect()
 }
 
 fn flatpak_install(id: &str) -> Result<(), String> {
     ensure_flathub()?;
     println!("Installing {} from Flathub...", id);
-    run_root("flatpak", &["install", "-y", "--noninteractive", "flathub", id])
+    run_root(
+        "flatpak",
+        &["install", "-y", "--noninteractive", "flathub", id],
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -355,7 +410,11 @@ fn search(query: &str) -> Result<(), String> {
             println!("  (none)");
         }
         for (name, desc) in rows {
-            let mark = if dpkg_installed(&name) { format!(" {}[installed]{}", GREEN, RESET) } else { String::new() };
+            let mark = if dpkg_installed(&name) {
+                format!(" {}[installed]{}", GREEN, RESET)
+            } else {
+                String::new()
+            };
             println!("  {}{:<28}{} {}{}", ORANGE, name, RESET, desc, mark);
         }
     } else {
@@ -369,10 +428,20 @@ fn search(query: &str) -> Result<(), String> {
         println!("  (none, or no internet connection)");
     }
     for (id, name, summary) in hits.iter().take(10) {
-        let mark = if installed.iter().any(|(i, _, _)| i == id) { format!(" {}[installed]{}", GREEN, RESET) } else { String::new() };
-        println!("  {}{:<28}{} {} — {}{}", ORANGE, id, RESET, name, summary, mark);
+        let mark = if installed.iter().any(|(i, _, _)| i == id) {
+            format!(" {}[installed]{}", GREEN, RESET)
+        } else {
+            String::new()
+        };
+        println!(
+            "  {}{:<28}{} {} — {}{}",
+            ORANGE, id, RESET, name, summary, mark
+        );
     }
-    println!("\n{}Install with: seal-store install <name or id>   (or just: install <name>){}", DIM, RESET);
+    println!(
+        "\n{}Install with: seal-store install <name or id>   (or just: install <name>){}",
+        DIM, RESET
+    );
     Ok(())
 }
 
@@ -406,11 +475,18 @@ fn install_one(app: &str) -> Result<(), String> {
         .iter()
         .filter(|(id, name, _)| {
             name.eq_ignore_ascii_case(app)
-                || id.rsplit('.').next().map(|l| l.eq_ignore_ascii_case(app)).unwrap_or(false)
+                || id
+                    .rsplit('.')
+                    .next()
+                    .map(|l| l.eq_ignore_ascii_case(app))
+                    .unwrap_or(false)
         })
         .collect();
     if let Some((id, name, summary)) = exact.first() {
-        if confirm(&format!("Install {} ({}) — {} from Flathub?", name, id, summary)) {
+        if confirm(&format!(
+            "Install {} ({}) — {} from Flathub?",
+            name, id, summary
+        )) {
             return flatpak_install(id);
         }
         return Err("cancelled".into());
@@ -428,7 +504,10 @@ fn install_one(app: &str) -> Result<(), String> {
         }
         return Err("cancelled".into());
     }
-    Err(format!("no app called \"{}\" was found; try: seal-store search {}", app, app))
+    Err(format!(
+        "no app called \"{}\" was found; try: seal-store search {}",
+        app, app
+    ))
 }
 
 fn install(apps: &[String]) -> Result<(), String> {
@@ -444,7 +523,11 @@ fn install(apps: &[String]) -> Result<(), String> {
             println!("{}Installed {}.{}", GREEN, app, RESET);
         }
     }
-    if failed.is_empty() { Ok(()) } else { Err(format!("not installed: {}", failed.join(", "))) }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("not installed: {}", failed.join(", ")))
+    }
 }
 
 fn remove_one(app: &str) -> Result<(), String> {
@@ -467,7 +550,10 @@ fn remove_one(app: &str) -> Result<(), String> {
     if dpkg_installed(&target) {
         return run_root("apt-get", &["remove", "-y", &target]);
     }
-    Err(format!("\"{}\" is not installed (see: seal-store list)", app))
+    Err(format!(
+        "\"{}\" is not installed (see: seal-store list)",
+        app
+    ))
 }
 
 fn remove(apps: &[String]) -> Result<(), String> {
@@ -484,7 +570,11 @@ fn remove(apps: &[String]) -> Result<(), String> {
             }
         }
     }
-    if failed.is_empty() { Ok(()) } else { Err(format!("not removed: {}", failed.join(", "))) }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("not removed: {}", failed.join(", ")))
+    }
 }
 
 fn update() -> Result<(), String> {
@@ -503,7 +593,10 @@ fn update() -> Result<(), String> {
         if let Err(e) = run_root("flatpak", &["update", "-y", "--noninteractive"]) {
             problems.push(e);
         }
-        let _ = run_root("flatpak", &["uninstall", "--unused", "-y", "--noninteractive"]);
+        let _ = run_root(
+            "flatpak",
+            &["uninstall", "--unused", "-y", "--noninteractive"],
+        );
     }
     if problems.is_empty() {
         println!("\n{}Everything is up to date.{}", GREEN, RESET);
@@ -516,14 +609,21 @@ fn update() -> Result<(), String> {
 fn desktop_apps() -> Vec<String> {
     let mut names = Vec::new();
     for dir in ["/usr/share/applications", "/usr/local/share/applications"] {
-        let Ok(rd) = std::fs::read_dir(dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            continue;
+        };
         for e in rd.flatten() {
             let p = e.path();
             if p.extension().map(|x| x != "desktop").unwrap_or(true) {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&p) else { continue };
-            if text.lines().any(|l| l.trim() == "NoDisplay=true" || l.trim() == "Hidden=true") {
+            let Ok(text) = std::fs::read_to_string(&p) else {
+                continue;
+            };
+            if text
+                .lines()
+                .any(|l| l.trim() == "NoDisplay=true" || l.trim() == "Hidden=true")
+            {
                 continue;
             }
             if let Some(n) = text.lines().find_map(|l| l.strip_prefix("Name=")) {
@@ -544,7 +644,13 @@ fn list() -> Result<(), String> {
         println!("  (none)");
     } else {
         for chunk in apps.chunks(4) {
-            println!("  {}", chunk.iter().map(|s| format!("{:<26}", s)).collect::<String>());
+            println!(
+                "  {}",
+                chunk
+                    .iter()
+                    .map(|s| format!("{:<26}", s))
+                    .collect::<String>()
+            );
         }
     }
     section("Flathub apps");
@@ -561,7 +667,10 @@ fn list() -> Result<(), String> {
     }
     let dlls = count_dlls(Path::new("/usr/lib/peloader/sys32"));
     let own = count_dlls(&home().join(".local/share/peloader/drive_c/windows/system32"));
-    println!("  Windows support: {} LiberNT DLLs, {} DLLs from your Windows", dlls, own);
+    println!(
+        "  Windows support: {} LiberNT DLLs, {} DLLs from your Windows",
+        dlls, own
+    );
     Ok(())
 }
 
@@ -573,7 +682,13 @@ fn info(app: &str) -> Result<(), String> {
     if has_apt() {
         ensure_apt_lists()?;
         if let Some(text) = capture("apt-cache", &["show", "--no-all-versions", app]) {
-            let keep = ["Package:", "Version:", "Installed-Size:", "Homepage:", "Description:"];
+            let keep = [
+                "Package:",
+                "Version:",
+                "Installed-Size:",
+                "Homepage:",
+                "Description:",
+            ];
             for line in text.lines() {
                 if keep.iter().any(|k| line.starts_with(k)) || line.starts_with(' ') {
                     println!("{}", line);
@@ -581,7 +696,11 @@ fn info(app: &str) -> Result<(), String> {
             }
             println!(
                 "Status: {}",
-                if dpkg_installed(app) { "installed" } else { "not installed (seal-store install it)" }
+                if dpkg_installed(app) {
+                    "installed"
+                } else {
+                    "not installed (seal-store install it)"
+                }
             );
             return Ok(());
         }
@@ -614,8 +733,14 @@ fn gui() -> Result<(), String> {
         return Ok(());
     }
     if !cmd_exists("plasma-discover") {
-        println!("{}The Seal Store window (KDE Discover) is not installed; using the terminal store.{}", DIM, RESET);
-        println!("{}Install it with: seal-store install plasma-discover{}", DIM, RESET);
+        println!(
+            "{}The Seal Store window (KDE Discover) is not installed; using the terminal store.{}",
+            DIM, RESET
+        );
+        println!(
+            "{}Install it with: seal-store install plasma-discover{}",
+            DIM, RESET
+        );
     }
     menu();
     Ok(())
@@ -629,7 +754,12 @@ fn count_dlls(dir: &Path) -> usize {
     std::fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
-                .filter(|e| e.file_name().to_string_lossy().to_ascii_lowercase().ends_with(".dll"))
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .to_ascii_lowercase()
+                        .ends_with(".dll")
+                })
                 .count()
         })
         .unwrap_or(0)
@@ -637,23 +767,43 @@ fn count_dlls(dir: &Path) -> usize {
 
 fn windows_status() -> Result<(), String> {
     section("Windows program support");
-    let pel = capture("peloader", &["--version"]).map(|s| s.lines().next().unwrap_or("").to_string());
+    let pel =
+        capture("peloader", &["--version"]).map(|s| s.lines().next().unwrap_or("").to_string());
     match pel {
         Some(v) => println!("  peloader          : {}{}{}", GREEN, v.trim(), RESET),
-        None => println!("  peloader          : {}not installed{} (seal-store windows setup)", ORANGE, RESET),
+        None => println!(
+            "  peloader          : {}not installed{} (seal-store windows setup)",
+            ORANGE, RESET
+        ),
     }
     println!(
         "  Windows windows   : {}",
-        if Path::new("/usr/lib/peloader/libpeloader_gui.so").is_file() { "yes (GUI backend installed)" } else { "no GUI backend" }
+        if Path::new("/usr/lib/peloader/libpeloader_gui.so").is_file() {
+            "yes (GUI backend installed)"
+        } else {
+            "no GUI backend"
+        }
     );
-    let binfmt = Path::new("/proc/sys/fs/binfmt_misc/PE64").exists() || Path::new("/proc/sys/fs/binfmt_misc/peloader").exists();
+    let binfmt = Path::new("/proc/sys/fs/binfmt_misc/PE64").exists()
+        || Path::new("/proc/sys/fs/binfmt_misc/peloader").exists();
     println!(
         "  .exe double-click : {}",
-        if binfmt { "on" } else { "off (seal-store windows setup turns it on)" }
+        if binfmt {
+            "on"
+        } else {
+            "off (seal-store windows setup turns it on)"
+        }
     );
-    println!("  LiberNT DLLs      : {} in /usr/lib/peloader/sys32", count_dlls(Path::new("/usr/lib/peloader/sys32")));
+    println!(
+        "  LiberNT DLLs      : {} in /usr/lib/peloader/sys32",
+        count_dlls(Path::new("/usr/lib/peloader/sys32"))
+    );
     let own = home().join(".local/share/peloader/drive_c/windows/system32");
-    println!("  Your Windows DLLs : {} in {}", count_dlls(&own), own.display());
+    println!(
+        "  Your Windows DLLs : {} in {}",
+        count_dlls(&own),
+        own.display()
+    );
     match capture("wine", &["--version"]) {
         Some(v) => println!(
             "  Wine              : {}{}{} (32-bit programs, installers, what peloader cannot run yet)",
@@ -674,10 +824,17 @@ fn windows_setup() -> Result<(), String> {
     section("Setting up Windows program support");
     if has_apt() {
         ensure_apt_lists()?;
-        let need: Vec<&str> = ["cabextract", "p7zip-full", "python3", "curl", "wine", "wine64"]
-            .into_iter()
-            .filter(|p| !dpkg_installed(p) && apt_has(p))
-            .collect();
+        let need: Vec<&str> = [
+            "cabextract",
+            "p7zip-full",
+            "python3",
+            "curl",
+            "wine",
+            "wine64",
+        ]
+        .into_iter()
+        .filter(|p| !dpkg_installed(p) && apt_has(p))
+        .collect();
         if !need.is_empty() {
             let mut args = vec!["install", "-y", "--no-install-recommends"];
             args.extend(need.iter().copied());
@@ -690,8 +847,14 @@ fn windows_setup() -> Result<(), String> {
                 run_root("dpkg", &["--add-architecture", "i386"])?;
                 run_root("apt-get", &["update"])?;
             }
-            if let Err(e) = run_root("apt-get", &["install", "-y", "--no-install-recommends", "wine32:i386"]) {
-                println!("{}32-bit Wine not installed ({}); 64-bit programs still work.{}", ORANGE, e, RESET);
+            if let Err(e) = run_root(
+                "apt-get",
+                &["install", "-y", "--no-install-recommends", "wine32:i386"],
+            ) {
+                println!(
+                    "{}32-bit Wine not installed ({}); 64-bit programs still work.{}",
+                    ORANGE, e, RESET
+                );
             }
         }
     }
@@ -713,7 +876,10 @@ fn windows_setup() -> Result<(), String> {
         println!("Downloading the LiberNT DLLs (open-source Windows libraries)...");
         run_root("sh", &[script])?;
     } else {
-        println!("{}libernt-dlls.sh is not on this system; skipping the LiberNT download.{}", DIM, RESET);
+        println!(
+            "{}libernt-dlls.sh is not on this system; skipping the LiberNT download.{}",
+            DIM, RESET
+        );
     }
     windows_status()
 }
@@ -738,10 +904,14 @@ fn windows_import(src: Option<&str>) -> Result<(), String> {
     if !cmd_exists(tool) {
         return Err(format!("{} is not installed", tool));
     }
-    println!("{}These DLLs belong to Microsoft: use only your own licensed Windows, on this computer.{}", DIM, RESET);
+    println!(
+        "{}These DLLs belong to Microsoft: use only your own licensed Windows, on this computer.{}",
+        DIM, RESET
+    );
     // A folder: import from it directly.
     if let Some(s) = src.filter(|s| !s.starts_with("/dev/")) {
-        let dir = find_system32(Path::new(s)).ok_or_else(|| format!("no Windows System32 folder found in {}", s))?;
+        let dir = find_system32(Path::new(s))
+            .ok_or_else(|| format!("no Windows System32 folder found in {}", s))?;
         return run_user(tool, &[&dir.to_string_lossy()]);
     }
     // Already-mounted Windows (Dolphin mounts NTFS under /media/<user>/...)?
@@ -788,7 +958,10 @@ fn windows_search(query: &str) -> Result<(), String> {
     if query.trim().is_empty() {
         return Err("usage: seal-store windows search <words>".into());
     }
-    section(&format!("Windows apps matching \"{}\" (winget catalog)", query));
+    section(&format!(
+        "Windows apps matching \"{}\" (winget catalog)",
+        query
+    ));
     let text = helper(&["winget-search", query])?;
     if text.trim().is_empty() {
         println!("  (none)");
@@ -799,7 +972,10 @@ fn windows_search(query: &str) -> Result<(), String> {
             println!("  {}{:<36}{} {} {}", ORANGE, c[0], RESET, c[1], c[2]);
         }
     }
-    println!("\n{}Download one with: seal-store windows get <id>{}", DIM, RESET);
+    println!(
+        "\n{}Download one with: seal-store windows get <id>{}",
+        DIM, RESET
+    );
     Ok(())
 }
 
@@ -837,7 +1013,10 @@ fn windows(args: &[String]) -> Result<(), String> {
 // ---------------------------------------------------------------------------------------------
 
 fn pause() {
-    let _ = prompt(&format!("\n{}Press Enter to go back to the menu{}", DIM, RESET));
+    let _ = prompt(&format!(
+        "\n{}Press Enter to go back to the menu{}",
+        DIM, RESET
+    ));
 }
 
 fn report(res: Result<(), String>) {
@@ -849,9 +1028,15 @@ fn report(res: Result<(), String>) {
 fn menu() {
     loop {
         println!();
-        println!("{}{}================================================================{}", BOLD, CYAN, RESET);
+        println!(
+            "{}{}================================================================{}",
+            BOLD, CYAN, RESET
+        );
         println!("{}{}  SEAL STORE {}{}", BOLD, CYAN, VERSION, RESET);
-        println!("{}{}================================================================{}", BOLD, CYAN, RESET);
+        println!(
+            "{}{}================================================================{}",
+            BOLD, CYAN, RESET
+        );
         println!("  1) Search apps");
         println!("  2) Install an app");
         println!("  3) Remove an app");
@@ -873,14 +1058,18 @@ fn menu() {
             "2" => {
                 let a = prompt("App to install (name, Debian package or Flathub ID): ");
                 if !a.is_empty() {
-                    report(install(&a.split_whitespace().map(String::from).collect::<Vec<_>>()));
+                    report(install(
+                        &a.split_whitespace().map(String::from).collect::<Vec<_>>(),
+                    ));
                     pause();
                 }
             }
             "3" => {
                 let a = prompt("App to remove: ");
                 if !a.is_empty() {
-                    report(remove(&a.split_whitespace().map(String::from).collect::<Vec<_>>()));
+                    report(remove(
+                        &a.split_whitespace().map(String::from).collect::<Vec<_>>(),
+                    ));
                     pause();
                 }
             }
@@ -906,8 +1095,13 @@ fn menu() {
                 match prompt("> ").as_str() {
                     "s" | "S" => report(windows_setup()),
                     "i" | "I" => {
-                        let src = prompt("Windows partition or System32 folder (Enter = find it): ");
-                        report(windows_import(if src.is_empty() { None } else { Some(&src) }));
+                        let src =
+                            prompt("Windows partition or System32 folder (Enter = find it): ");
+                        report(windows_import(if src.is_empty() {
+                            None
+                        } else {
+                            Some(&src)
+                        }));
                     }
                     _ => continue,
                 }
@@ -936,8 +1130,22 @@ fn install_seal_recipe(pkg: &str) -> Result<(), String> {
     if !cmd_exists("seal") {
         return Err("the seal package manager is not installed".into());
     }
-    let recipes = if Path::new("/usr/share/seal/recipes").is_dir() { "/usr/share/seal/recipes" } else { "seal/recipes" };
-    run_root("seal", &["build-tree", recipes, pkg, "--out-dir", "/var/cache/seal", "--install"])
+    let recipes = if Path::new("/usr/share/seal/recipes").is_dir() {
+        "/usr/share/seal/recipes"
+    } else {
+        "seal/recipes"
+    };
+    run_root(
+        "seal",
+        &[
+            "build-tree",
+            recipes,
+            pkg,
+            "--out-dir",
+            "/var/cache/seal",
+            "--install",
+        ],
+    )
 }
 
 /// Exit quietly when the reader of our output goes away (`seal-store search x | head`)
@@ -956,7 +1164,12 @@ fn main() {
     default_sigpipe();
     let args: Vec<String> = env::args().collect();
     if args.len() == 1 {
-        let res = if interactive() { menu(); Ok(()) } else { gui() };
+        let res = if interactive() {
+            menu();
+            Ok(())
+        } else {
+            gui()
+        };
         if let Err(e) = res {
             eprintln!("seal-store: {}", e);
             process::exit(1);
@@ -996,7 +1209,10 @@ fn main() {
             Some(p) => install_seal_recipe(p),
             None => Err("usage: seal-store install-seal <recipe>".into()),
         },
-        other => Err(format!("unknown command '{}' (try: seal-store --help)", other)),
+        other => Err(format!(
+            "unknown command '{}' (try: seal-store --help)",
+            other
+        )),
     };
     if let Err(e) = res {
         eprintln!("{}seal-store:{} {}", ORANGE, RESET, e);
@@ -1020,7 +1236,9 @@ mod tests {
 
     #[test]
     fn aliases_resolve() {
-        assert!(ALIASES.iter().any(|(a, t)| *a == "chrome" && *t == "chrome"));
+        assert!(ALIASES
+            .iter()
+            .any(|(a, t)| *a == "chrome" && *t == "chrome"));
         for (_, t) in ALIASES {
             assert!(*t == "chrome" || looks_like_flatpak_id(t.trim_start_matches("flathub:")));
         }

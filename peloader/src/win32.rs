@@ -78,12 +78,24 @@ pub fn dll_kind(name: &str) -> DllKind {
     {
         return DllKind::Kernel;
     }
-    if s == "msvcrt" || s == "ucrtbase" || s.starts_with("api-ms-win-crt-") || (s.starts_with("msvcr") && s[5..].chars().all(|c| c.is_ascii_digit())) {
+    if s == "msvcrt"
+        || s == "ucrtbase"
+        || s.starts_with("api-ms-win-crt-")
+        || (s.starts_with("msvcr") && s[5..].chars().all(|c| c.is_ascii_digit()))
+    {
         return DllKind::Crt;
     }
     if matches!(
         s,
-        "advapi32" | "sechost" | "bcrypt" | "bcryptprimitives" | "cryptbase" | "shell32" | "ole32" | "secur32" | "userenv"
+        "advapi32"
+            | "sechost"
+            | "bcrypt"
+            | "bcryptprimitives"
+            | "cryptbase"
+            | "shell32"
+            | "ole32"
+            | "secur32"
+            | "userenv"
     ) || s.starts_with("api-ms-win-security-")
         || s.starts_with("api-ms-win-downlevel-advapi32")
         || s.starts_with("ext-ms-win-advapi32")
@@ -108,7 +120,15 @@ pub fn dll_kind(name: &str) -> DllKind {
 
 /// True for DLLs peloader always implements itself (never loaded from disk by default).
 pub fn always_builtin(kind: DllKind) -> bool {
-    matches!(kind, DllKind::Kernel | DllKind::Ntdll | DllKind::Advapi | DllKind::Gui | DllKind::Net | DllKind::Shell)
+    matches!(
+        kind,
+        DllKind::Kernel
+            | DllKind::Ntdll
+            | DllKind::Advapi
+            | DllKind::Gui
+            | DllKind::Net
+            | DllKind::Shell
+    )
 }
 
 /// Resolves an import by ordinal from a built-in DLL.
@@ -151,14 +171,24 @@ fn load_gui_plugin() -> Option<GuiPlugin> {
         }
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                candidates.push(dir.join("libpeloader_gui.so").to_string_lossy().into_owned());
-                candidates.push(dir.join("../lib/peloader/libpeloader_gui.so").to_string_lossy().into_owned());
+                candidates.push(
+                    dir.join("libpeloader_gui.so")
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+                candidates.push(
+                    dir.join("../lib/peloader/libpeloader_gui.so")
+                        .to_string_lossy()
+                        .into_owned(),
+                );
             }
         }
         candidates.push("/usr/lib/peloader/libpeloader_gui.so".to_string());
         candidates.push("/usr/local/lib/peloader/libpeloader_gui.so".to_string());
         for path in candidates {
-            let Ok(cpath) = CString::new(path.as_str()) else { continue };
+            let Ok(cpath) = CString::new(path.as_str()) else {
+                continue;
+            };
             unsafe {
                 let handle = sys::dlopen(cpath.as_ptr(), sys::RTLD_NOW | sys::RTLD_LOCAL);
                 if handle.is_null() {
@@ -189,7 +219,11 @@ pub fn has_gui_plugin() -> bool {
 }
 
 fn resolve_gui(stem: &str, func: &str) -> Option<usize> {
-    let plugin_dll = if stem.contains("gdi") { "gdi32" } else { "user32" };
+    let plugin_dll = if stem.contains("gdi") {
+        "gdi32"
+    } else {
+        "user32"
+    };
     if !HEADLESS.load(Ordering::Relaxed) {
         if let Some(plugin) = load_gui_plugin() {
             let c_dll = CString::new(plugin_dll).ok()?;
@@ -217,21 +251,47 @@ fn message_box_text(caption: &str, body: &str) {
     println!("+--------------------------------------------------+");
 }
 
-extern "win64" fn message_box_a(_hwnd: usize, text: *const c_char, caption: *const c_char, _t: u32) -> i32 {
-    message_box_text(&unsafe { ansi_ptr_to_string(caption) }, &unsafe { ansi_ptr_to_string(text) });
+extern "win64" fn message_box_a(
+    _hwnd: usize,
+    text: *const c_char,
+    caption: *const c_char,
+    _t: u32,
+) -> i32 {
+    message_box_text(&unsafe { ansi_ptr_to_string(caption) }, &unsafe {
+        ansi_ptr_to_string(text)
+    });
     1 // IDOK
 }
 
-extern "win64" fn message_box_w(_hwnd: usize, text: *const u16, caption: *const u16, _t: u32) -> i32 {
-    message_box_text(&unsafe { wide_ptr_to_string(caption) }, &unsafe { wide_ptr_to_string(text) });
+extern "win64" fn message_box_w(
+    _hwnd: usize,
+    text: *const u16,
+    caption: *const u16,
+    _t: u32,
+) -> i32 {
+    message_box_text(&unsafe { wide_ptr_to_string(caption) }, &unsafe {
+        wide_ptr_to_string(text)
+    });
     1
 }
 
-extern "win64" fn message_box_ex_a(hwnd: usize, text: *const c_char, caption: *const c_char, t: u32, _lang: u16) -> i32 {
+extern "win64" fn message_box_ex_a(
+    hwnd: usize,
+    text: *const c_char,
+    caption: *const c_char,
+    t: u32,
+    _lang: u16,
+) -> i32 {
     message_box_a(hwnd, text, caption, t)
 }
 
-extern "win64" fn message_box_ex_w(hwnd: usize, text: *const u16, caption: *const u16, t: u32, _lang: u16) -> i32 {
+extern "win64" fn message_box_ex_w(
+    hwnd: usize,
+    text: *const u16,
+    caption: *const u16,
+    t: u32,
+    _lang: u16,
+) -> i32 {
     message_box_w(hwnd, text, caption, t)
 }
 
@@ -267,7 +327,11 @@ extern "win64" fn char_lower_a(s: *mut u8) -> *mut u8 {
 
 fn map_w(c: u16, upper: bool) -> u16 {
     let ch = char::from_u32(c as u32).unwrap_or('?');
-    let m: Vec<char> = if upper { ch.to_uppercase().collect() } else { ch.to_lowercase().collect() };
+    let m: Vec<char> = if upper {
+        ch.to_uppercase().collect()
+    } else {
+        ch.to_lowercase().collect()
+    };
     if m.len() == 1 && (m[0] as u32) < 0x10000 {
         m[0] as u16
     } else {
@@ -367,7 +431,11 @@ extern "win64" fn wsprintf_a(args: *const u64) -> u64 {
     unsafe {
         let buf = *args as *mut u8;
         let mut va = crate::fmt::VaList::new(args.add(2));
-        let out = crate::fmt::format_c(*args.add(1) as *const u8, &mut va, crate::fmt::Flavor::Msvcrt);
+        let out = crate::fmt::format_c(
+            *args.add(1) as *const u8,
+            &mut va,
+            crate::fmt::Flavor::Msvcrt,
+        );
         let n = out.len().min(1023);
         core::ptr::copy_nonoverlapping(out.as_ptr(), buf, n);
         *buf.add(n) = 0;
@@ -379,8 +447,15 @@ extern "win64" fn wsprintf_w(args: *const u64) -> u64 {
     unsafe {
         let buf = *args as *mut u16;
         let mut va = crate::fmt::VaList::new(args.add(2));
-        let out = crate::fmt::format_w(*args.add(1) as *const u16, &mut va, crate::fmt::Flavor::Msvcrt);
-        let w: Vec<u16> = String::from_utf8_lossy(&out).encode_utf16().take(1023).collect();
+        let out = crate::fmt::format_w(
+            *args.add(1) as *const u16,
+            &mut va,
+            crate::fmt::Flavor::Msvcrt,
+        );
+        let w: Vec<u16> = String::from_utf8_lossy(&out)
+            .encode_utf16()
+            .take(1023)
+            .collect();
         core::ptr::copy_nonoverlapping(w.as_ptr(), buf, w.len());
         *buf.add(w.len()) = 0;
         w.len() as u64
@@ -518,9 +593,21 @@ fn user32_base(func: &str) -> Option<usize> {
         "GetSystemMetrics" | "GetSystemMetricsForDpi" => a!(get_system_metrics),
         "LoadStringA" => a!(load_string_a),
         "LoadStringW" => a!(load_string_w),
-        "MessageBeep" | "SetProcessDPIAware" | "SetProcessDpiAwarenessContext" | "SetThreadDpiAwarenessContext" => a!(ret_one),
-        "GetForegroundWindow" | "GetActiveWindow" | "GetFocus" | "GetKeyState" | "GetAsyncKeyState" | "IsWindow"
-        | "FindWindowA" | "FindWindowW" | "GetWindowThreadProcessId" | "GetClipboardData" | "OpenClipboard" => a!(ret_zero),
+        "MessageBeep"
+        | "SetProcessDPIAware"
+        | "SetProcessDpiAwarenessContext"
+        | "SetThreadDpiAwarenessContext" => a!(ret_one),
+        "GetForegroundWindow"
+        | "GetActiveWindow"
+        | "GetFocus"
+        | "GetKeyState"
+        | "GetAsyncKeyState"
+        | "IsWindow"
+        | "FindWindowA"
+        | "FindWindowW"
+        | "GetWindowThreadProcessId"
+        | "GetClipboardData"
+        | "OpenClipboard" => a!(ret_zero),
         "GetDesktopWindow" | "GetShellWindow" => a!(desktop_window),
         "GetDpiForSystem" | "GetDpiForWindow" => a!(ret_96),
         "CharToOemA" | "OemToCharA" | "AnsiToOem" | "OemToAnsi" => a!(char_to_oem_a),
@@ -534,7 +621,11 @@ fn user32_base(func: &str) -> Option<usize> {
 /// Headless fallback kept for callers that ask for it by name.
 #[allow(dead_code)]
 pub fn headless_message_box(text: *const c_char, caption: *const c_char) {
-    let body = unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned();
-    let title = unsafe { CStr::from_ptr(caption) }.to_string_lossy().into_owned();
+    let body = unsafe { CStr::from_ptr(text) }
+        .to_string_lossy()
+        .into_owned();
+    let title = unsafe { CStr::from_ptr(caption) }
+        .to_string_lossy()
+        .into_owned();
     message_box_text(&title, &body);
 }

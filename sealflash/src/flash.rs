@@ -75,14 +75,24 @@ pub fn write_image(
         }
     }
 
-    println!("==> [sealflash] Image:  {} ({:.1} MiB)", image_path.display(), total_bytes as f64 / (1024.0 * 1024.0));
+    println!(
+        "==> [sealflash] Image:  {} ({:.1} MiB)",
+        image_path.display(),
+        total_bytes as f64 / (1024.0 * 1024.0)
+    );
     println!("==> [sealflash] Target: {}", device_path);
 
     if dry_run {
         println!("[dry-run] unmount partitions on {}", device_path);
-        println!("[dry-run] stream {} bytes in 4 MiB chunks -> {} + fsync", total_bytes, device_path);
+        println!(
+            "[dry-run] stream {} bytes in 4 MiB chunks -> {} + fsync",
+            total_bytes, device_path
+        );
         if verify {
-            println!("[dry-run] read back {} bytes from {} and verify SHA-256", total_bytes, device_path);
+            println!(
+                "[dry-run] read back {} bytes from {} and verify SHA-256",
+                total_bytes, device_path
+            );
         }
         return Ok(());
     }
@@ -144,14 +154,20 @@ pub fn write_image(
     println!("  Source SHA-256: {}", src_hash);
 
     if verify {
-        println!("==> [sealflash] Verifying written bytes on {}...", device_path);
+        println!(
+            "==> [sealflash] Verifying written bytes on {}...",
+            device_path
+        );
         let mut dev_in = File::open(device_path)
             .map_err(|e| format!("failed reopening {} for verification: {}", device_path, e))?;
         let dev_hash = sha256::hash_exact_bytes(&mut dev_in, total_bytes)
             .map_err(|e| format!("verification read failed: {}", e))?;
         println!("  USB    SHA-256: {}", dev_hash);
         if src_hash != dev_hash {
-            return Err("SHA-256 MISMATCH! USB write may be corrupted — re-flash or try another drive.".into());
+            return Err(
+                "SHA-256 MISMATCH! USB write may be corrupted — re-flash or try another drive."
+                    .into(),
+            );
         }
         println!("==> [sealflash] VERIFIED OK! Bootable USB is ready.");
     } else {
@@ -166,15 +182,25 @@ pub fn verify_image(image_path: &Path, device_path: &str) -> Result<(), String> 
         .map_err(|e| format!("cannot read image '{}': {}", image_path.display(), e))?;
     let total = meta.len();
 
-    println!("==> [sealflash] Hashing source image {}...", image_path.display());
+    println!(
+        "==> [sealflash] Hashing source image {}...",
+        image_path.display()
+    );
     let mut src = File::open(image_path).map_err(|e| format!("open image failed: {}", e))?;
     let src_hash = sha256::hash_exact_bytes(&mut src, total)
         .map_err(|e| format!("source hash failed: {}", e))?;
     println!("  Source SHA-256: {}", src_hash);
 
-    println!("==> [sealflash] Hashing first {} bytes of {}...", total, device_path);
-    let mut dev = File::open(device_path)
-        .map_err(|e| format!("open device '{}' failed (run as root/Admin): {}", device_path, e))?;
+    println!(
+        "==> [sealflash] Hashing first {} bytes of {}...",
+        total, device_path
+    );
+    let mut dev = File::open(device_path).map_err(|e| {
+        format!(
+            "open device '{}' failed (run as root/Admin): {}",
+            device_path, e
+        )
+    })?;
     let dev_hash = sha256::hash_exact_bytes(&mut dev, total)
         .map_err(|e| format!("device hash failed: {}", e))?;
     println!("  Target SHA-256: {}", dev_hash);

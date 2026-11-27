@@ -23,8 +23,8 @@ use core::ptr;
 use config::{BootConfig, BootEntry, EntryKind, FixedStr};
 use uefi::{
     ascii_to_utf16, print_ascii, EfiBootServices, EfiFileProtocol, EfiHandle, EfiInputKey,
-    EfiLoadedImageProtocol, EfiSimpleTextInputProtocol, EfiSimpleTextOutputProtocol,
-    EfiStatus, EfiSystemTable, ATTR_BLACK_ON_CYAN, ATTR_CYAN_ON_BLACK, ATTR_GRAY_ON_BLACK,
+    EfiLoadedImageProtocol, EfiSimpleTextInputProtocol, EfiSimpleTextOutputProtocol, EfiStatus,
+    EfiSystemTable, ATTR_BLACK_ON_CYAN, ATTR_CYAN_ON_BLACK, ATTR_GRAY_ON_BLACK,
     ATTR_WHITE_ON_BLACK, ATTR_YELLOW_ON_BLACK, EFI_LOADED_IMAGE_PROTOCOL_GUID, EFI_RESET_COLD,
     EFI_RESET_SHUTDOWN, EFI_SUCCESS, SCAN_DOWN, SCAN_UP,
 };
@@ -36,10 +36,7 @@ fn panic(_info: &PanicInfo) -> ! {
     }
 }
 
-fn load_config(
-    bs: *mut EfiBootServices,
-    root: *mut EfiFileProtocol,
-) -> BootConfig {
+fn load_config(bs: *mut EfiBootServices, root: *mut EfiFileProtocol) -> BootConfig {
     let mut cfg = BootConfig::new();
 
     if let Some((buf, len)) = fs::read_file_pool(bs, root, "\\EFI\\SealBoot\\sealboot.conf") {
@@ -97,11 +94,7 @@ fn load_config(
     cfg
 }
 
-fn draw_countdown(
-    con_out: *mut EfiSimpleTextOutputProtocol,
-    row: usize,
-    countdown: Option<u32>,
-) {
+fn draw_countdown(con_out: *mut EfiSimpleTextOutputProtocol, row: usize, countdown: Option<u32>) {
     unsafe {
         ((*con_out).set_cursor_position)(con_out, 2, row);
         if let Some(secs) = countdown {
@@ -134,9 +127,18 @@ fn draw_menu(
         ((*con_out).set_attribute)(con_out, ATTR_CYAN_ON_BLACK);
     }
 
-    print_ascii(con_out, "========================================================\n");
-    print_ascii(con_out, "  SEALBOOT 0.1.0 — Seal Linux UEFI Boot Manager (Rust)\n");
-    print_ascii(con_out, "========================================================\n\n");
+    print_ascii(
+        con_out,
+        "========================================================\n",
+    );
+    print_ascii(
+        con_out,
+        "  SEALBOOT 0.1.0 — Seal Linux UEFI Boot Manager (Rust)\n",
+    );
+    print_ascii(
+        con_out,
+        "========================================================\n\n",
+    );
 
     for i in 0..cfg.count {
         let entry = &cfg.entries[i];
@@ -203,7 +205,10 @@ fn boot_efi_entry(
         Some(pair) => pair,
         None => {
             unsafe { ((*con_out).set_attribute)(con_out, ATTR_YELLOW_ON_BLACK) };
-            print_ascii(con_out, "sealboot: ERROR — file not found on EFI System Partition!\n");
+            print_ascii(
+                con_out,
+                "sealboot: ERROR — file not found on EFI System Partition!\n",
+            );
             print_ascii(con_out, "Press any key to return to menu...\n");
             return 1;
         }
@@ -224,7 +229,10 @@ fn boot_efi_entry(
 
     if load_st != EFI_SUCCESS || child_handle.is_null() {
         unsafe { ((*con_out).set_attribute)(con_out, ATTR_YELLOW_ON_BLACK) };
-        print_ascii(con_out, "sealboot: LoadImage failed (is CONFIG_EFI_STUB=y enabled?)\n");
+        print_ascii(
+            con_out,
+            "sealboot: LoadImage failed (is CONFIG_EFI_STUB=y enabled?)\n",
+        );
         return load_st;
     }
 
@@ -250,7 +258,10 @@ fn boot_efi_entry(
         }
     }
 
-    print_ascii(con_out, "sealboot: transferring control via StartImage...\n");
+    print_ascii(
+        con_out,
+        "sealboot: transferring control via StartImage...\n",
+    );
     let start_st = unsafe { ((*bs).start_image)(child_handle, ptr::null_mut(), ptr::null_mut()) };
     if start_st != EFI_SUCCESS {
         unsafe { ((*bs).unload_image)(child_handle) };
@@ -292,7 +303,10 @@ pub extern "efiapi" fn efi_main(
     let root = match fs::open_root_volume(bs, device_handle) {
         Some(r) => r,
         None => {
-            print_ascii(con_out, "sealboot: failed to open EFI System Partition volume\n");
+            print_ascii(
+                con_out,
+                "sealboot: failed to open EFI System Partition volume\n",
+            );
             return 1;
         }
     };
@@ -376,14 +390,8 @@ pub extern "efiapi" fn efi_main(
                     ((*rt).reset_system)(EFI_RESET_SHUTDOWN, EFI_SUCCESS, 0, ptr::null());
                 },
                 EntryKind::EfiImage => {
-                    let status = boot_efi_entry(
-                        image_handle,
-                        device_handle,
-                        bs,
-                        root,
-                        con_out,
-                        &entry,
-                    );
+                    let status =
+                        boot_efi_entry(image_handle, device_handle, bs, root, con_out, &entry);
                     if status != EFI_SUCCESS {
                         // Wait for a keypress before returning to menu
                         while poll_key(con_in).is_none() {

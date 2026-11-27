@@ -5,30 +5,30 @@ use std::path::Path;
 
 #[derive(Clone)]
 pub struct InstallConfig {
-    pub target_mode: String,        // "erase-disk" | "partition" | "image"
-    pub target_path: String,        // disk (/dev/sda), root partition (/dev/sda4), or .img path
-    pub efi_partition: String,      // existing EFI partition (/dev/sda1) when target_mode="partition"
-    pub format_efi: bool,           // false by default in "partition" mode (preserves Windows EFI!)
-    pub image_size: String,         // e.g. "20G" (for target_mode="image")
-    pub filesystem: String,         // "ext4" | "btrfs" | "xfs"
-    pub hostname: String,           // default: "seal-linux"
-    pub timezone: String,           // default: "UTC"
-    pub locale: String,             // default: "C.UTF-8" (built into glibc, always available)
-    pub keyboard: String,           // XKB / console layout, default: "us"
-    pub username: String,           // default: "seal"
-    pub user_sudo: bool,            // default: true
-    pub password: Option<String>,   // typed interactively; kept in memory only, never saved
-    pub password_hash: String,      // crypt(3) hash for --silent installs (openssl passwd -6)
-    pub profile: String,            // "plasma-lite" | "minimal-console" | "plasma-full"
-    pub init_system: String,        // "systemd" | "sysv"
-    pub bootloader: String,         // "grub-efi" | "systemd-boot"
-    pub swap_mode: String,          // "zram" | "swapfile" | "none"
+    pub target_mode: String,      // "erase-disk" | "partition" | "image"
+    pub target_path: String,      // disk (/dev/sda), root partition (/dev/sda4), or .img path
+    pub efi_partition: String,    // existing EFI partition (/dev/sda1) when target_mode="partition"
+    pub format_efi: bool,         // false by default in "partition" mode (preserves Windows EFI!)
+    pub image_size: String,       // e.g. "20G" (for target_mode="image")
+    pub filesystem: String,       // "ext4" | "btrfs" | "xfs"
+    pub hostname: String,         // default: "seal-linux"
+    pub timezone: String,         // default: "UTC"
+    pub locale: String,           // default: "C.UTF-8" (built into glibc, always available)
+    pub keyboard: String,         // XKB / console layout, default: "us"
+    pub username: String,         // default: "seal"
+    pub user_sudo: bool,          // default: true
+    pub password: Option<String>, // typed interactively; kept in memory only, never saved
+    pub password_hash: String,    // crypt(3) hash for --silent installs (openssl passwd -6)
+    pub profile: String,          // "plasma-lite" | "minimal-console" | "plasma-full"
+    pub init_system: String,      // "systemd" | "sysv"
+    pub bootloader: String,       // "grub-efi" | "systemd-boot"
+    pub swap_mode: String,        // "zram" | "swapfile" | "none"
     pub enable_rust_userspace: bool,
     pub enable_peloader: bool,
-    pub install_chrome: bool,       // netinstall: Google Chrome
-    pub install_windows: bool,      // netinstall: Windows support (peloader stack + LiberNT DLLs)
-    pub windows_dlls_from: String,  // partition (/dev/sda3) or System32 path to import DLLs from
-    pub install_source: String,     // "netinstall" | "live-clone" | "lfs-from-source"
+    pub install_chrome: bool,      // netinstall: Google Chrome
+    pub install_windows: bool,     // netinstall: Windows support (peloader stack + LiberNT DLLs)
+    pub windows_dlls_from: String, // partition (/dev/sda3) or System32 path to import DLLs from
+    pub install_source: String,    // "netinstall" | "live-clone" | "lfs-from-source"
 }
 
 impl Default for InstallConfig {
@@ -86,8 +86,12 @@ impl InstallConfig {
         out.push_str(&format!("keyboard={}\n", self.keyboard));
         out.push_str(&format!("username={}\n", self.username));
         out.push_str(&format!("user_sudo={}\n", self.user_sudo));
-        out.push_str("# password_hash: crypt(3) hash of the user's password, needed for --silent\n");
-        out.push_str("# installs (generate with: openssl passwd -6). Interactive installs ask instead.\n");
+        out.push_str(
+            "# password_hash: crypt(3) hash of the user's password, needed for --silent\n",
+        );
+        out.push_str(
+            "# installs (generate with: openssl passwd -6). Interactive installs ask instead.\n",
+        );
         out.push_str(&format!("password_hash={}\n", self.password_hash));
         out.push_str(&format!("profile={}\n", self.profile));
         out.push_str(&format!("init_system={}\n", self.init_system));
@@ -98,8 +102,12 @@ impl InstallConfig {
             self.enable_rust_userspace
         ));
         out.push_str(&format!("enable_peloader={}\n", self.enable_peloader));
-        out.push_str("# netinstall: base system from the ISO, then KDE Plasma, Seal Store, Chrome and\n");
-        out.push_str("# Windows support are downloaded. live-clone: copy the running system only.\n");
+        out.push_str(
+            "# netinstall: base system from the ISO, then KDE Plasma, Seal Store, Chrome and\n",
+        );
+        out.push_str(
+            "# Windows support are downloaded. live-clone: copy the running system only.\n",
+        );
         out.push_str(&format!("install_source={}\n", self.install_source));
         out.push_str(&format!("install_chrome={}\n", self.install_chrome));
         out.push_str(&format!("install_windows={}\n", self.install_windows));
@@ -211,7 +219,9 @@ impl InstallConfig {
                 );
             }
             if self.efi_partition.trim() == self.target_path.trim() {
-                return Err("target root partition and EFI partition cannot be the same device".into());
+                return Err(
+                    "target root partition and EFI partition cannot be the same device".into(),
+                );
             }
         }
         if !matches!(self.filesystem.as_str(), "ext4" | "btrfs" | "xfs") {
@@ -281,10 +291,7 @@ impl InstallConfig {
             self.install_source.as_str(),
             "netinstall" | "live-clone" | "lfs-from-source"
         ) {
-            return Err(format!(
-                "invalid install_source '{}'",
-                self.install_source
-            ));
+            return Err(format!("invalid install_source '{}'", self.install_source));
         }
         Ok(())
     }

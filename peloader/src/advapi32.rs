@@ -79,7 +79,9 @@ fn cpu_name() -> String {
 fn registry() -> &'static Mutex<Registry> {
     static R: OnceLock<Mutex<Registry>> = OnceLock::new();
     R.get_or_init(|| {
-        let mut r = Registry { keys: BTreeMap::new() };
+        let mut r = Registry {
+            keys: BTreeMap::new(),
+        };
         let mut set = |key: &str, name: &str, ty: u32, data: Vec<u8>| {
             let mut path = String::new();
             for part in key.split('\\') {
@@ -111,8 +113,18 @@ fn registry() -> &'static Mutex<Registry> {
         ] {
             set(cv, n, REG_SZ, wide_bytes(v));
         }
-        set(cv, "CurrentMajorVersionNumber", REG_DWORD, 10u32.to_le_bytes().to_vec());
-        set(cv, "CurrentMinorVersionNumber", REG_DWORD, 0u32.to_le_bytes().to_vec());
+        set(
+            cv,
+            "CurrentMajorVersionNumber",
+            REG_DWORD,
+            10u32.to_le_bytes().to_vec(),
+        );
+        set(
+            cv,
+            "CurrentMinorVersionNumber",
+            REG_DWORD,
+            0u32.to_le_bytes().to_vec(),
+        );
         let cpu = "HKEY_LOCAL_MACHINE\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0";
         set(cpu, "ProcessorNameString", REG_SZ, wide_bytes(&cpu_name()));
         set(cpu, "~MHz", REG_DWORD, 3000u32.to_le_bytes().to_vec());
@@ -200,11 +212,23 @@ fn opt_w(p: *const u16) -> String {
     }
 }
 
-extern "win64" fn reg_open_key_ex_a(h: usize, sub: *const c_char, _opt: u32, _sam: u32, out: *mut usize) -> i32 {
+extern "win64" fn reg_open_key_ex_a(
+    h: usize,
+    sub: *const c_char,
+    _opt: u32,
+    _sam: u32,
+    out: *mut usize,
+) -> i32 {
     open_key(h, &opt_a(sub), false, out, core::ptr::null_mut())
 }
 
-extern "win64" fn reg_open_key_ex_w(h: usize, sub: *const u16, _opt: u32, _sam: u32, out: *mut usize) -> i32 {
+extern "win64" fn reg_open_key_ex_w(
+    h: usize,
+    sub: *const u16,
+    _opt: u32,
+    _sam: u32,
+    out: *mut usize,
+) -> i32 {
     open_key(h, &opt_w(sub), false, out, core::ptr::null_mut())
 }
 
@@ -217,12 +241,32 @@ extern "win64" fn reg_open_key_w(h: usize, sub: *const u16, out: *mut usize) -> 
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn reg_create_key_ex_a(h: usize, sub: *const c_char, _r: u32, _c: *const c_char, _o: u32, _s: u32, _sa: usize, out: *mut usize, disp: *mut u32) -> i32 {
+extern "win64" fn reg_create_key_ex_a(
+    h: usize,
+    sub: *const c_char,
+    _r: u32,
+    _c: *const c_char,
+    _o: u32,
+    _s: u32,
+    _sa: usize,
+    out: *mut usize,
+    disp: *mut u32,
+) -> i32 {
     open_key(h, &opt_a(sub), true, out, disp)
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn reg_create_key_ex_w(h: usize, sub: *const u16, _r: u32, _c: *const u16, _o: u32, _s: u32, _sa: usize, out: *mut usize, disp: *mut u32) -> i32 {
+extern "win64" fn reg_create_key_ex_w(
+    h: usize,
+    sub: *const u16,
+    _r: u32,
+    _c: *const u16,
+    _o: u32,
+    _s: u32,
+    _sa: usize,
+    out: *mut usize,
+    disp: *mut u32,
+) -> i32 {
     open_key(h, &opt_w(sub), true, out, disp)
 }
 
@@ -252,7 +296,10 @@ extern "win64" fn reg_close_key(h: usize) -> i32 {
 fn get_value(h: usize, name: &str) -> Result<(u32, Vec<u8>), i32> {
     let path = key_path(h).ok_or(ERROR_INVALID_HANDLE)?;
     let reg = registry().lock().unwrap();
-    let key = reg.keys.get(&path.to_lowercase()).ok_or(ERROR_FILE_NOT_FOUND)?;
+    let key = reg
+        .keys
+        .get(&path.to_lowercase())
+        .ok_or(ERROR_FILE_NOT_FOUND)?;
     key.values
         .get(&name.to_lowercase())
         .map(|(_, t, d)| (*t, d.clone()))
@@ -262,14 +309,23 @@ fn get_value(h: usize, name: &str) -> Result<(u32, Vec<u8>), i32> {
 /// REG_SZ data is stored as UTF-16; narrow APIs convert it.
 fn narrow_data(ty: u32, data: &[u8]) -> Vec<u8> {
     if matches!(ty, REG_SZ | REG_EXPAND_SZ | REG_MULTI_SZ) {
-        let units: Vec<u16> = data.chunks(2).map(|c| u16::from_le_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect();
+        let units: Vec<u16> = data
+            .chunks(2)
+            .map(|c| u16::from_le_bytes([c[0], *c.get(1).unwrap_or(&0)]))
+            .collect();
         String::from_utf16_lossy(&units).into_bytes()
     } else {
         data.to_vec()
     }
 }
 
-unsafe fn return_data(ty: u32, data: &[u8], type_out: *mut u32, buf: *mut u8, len: *mut u32) -> i32 {
+unsafe fn return_data(
+    ty: u32,
+    data: &[u8],
+    type_out: *mut u32,
+    buf: *mut u8,
+    len: *mut u32,
+) -> i32 {
     put(type_out, ty);
     if len.is_null() {
         return ERROR_SUCCESS;
@@ -286,14 +342,28 @@ unsafe fn return_data(ty: u32, data: &[u8], type_out: *mut u32, buf: *mut u8, le
     ERROR_SUCCESS
 }
 
-extern "win64" fn reg_query_value_ex_w(h: usize, name: *const u16, _r: *mut u32, ty: *mut u32, buf: *mut u8, len: *mut u32) -> i32 {
+extern "win64" fn reg_query_value_ex_w(
+    h: usize,
+    name: *const u16,
+    _r: *mut u32,
+    ty: *mut u32,
+    buf: *mut u8,
+    len: *mut u32,
+) -> i32 {
     match get_value(h, &opt_w(name)) {
         Ok((t, d)) => unsafe { return_data(t, &d, ty, buf, len) },
         Err(e) => e,
     }
 }
 
-extern "win64" fn reg_query_value_ex_a(h: usize, name: *const c_char, _r: *mut u32, ty: *mut u32, buf: *mut u8, len: *mut u32) -> i32 {
+extern "win64" fn reg_query_value_ex_a(
+    h: usize,
+    name: *const c_char,
+    _r: *mut u32,
+    ty: *mut u32,
+    buf: *mut u8,
+    len: *mut u32,
+) -> i32 {
     match get_value(h, &opt_a(name)) {
         Ok((t, d)) => unsafe { return_data(t, &narrow_data(t, &d), ty, buf, len) },
         Err(e) => e,
@@ -301,7 +371,15 @@ extern "win64" fn reg_query_value_ex_a(h: usize, name: *const c_char, _r: *mut u
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn reg_get_value_w(h: usize, sub: *const u16, value: *const u16, _flags: u32, ty: *mut u32, buf: *mut u8, len: *mut u32) -> i32 {
+extern "win64" fn reg_get_value_w(
+    h: usize,
+    sub: *const u16,
+    value: *const u16,
+    _flags: u32,
+    ty: *mut u32,
+    buf: *mut u8,
+    len: *mut u32,
+) -> i32 {
     let mut k = 0usize;
     let r = open_key(h, &opt_w(sub), false, &mut k, core::ptr::null_mut());
     if r != ERROR_SUCCESS {
@@ -313,7 +391,15 @@ extern "win64" fn reg_get_value_w(h: usize, sub: *const u16, value: *const u16, 
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn reg_get_value_a(h: usize, sub: *const c_char, value: *const c_char, _flags: u32, ty: *mut u32, buf: *mut u8, len: *mut u32) -> i32 {
+extern "win64" fn reg_get_value_a(
+    h: usize,
+    sub: *const c_char,
+    value: *const c_char,
+    _flags: u32,
+    ty: *mut u32,
+    buf: *mut u8,
+    len: *mut u32,
+) -> i32 {
     let mut k = 0usize;
     let r = open_key(h, &opt_a(sub), false, &mut k, core::ptr::null_mut());
     if r != ERROR_SUCCESS {
@@ -337,15 +423,39 @@ fn set_value(h: usize, name: String, ty: u32, data: Vec<u8>) -> i32 {
     ERROR_SUCCESS
 }
 
-extern "win64" fn reg_set_value_ex_w(h: usize, name: *const u16, _r: u32, ty: u32, data: *const u8, len: u32) -> i32 {
-    let d = if data.is_null() { Vec::new() } else { unsafe { core::slice::from_raw_parts(data, len as usize) }.to_vec() };
+extern "win64" fn reg_set_value_ex_w(
+    h: usize,
+    name: *const u16,
+    _r: u32,
+    ty: u32,
+    data: *const u8,
+    len: u32,
+) -> i32 {
+    let d = if data.is_null() {
+        Vec::new()
+    } else {
+        unsafe { core::slice::from_raw_parts(data, len as usize) }.to_vec()
+    };
     set_value(h, opt_w(name), ty, d)
 }
 
-extern "win64" fn reg_set_value_ex_a(h: usize, name: *const c_char, _r: u32, ty: u32, data: *const u8, len: u32) -> i32 {
-    let raw = if data.is_null() { Vec::new() } else { unsafe { core::slice::from_raw_parts(data, len as usize) }.to_vec() };
+extern "win64" fn reg_set_value_ex_a(
+    h: usize,
+    name: *const c_char,
+    _r: u32,
+    ty: u32,
+    data: *const u8,
+    len: u32,
+) -> i32 {
+    let raw = if data.is_null() {
+        Vec::new()
+    } else {
+        unsafe { core::slice::from_raw_parts(data, len as usize) }.to_vec()
+    };
     let d = if matches!(ty, REG_SZ | REG_EXPAND_SZ | REG_MULTI_SZ) {
-        let s = String::from_utf8_lossy(&raw).trim_end_matches('\0').to_string();
+        let s = String::from_utf8_lossy(&raw)
+            .trim_end_matches('\0')
+            .to_string();
         wide_bytes(&s)
     } else {
         raw
@@ -358,7 +468,11 @@ fn delete_value(h: usize, name: String) -> i32 {
         return ERROR_INVALID_HANDLE;
     };
     let mut reg = registry().lock().unwrap();
-    match reg.keys.get_mut(&path.to_lowercase()).and_then(|k| k.values.remove(&name.to_lowercase())) {
+    match reg
+        .keys
+        .get_mut(&path.to_lowercase())
+        .and_then(|k| k.values.remove(&name.to_lowercase()))
+    {
         Some(_) => ERROR_SUCCESS,
         None => ERROR_FILE_NOT_FOUND,
     }
@@ -406,14 +520,27 @@ fn subkeys(path: &str) -> Vec<String> {
     let mut names: Vec<String> = reg
         .keys
         .keys()
-        .filter_map(|k| k.strip_prefix(&prefix).filter(|rest| !rest.contains('\\')).map(|s| s.to_string()))
+        .filter_map(|k| {
+            k.strip_prefix(&prefix)
+                .filter(|rest| !rest.contains('\\'))
+                .map(|s| s.to_string())
+        })
         .collect();
     names.sort();
     names
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn reg_enum_key_ex_w(h: usize, idx: u32, name: *mut u16, len: *mut u32, _r: *mut u32, _c: *mut u16, _cl: *mut u32, _t: *mut u64) -> i32 {
+extern "win64" fn reg_enum_key_ex_w(
+    h: usize,
+    idx: u32,
+    name: *mut u16,
+    len: *mut u32,
+    _r: *mut u32,
+    _c: *mut u16,
+    _cl: *mut u32,
+    _t: *mut u64,
+) -> i32 {
     let Some(path) = key_path(h) else {
         return ERROR_INVALID_HANDLE;
     };
@@ -432,7 +559,16 @@ extern "win64" fn reg_enum_key_ex_w(h: usize, idx: u32, name: *mut u16, len: *mu
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn reg_enum_key_ex_a(h: usize, idx: u32, name: *mut c_char, len: *mut u32, _r: *mut u32, _c: *mut c_char, _cl: *mut u32, _t: *mut u64) -> i32 {
+extern "win64" fn reg_enum_key_ex_a(
+    h: usize,
+    idx: u32,
+    name: *mut c_char,
+    len: *mut u32,
+    _r: *mut u32,
+    _c: *mut c_char,
+    _cl: *mut u32,
+    _t: *mut u64,
+) -> i32 {
     let Some(path) = key_path(h) else {
         return ERROR_INVALID_HANDLE;
     };
@@ -451,13 +587,24 @@ extern "win64" fn reg_enum_key_ex_a(h: usize, idx: u32, name: *mut c_char, len: 
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn reg_enum_value_w(h: usize, idx: u32, name: *mut u16, nlen: *mut u32, _r: *mut u32, ty: *mut u32, buf: *mut u8, len: *mut u32) -> i32 {
+extern "win64" fn reg_enum_value_w(
+    h: usize,
+    idx: u32,
+    name: *mut u16,
+    nlen: *mut u32,
+    _r: *mut u32,
+    ty: *mut u32,
+    buf: *mut u8,
+    len: *mut u32,
+) -> i32 {
     let Some(path) = key_path(h) else {
         return ERROR_INVALID_HANDLE;
     };
     let entry = {
         let reg = registry().lock().unwrap();
-        reg.keys.get(&path.to_lowercase()).and_then(|k| k.values.values().nth(idx as usize).cloned())
+        reg.keys
+            .get(&path.to_lowercase())
+            .and_then(|k| k.values.values().nth(idx as usize).cloned())
     };
     match entry {
         Some((n, t, d)) => unsafe {
@@ -492,14 +639,27 @@ extern "win64" fn reg_query_info_key_w(
     };
     let keys = subkeys(&path);
     let reg = registry().lock().unwrap();
-    let values = reg.keys.get(&path.to_lowercase()).map(|k| k.values.values().cloned().collect::<Vec<_>>()).unwrap_or_default();
+    let values = reg
+        .keys
+        .get(&path.to_lowercase())
+        .map(|k| k.values.values().cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
     unsafe {
         put(nsub, keys.len() as u32);
-        put(maxsub, keys.iter().map(|k| k.len()).max().unwrap_or(0) as u32);
+        put(
+            maxsub,
+            keys.iter().map(|k| k.len()).max().unwrap_or(0) as u32,
+        );
         put(maxclass, 0);
         put(nvalues, values.len() as u32);
-        put(maxname, values.iter().map(|v| v.0.len()).max().unwrap_or(0) as u32);
-        put(maxval, values.iter().map(|v| v.2.len()).max().unwrap_or(0) as u32);
+        put(
+            maxname,
+            values.iter().map(|v| v.0.len()).max().unwrap_or(0) as u32,
+        );
+        put(
+            maxval,
+            values.iter().map(|v| v.2.len()).max().unwrap_or(0) as u32,
+        );
     }
     ERROR_SUCCESS
 }
@@ -513,7 +673,9 @@ extern "win64" fn reg_ok() -> i32 {
 // ---------------------------------------------------------------------------
 
 pub fn user_name() -> String {
-    std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).unwrap_or_else(|_| "seal".into())
+    std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .unwrap_or_else(|_| "seal".into())
 }
 
 extern "win64" fn get_user_name_a(buf: *mut c_char, size: *mut u32) -> i32 {
@@ -557,7 +719,13 @@ extern "win64" fn open_thread_token(_t: usize, _a: u32, _self: i32, _out: *mut u
     fail(1008, 0) // ERROR_NO_TOKEN
 }
 
-extern "win64" fn get_token_information(_tok: usize, class: u32, buf: *mut u8, len: u32, ret: *mut u32) -> i32 {
+extern "win64" fn get_token_information(
+    _tok: usize,
+    class: u32,
+    buf: *mut u8,
+    len: u32,
+    ret: *mut u32,
+) -> i32 {
     match class {
         18 | 20 => {
             // TokenElevationType (1 = default) / TokenElevation (0 = not elevated)
@@ -572,7 +740,19 @@ extern "win64" fn get_token_information(_tok: usize, class: u32, buf: *mut u8, l
     }
 }
 
-extern "win64" fn allocate_and_initialize_sid(_auth: *const u8, _count: u8, _a: u32, _b: u32, _c: u32, _d: u32, _e: u32, _f: u32, _g: u32, _h: u32, out: *mut usize) -> i32 {
+extern "win64" fn allocate_and_initialize_sid(
+    _auth: *const u8,
+    _count: u8,
+    _a: u32,
+    _b: u32,
+    _c: u32,
+    _d: u32,
+    _e: u32,
+    _f: u32,
+    _g: u32,
+    _h: u32,
+    out: *mut usize,
+) -> i32 {
     unsafe { put(out, heap_alloc(0, 8, 32) as usize) };
     1
 }
@@ -599,7 +779,13 @@ extern "win64" fn rtl_gen_random(buf: *mut u8, len: u32) -> u8 {
     ntdll::random_fill(buf, len as usize) as u8
 }
 
-extern "win64" fn crypt_acquire_context(out: *mut usize, _c: usize, _p: usize, _t: u32, _f: u32) -> i32 {
+extern "win64" fn crypt_acquire_context(
+    out: *mut usize,
+    _c: usize,
+    _p: usize,
+    _t: u32,
+    _f: u32,
+) -> i32 {
     unsafe { put(out, 1) };
     1
 }
@@ -616,7 +802,12 @@ extern "win64" fn bcrypt_gen_random(_alg: usize, buf: *mut u8, len: u32, _flags:
     }
 }
 
-extern "win64" fn bcrypt_open_algorithm_provider(out: *mut usize, _alg: *const u16, _impl: *const u16, _flags: u32) -> u32 {
+extern "win64" fn bcrypt_open_algorithm_provider(
+    out: *mut usize,
+    _alg: *const u16,
+    _impl: *const u16,
+    _flags: u32,
+) -> u32 {
     unsafe { put(out, 1) };
     0
 }
@@ -669,7 +860,13 @@ fn ensure_dir(win: &str) {
     let _ = std::fs::create_dir_all(winpath::win_to_unix(win));
 }
 
-extern "win64" fn sh_get_folder_path_w(_hwnd: usize, csidl: u32, _tok: usize, _flags: u32, out: *mut u16) -> u32 {
+extern "win64" fn sh_get_folder_path_w(
+    _hwnd: usize,
+    csidl: u32,
+    _tok: usize,
+    _flags: u32,
+    out: *mut u16,
+) -> u32 {
     match csidl_path(csidl) {
         Some(p) => {
             ensure_dir(&p);
@@ -680,7 +877,13 @@ extern "win64" fn sh_get_folder_path_w(_hwnd: usize, csidl: u32, _tok: usize, _f
     }
 }
 
-extern "win64" fn sh_get_folder_path_a(_hwnd: usize, csidl: u32, _tok: usize, _flags: u32, out: *mut c_char) -> u32 {
+extern "win64" fn sh_get_folder_path_a(
+    _hwnd: usize,
+    csidl: u32,
+    _tok: usize,
+    _flags: u32,
+    out: *mut c_char,
+) -> u32 {
     match csidl_path(csidl) {
         Some(p) => {
             ensure_dir(&p);
@@ -691,11 +894,21 @@ extern "win64" fn sh_get_folder_path_a(_hwnd: usize, csidl: u32, _tok: usize, _f
     }
 }
 
-extern "win64" fn sh_get_special_folder_path_w(_hwnd: usize, out: *mut u16, csidl: u32, _create: i32) -> i32 {
+extern "win64" fn sh_get_special_folder_path_w(
+    _hwnd: usize,
+    out: *mut u16,
+    csidl: u32,
+    _create: i32,
+) -> i32 {
     (sh_get_folder_path_w(0, csidl, 0, 0, out) == 0) as i32
 }
 
-extern "win64" fn sh_get_special_folder_path_a(_hwnd: usize, out: *mut c_char, csidl: u32, _create: i32) -> i32 {
+extern "win64" fn sh_get_special_folder_path_a(
+    _hwnd: usize,
+    out: *mut c_char,
+    csidl: u32,
+    _create: i32,
+) -> i32 {
     (sh_get_folder_path_a(0, csidl, 0, 0, out) == 0) as i32
 }
 
@@ -717,7 +930,12 @@ fn guid_string(g: *const u8) -> String {
     )
 }
 
-extern "win64" fn sh_get_known_folder_path(id: *const u8, _flags: u32, _tok: usize, out: *mut *mut u16) -> u32 {
+extern "win64" fn sh_get_known_folder_path(
+    id: *const u8,
+    _flags: u32,
+    _tok: usize,
+    out: *mut *mut u16,
+) -> u32 {
     let csidl = match guid_string(id).as_str() {
         "3EB685DB-65F9-4CF6-A03A-E3EF65729F3D" => 0x1A,
         "F1B32785-6FBA-4FCF-9D55-7B8E7F157091" => 0x1C,
@@ -798,10 +1016,16 @@ extern "win64" fn command_line_to_argv_w(cmd: *const u16, argc: *mut i32) -> *mu
 }
 
 fn shell_execute(file: String, params: String) -> usize {
-    let target = if file.contains("://") { file.clone() } else { winpath::win_to_unix(&file).to_string_lossy().into_owned() };
+    let target = if file.contains("://") {
+        file.clone()
+    } else {
+        winpath::win_to_unix(&file).to_string_lossy().into_owned()
+    };
     let is_exe = file.to_lowercase().ends_with(".exe");
     let result = if is_exe {
-        let mut c = std::process::Command::new(std::env::current_exe().unwrap_or_else(|_| "peloader".into()));
+        let mut c = std::process::Command::new(
+            std::env::current_exe().unwrap_or_else(|_| "peloader".into()),
+        );
         c.arg("--").arg(&target);
         c.args(winpath::split_command_line(&params));
         c.spawn()
@@ -814,11 +1038,25 @@ fn shell_execute(file: String, params: String) -> usize {
     }
 }
 
-extern "win64" fn shell_execute_w(_hwnd: usize, _op: *const u16, file: *const u16, params: *const u16, _dir: *const u16, _show: i32) -> usize {
+extern "win64" fn shell_execute_w(
+    _hwnd: usize,
+    _op: *const u16,
+    file: *const u16,
+    params: *const u16,
+    _dir: *const u16,
+    _show: i32,
+) -> usize {
     shell_execute(opt_w(file), opt_w(params))
 }
 
-extern "win64" fn shell_execute_a(_hwnd: usize, _op: *const c_char, file: *const c_char, params: *const c_char, _dir: *const c_char, _show: i32) -> usize {
+extern "win64" fn shell_execute_a(
+    _hwnd: usize,
+    _op: *const c_char,
+    file: *const c_char,
+    params: *const c_char,
+    _dir: *const c_char,
+    _show: i32,
+) -> usize {
     shell_execute(opt_a(file), opt_a(params))
 }
 
@@ -859,9 +1097,18 @@ pub fn resolve(name: &str) -> Option<usize> {
         "AllocateAndInitializeSid" => a!(allocate_and_initialize_sid),
         "FreeSid" => a!(free_sid),
         "CheckTokenMembership" => a!(check_token_membership),
-        "InitializeSecurityDescriptor" | "SetSecurityDescriptorDacl" | "IsValidSid" | "LookupPrivilegeValueA"
-        | "LookupPrivilegeValueW" | "AdjustTokenPrivileges" | "DeregisterEventSource" | "ReportEventA" | "ReportEventW"
-        | "CryptReleaseContext" | "ImpersonateSelf" | "RevertToSelf" => a!(ok_true),
+        "InitializeSecurityDescriptor"
+        | "SetSecurityDescriptorDacl"
+        | "IsValidSid"
+        | "LookupPrivilegeValueA"
+        | "LookupPrivilegeValueW"
+        | "AdjustTokenPrivileges"
+        | "DeregisterEventSource"
+        | "ReportEventA"
+        | "ReportEventW"
+        | "CryptReleaseContext"
+        | "ImpersonateSelf"
+        | "RevertToSelf" => a!(ok_true),
         "EqualSid" => a!(ok_false),
         "SystemFunction036" | "RtlGenRandom" => a!(rtl_gen_random),
         "CryptAcquireContextA" | "CryptAcquireContextW" => a!(crypt_acquire_context),
@@ -870,8 +1117,15 @@ pub fn resolve(name: &str) -> Option<usize> {
         "BCryptOpenAlgorithmProvider" => a!(bcrypt_open_algorithm_provider),
         "BCryptCloseAlgorithmProvider" => a!(bcrypt_status_ok),
         "EventRegister" => a!(event_register),
-        "EventUnregister" | "EventWrite" | "EventWriteTransfer" | "EventWriteString" | "EventSetInformation"
-        | "EventActivityIdControl" | "RegisterTraceGuidsW" | "UnregisterTraceGuids" | "TraceEvent" => a!(status_zero),
+        "EventUnregister"
+        | "EventWrite"
+        | "EventWriteTransfer"
+        | "EventWriteString"
+        | "EventSetInformation"
+        | "EventActivityIdControl"
+        | "RegisterTraceGuidsW"
+        | "UnregisterTraceGuids"
+        | "TraceEvent" => a!(status_zero),
         "EventEnabled" | "EventProviderEnabled" => a!(ok_false),
         "RegisterEventSourceA" | "RegisterEventSourceW" => a!(register_event_source),
         "SHGetFolderPathW" => a!(sh_get_folder_path_w),
@@ -885,7 +1139,8 @@ pub fn resolve(name: &str) -> Option<usize> {
         "CoTaskMemAlloc" => a!(co_task_mem_alloc),
         "CoTaskMemFree" => a!(co_task_mem_free),
         "CoTaskMemRealloc" => a!(co_task_mem_realloc),
-        "CoInitialize" | "CoInitializeEx" | "OleInitialize" | "CoUninitialize" | "OleUninitialize" => a!(co_initialize),
+        "CoInitialize" | "CoInitializeEx" | "OleInitialize" | "CoUninitialize"
+        | "OleUninitialize" => a!(co_initialize),
         _ => return None,
     };
     Some(r)
@@ -898,16 +1153,42 @@ mod tests {
     #[test]
     fn registry_round_trip() {
         let mut k = 0usize;
-        assert_eq!(open_key(0x8000_0001, "Software\\SealTest", true, &mut k, core::ptr::null_mut()), 0);
-        assert_eq!(set_value(k, "Answer".into(), REG_DWORD, 42u32.to_le_bytes().to_vec()), 0);
-        assert_eq!(get_value(k, "answer").unwrap(), (REG_DWORD, 42u32.to_le_bytes().to_vec()));
+        assert_eq!(
+            open_key(
+                0x8000_0001,
+                "Software\\SealTest",
+                true,
+                &mut k,
+                core::ptr::null_mut()
+            ),
+            0
+        );
+        assert_eq!(
+            set_value(k, "Answer".into(), REG_DWORD, 42u32.to_le_bytes().to_vec()),
+            0
+        );
+        assert_eq!(
+            get_value(k, "answer").unwrap(),
+            (REG_DWORD, 42u32.to_le_bytes().to_vec())
+        );
         let mut cv = 0usize;
         assert_eq!(
-            open_key(0x8000_0002, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", false, &mut cv, core::ptr::null_mut()),
+            open_key(
+                0x8000_0002,
+                "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
+                false,
+                &mut cv,
+                core::ptr::null_mut()
+            ),
             0
         );
         let (t, d) = get_value(cv, "ProductName").unwrap();
         assert_eq!(t, REG_SZ);
-        assert_eq!(String::from_utf8(narrow_data(t, &d)).unwrap().trim_end_matches('\0'), "Windows 10 Pro");
+        assert_eq!(
+            String::from_utf8(narrow_data(t, &d))
+                .unwrap()
+                .trim_end_matches('\0'),
+            "Windows 10 Pro"
+        );
     }
 }

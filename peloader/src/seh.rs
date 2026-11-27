@@ -249,7 +249,8 @@ fn int_reg_off(reg: u32) -> usize {
 }
 
 unsafe fn restore_context(ctx: usize) -> ! {
-    let f: extern "win64" fn(usize, usize) -> ! = core::mem::transmute(peloader_rtl_restore_context as *const () as usize);
+    let f: extern "win64" fn(usize, usize) -> ! =
+        core::mem::transmute(peloader_rtl_restore_context as *const () as usize);
     f(ctx, 0)
 }
 
@@ -281,7 +282,14 @@ pub extern "win64" fn rtl_delete_function_table(table: usize) -> u8 {
     (t.len() != before) as u8
 }
 
-pub extern "win64" fn rtl_install_function_table_callback(_id: u64, _base: u64, _len: u32, _cb: usize, _ctx: usize, _dll: usize) -> u8 {
+pub extern "win64" fn rtl_install_function_table_callback(
+    _id: u64,
+    _base: u64,
+    _len: u32,
+    _cb: usize,
+    _ctx: usize,
+    _dll: usize,
+) -> u8 {
     1
 }
 
@@ -322,7 +330,11 @@ pub fn lookup_function_entry(pc: usize) -> Option<(usize, usize)> {
     search_table(base + pdata_rva as usize, pdata_size as usize / 12, rva).map(|e| (e, base))
 }
 
-pub extern "win64" fn rtl_lookup_function_entry(pc: u64, image_base: *mut u64, _history: *mut c_void) -> usize {
+pub extern "win64" fn rtl_lookup_function_entry(
+    pc: u64,
+    image_base: *mut u64,
+    _history: *mut c_void,
+) -> usize {
     match lookup_function_entry(pc as usize) {
         Some((e, base)) => {
             unsafe {
@@ -369,7 +381,13 @@ fn opcode_slots(op: u8, info: u8) -> usize {
 
 /// Interprets the unwind codes of `func` for the frame at `ctx` and moves `ctx` to the
 /// caller. Returns (language handler, handler data, establisher frame).
-pub unsafe fn virtual_unwind(handler_type: u32, base: usize, pc: usize, mut func: usize, ctx: usize) -> (usize, usize, usize) {
+pub unsafe fn virtual_unwind(
+    handler_type: u32,
+    base: usize,
+    pc: usize,
+    mut func: usize,
+    ctx: usize,
+) -> (usize, usize, usize) {
     let mut frame: usize = rd(ctx, CTX_RSP);
     let mut handler = 0usize;
     let mut handler_data = 0usize;
@@ -535,7 +553,10 @@ fn active_context_above(rsp: usize) -> Option<Box<[u8; CONTEXT_SIZE]>> {
 
 /// Forgets registered contexts that live below `rsp` (their frames are being abandoned).
 fn drop_active_below(rsp: usize) {
-    ACTIVE.with(|a| a.borrow_mut().retain(|c| rd::<usize>(c.as_ptr() as usize, CTX_RSP) > rsp));
+    ACTIVE.with(|a| {
+        a.borrow_mut()
+            .retain(|c| rd::<usize>(c.as_ptr() as usize, CTX_RSP) > rsp)
+    });
 }
 
 #[derive(Default)]
@@ -685,7 +706,8 @@ unsafe fn dispatch_exception(rec: usize, ctx: usize) {
         }
         if d.language_handler != 0 {
             let raw = d.to_raw();
-            let handler: extern "win64" fn(usize, usize, usize, usize) -> u32 = core::mem::transmute(d.language_handler);
+            let handler: extern "win64" fn(usize, usize, usize, usize) -> u32 =
+                core::mem::transmute(d.language_handler);
             match handler(rec, d.establisher, ctx, raw.as_ptr() as usize) {
                 EXCEPTION_CONTINUE_EXECUTION_DISP => {
                     let flags: u32 = rd(rec, 4);
@@ -772,7 +794,13 @@ unsafe fn handle_exception(rec: usize, ctx: usize) -> ! {
     fatal(code, rec, ctx)
 }
 
-extern "win64" fn raise_from_trampoline(code: u32, flags: u32, nargs: u32, args: *const usize, ctx: usize) {
+extern "win64" fn raise_from_trampoline(
+    code: u32,
+    flags: u32,
+    nargs: u32,
+    args: *const usize,
+    ctx: usize,
+) {
     let mut rec = [0u8; REC_SIZE];
     let r = rec.as_mut_ptr() as usize;
     let n = nargs.min(15);
@@ -784,14 +812,19 @@ extern "win64" fn raise_from_trampoline(code: u32, flags: u32, nargs: u32, args:
         wr::<usize>(r, 32 + i * 8, unsafe { *args.add(i) });
     }
     if crate::win32::trace_enabled() {
-        eprintln!("[seh] RaiseException(0x{:08X}) at {}", code, describe_address(rd(ctx, CTX_RIP)));
+        eprintln!(
+            "[seh] RaiseException(0x{:08X}) at {}",
+            code,
+            describe_address(rd(ctx, CTX_RIP))
+        );
     }
     unsafe { handle_exception(r, ctx) }
 }
 
 /// Used by kernel32's RaiseException entry when called from Rust code paths.
 pub fn raise_exception(code: u32, flags: u32, nargs: u32, args: *const usize) {
-    let f: extern "win64" fn(u32, u32, u32, *const usize) = unsafe { core::mem::transmute(peloader_raise_exception as *const () as usize) };
+    let f: extern "win64" fn(u32, u32, u32, *const usize) =
+        unsafe { core::mem::transmute(peloader_raise_exception as *const () as usize) };
     f(code, flags, nargs, args);
 }
 
@@ -810,14 +843,32 @@ pub extern "win64" fn rtl_raise_exception(rec: usize) {
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn unwind_from_trampoline(end_frame: usize, target_ip: usize, rec_in: usize, retval: usize, caller_ctx: usize, ctx_out: usize) {
+extern "win64" fn unwind_from_trampoline(
+    end_frame: usize,
+    target_ip: usize,
+    rec_in: usize,
+    retval: usize,
+    caller_ctx: usize,
+    ctx_out: usize,
+) {
     unsafe { unwind_ex(end_frame, target_ip, rec_in, retval, caller_ctx, ctx_out) }
 }
 
-unsafe fn unwind_ex(end_frame: usize, target_ip: usize, rec_in: usize, retval: usize, caller_ctx: usize, ctx_out: usize) -> ! {
+unsafe fn unwind_ex(
+    end_frame: usize,
+    target_ip: usize,
+    rec_in: usize,
+    retval: usize,
+    caller_ctx: usize,
+    ctx_out: usize,
+) -> ! {
     // The context buffer the caller handed us (or our own if it passed none).
     let mut own = Box::new([0u8; CONTEXT_SIZE]);
-    let ctx = if ctx_out != 0 { ctx_out } else { own.as_mut_ptr() as usize };
+    let ctx = if ctx_out != 0 {
+        ctx_out
+    } else {
+        own.as_mut_ptr() as usize
+    };
     core::ptr::copy_nonoverlapping(caller_ctx as *const u8, ctx as *mut u8, CONTEXT_SIZE);
     // Handlers called below may raise nested exceptions (GCC's cleanup protocol does);
     // their stack walks continue from this PE caller across our own frames.
@@ -833,7 +884,11 @@ unsafe fn unwind_ex(end_frame: usize, target_ip: usize, rec_in: usize, retval: u
         r
     };
     let flags: u32 = rd(rec, 4);
-    wr::<u32>(rec, 4, flags | EH_UNWINDING | if end_frame == 0 { EH_EXIT_UNWIND } else { 0 });
+    wr::<u32>(
+        rec,
+        4,
+        flags | EH_UNWINDING | if end_frame == 0 { EH_EXIT_UNWIND } else { 0 },
+    );
 
     let mut next = Box::new([0u8; CONTEXT_SIZE]);
     let n = next.as_mut_ptr() as usize;
@@ -862,8 +917,11 @@ unsafe fn unwind_ex(end_frame: usize, target_ip: usize, rec_in: usize, retval: u
             }
             d.context_record = ctx;
             let raw = d.to_raw();
-            let handler: extern "win64" fn(usize, usize, usize, usize) -> u32 = core::mem::transmute(d.language_handler);
-            if handler(rec, d.establisher, ctx, raw.as_ptr() as usize) == EXCEPTION_COLLIDED_UNWIND_DISP {
+            let handler: extern "win64" fn(usize, usize, usize, usize) -> u32 =
+                core::mem::transmute(d.language_handler);
+            if handler(rec, d.establisher, ctx, raw.as_ptr() as usize)
+                == EXCEPTION_COLLIDED_UNWIND_DISP
+            {
                 let f: u32 = rd(rec, 4);
                 wr::<u32>(rec, 4, f | EH_COLLIDED_UNWIND);
             } else {
@@ -912,7 +970,12 @@ unsafe fn unwind_ex(end_frame: usize, target_ip: usize, rec_in: usize, retval: u
 
 const EXCEPTION_EXECUTE_HANDLER: u32 = 1;
 
-pub extern "win64" fn c_specific_handler(rec: usize, frame: usize, ctx: usize, dispatch: usize) -> u32 {
+pub extern "win64" fn c_specific_handler(
+    rec: usize,
+    frame: usize,
+    ctx: usize,
+    dispatch: usize,
+) -> u32 {
     unsafe {
         let base: usize = rd(dispatch, 8);
         let pc: usize = rd(dispatch, 0);
@@ -938,7 +1001,8 @@ pub extern "win64" fn c_specific_handler(rec: usize, frame: usize, ctx: usize, d
                     break;
                 }
                 wr::<u32>(dispatch, 72, i + 1);
-                let term: extern "win64" fn(u8, usize) = core::mem::transmute(base + handler_rva as usize);
+                let term: extern "win64" fn(u8, usize) =
+                    core::mem::transmute(base + handler_rva as usize);
                 term(1, frame);
             } else {
                 if jump == 0 {
@@ -946,7 +1010,8 @@ pub extern "win64" fn c_specific_handler(rec: usize, frame: usize, ctx: usize, d
                 }
                 if handler_rva != EXCEPTION_EXECUTE_HANDLER {
                     let ptrs = [rec, ctx];
-                    let filter: extern "win64" fn(*const usize, usize) -> i32 = core::mem::transmute(base + handler_rva as usize);
+                    let filter: extern "win64" fn(*const usize, usize) -> i32 =
+                        core::mem::transmute(base + handler_rva as usize);
                     match filter(ptrs.as_ptr(), frame) {
                         1 => {}
                         0 => continue,
@@ -956,7 +1021,8 @@ pub extern "win64" fn c_specific_handler(rec: usize, frame: usize, ctx: usize, d
                 }
                 let history: usize = rd(dispatch, 64);
                 let dctx: usize = rd(dispatch, 40);
-                let f: extern "win64" fn(usize, usize, usize, usize, usize, usize) = core::mem::transmute(peloader_rtl_unwind_ex as *const () as usize);
+                let f: extern "win64" fn(usize, usize, usize, usize, usize, usize) =
+                    core::mem::transmute(peloader_rtl_unwind_ex as *const () as usize);
                 f(frame, base + jump as usize, rec, 0, dctx, history);
             }
         }
@@ -1016,7 +1082,10 @@ extern "C" fn signal_handler(sig: c_int, info: *mut u8, uc: *mut c_void) {
             let addr: usize = rd(info as usize, 16);
             let write = greg(uc, REG_ERR) & 2 != 0;
             let exec = addr == rip;
-            (STATUS_ACCESS_VIOLATION, [if exec { 8 } else { write as usize }, addr])
+            (
+                STATUS_ACCESS_VIOLATION,
+                [if exec { 8 } else { write as usize }, addr],
+            )
         }
         sys::SIGFPE => (STATUS_INTEGER_DIVIDE_BY_ZERO, [0, 0]),
         sys::SIGILL => (STATUS_ILLEGAL_INSTRUCTION, [0, 0]),
@@ -1055,7 +1124,15 @@ extern "C" fn signal_handler(sig: c_int, info: *mut u8, uc: *mut c_void) {
     wr::<u16>(ctx, 0x100 + 24, 0x1F80u16); // FltSave.MxCsr
     wr::<u32>(rec, 0, code);
     wr::<usize>(rec, 16, rip);
-    wr::<u32>(rec, 24, if code == STATUS_ACCESS_VIOLATION { 2 } else { 0 });
+    wr::<u32>(
+        rec,
+        24,
+        if code == STATUS_ACCESS_VIOLATION {
+            2
+        } else {
+            0
+        },
+    );
     wr::<usize>(rec, 32, params[0]);
     wr::<usize>(rec, 40, params[1]);
     // Return into dispatch_from_signal(rec, ctx) with a fake return address of 0.
@@ -1074,7 +1151,13 @@ pub fn install_signal_handlers() {
         sa_flags: (sys::SA_SIGINFO) as c_int,
         sa_restorer: 0,
     };
-    for sig in [sys::SIGSEGV, sys::SIGBUS, sys::SIGFPE, sys::SIGILL, sys::SIGTRAP] {
+    for sig in [
+        sys::SIGSEGV,
+        sys::SIGBUS,
+        sys::SIGFPE,
+        sys::SIGILL,
+        sys::SIGTRAP,
+    ] {
         unsafe {
             sys::sigaction(sig, &act, core::ptr::null_mut());
         }

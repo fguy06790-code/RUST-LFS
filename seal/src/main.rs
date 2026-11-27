@@ -16,7 +16,10 @@ use meta::{split_list, PackageMeta};
 const VERSION: &str = "0.1.0";
 
 fn print_usage() {
-    println!("seal {} — Lightweight Rust package manager for LFS/BLFS", VERSION);
+    println!(
+        "seal {} — Lightweight Rust package manager for LFS/BLFS",
+        VERSION
+    );
     println!();
     println!("USAGE:");
     println!("    seal [GLOBAL OPTIONS] <COMMAND> [ARGS...]");
@@ -326,7 +329,14 @@ fn cmd_resolve(args: &[String]) -> Result<(), String> {
     let targets = &args[1..];
     let order = recipe::resolve_order(recipes_dir, targets)?;
     for (idx, r) in order.iter().enumerate() {
-        println!("{}. {} {}-{}  ({})", idx + 1, r.name, r.version, r.release, r.path.display());
+        println!(
+            "{}. {} {}-{}  ({})",
+            idx + 1,
+            r.name,
+            r.version,
+            r.release,
+            r.path.display()
+        );
     }
     Ok(())
 }
@@ -340,7 +350,8 @@ fn looks_like_app_name(s: &str) -> bool {
         && !s.ends_with(".tar.zst")
         && !s.ends_with(".tar.gz")
         && !std::path::Path::new(s).exists()
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+'))
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+'))
 }
 
 fn store_available() -> bool {
@@ -351,7 +362,11 @@ fn store_available() -> bool {
 
 /// Runs `seal-store <cmd> <args>` and passes on its exit code.
 fn hand_to_store(cmd: &str, args: &[String]) -> Result<(), String> {
-    println!("seal: '{}' is an app name; installing it with the Seal Store (seal-store {})", args.join(" "), cmd);
+    println!(
+        "seal: '{}' is an app name; installing it with the Seal Store (seal-store {})",
+        args.join(" "),
+        cmd
+    );
     let status = process::Command::new("seal-store")
         .arg(cmd)
         .args(args)

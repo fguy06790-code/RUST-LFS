@@ -26,7 +26,10 @@ use std::process;
 const VERSION: &str = "0.2.0";
 
 fn print_usage() {
-    println!("peloader {} — run x86-64 Windows programs (PE32+) on Linux", VERSION);
+    println!(
+        "peloader {} — run x86-64 Windows programs (PE32+) on Linux",
+        VERSION
+    );
     println!();
     println!("USAGE:");
     println!("    peloader [OPTIONS] <file.exe> [args...]");
@@ -34,8 +37,12 @@ fn print_usage() {
     println!("OPTIONS:");
     println!("    --info                   Show headers and where each imported DLL comes from");
     println!("    --check                  Can peloader run it? Lists imported functions nobody provides");
-    println!("                             (exit 0: all covered, 3: functions missing, 4: not x86-64)");
-    println!("    --trace                  Log mapping, relocations, DLL loading, imports and API calls");
+    println!(
+        "                             (exit 0: all covered, 3: functions missing, 4: not x86-64)"
+    );
+    println!(
+        "    --trace                  Log mapping, relocations, DLL loading, imports and API calls"
+    );
     println!("    --headless               Do not load the X11 GUI plugin (MessageBox prints to the terminal)");
     println!("    --dll-dir <dir>          Search <dir> for DLLs before C:\\windows\\system32 and LiberNT");
     println!("    --builtin <dll>          Use peloader's built-in <dll> (e.g. msvcrt) even if a real one exists");
@@ -43,9 +50,14 @@ fn print_usage() {
     println!("    -V, --version            Show version and GUI plugin status");
     println!("    -h, --help               Show this help message");
     println!();
-    println!("DLLs: kernel-facing DLLs (ntdll, kernel32, user32, gdi32, advapi32...) are built in.");
+    println!(
+        "DLLs: kernel-facing DLLs (ntdll, kernel32, user32, gdi32, advapi32...) are built in."
+    );
     println!("Other DLLs are loaded from the program's folder, --dll-dir, $PELOADER_DLL_PATH,");
-    println!("C:\\windows\\system32 (= {}, filled by", winpath::system32_dir().display());
+    println!(
+        "C:\\windows\\system32 (= {}, filled by",
+        winpath::system32_dir().display()
+    );
     println!("peloader-import-windows-dlls) and LiberNT's /usr/lib/peloader/sys32.");
 }
 
@@ -86,7 +98,11 @@ fn main() {
                 println!(
                     "peloader {} (gui plugin: {})",
                     VERSION,
-                    if win32::has_gui_plugin() { "installed" } else { "not installed" }
+                    if win32::has_gui_plugin() {
+                        "installed"
+                    } else {
+                        "not installed"
+                    }
                 );
                 return;
             }
@@ -155,10 +171,17 @@ fn main() {
         let kind = if pe_file.is_gui() { "gui" } else { "console" };
         let missing = loader::missing_imports(&pe_file, &raw);
         if missing.is_empty() {
-            println!("ok {}: peloader provides every function this program imports", kind);
+            println!(
+                "ok {}: peloader provides every function this program imports",
+                kind
+            );
             process::exit(0);
         }
-        println!("missing {}: {} imported function(s) not provided:", kind, missing.len());
+        println!(
+            "missing {}: {} imported function(s) not provided:",
+            kind,
+            missing.len()
+        );
         for m in missing.iter().take(40) {
             println!("  {}", m);
         }
@@ -195,7 +218,10 @@ fn main() {
     }
 
     let exe_win = winpath::unix_to_win(&exe_path);
-    kernel32::set_command_line(&kernel32_io::build_command_line(&exe_win, &args[exe_idx + 1..]));
+    kernel32::set_command_line(&kernel32_io::build_command_line(
+        &exe_win,
+        &args[exe_idx + 1..],
+    ));
     seh::install_signal_handlers();
 
     let image = match loader::LoadedImage::load_main(&pe_file, &raw, &exe_path, trace) {

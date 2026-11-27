@@ -19,12 +19,16 @@ fn print_usage() {
     );
     println!();
     println!("USAGE:");
-    println!("    sudo sealinstall               Guided install: disk, name, password, desktop, then it");
+    println!(
+        "    sudo sealinstall               Guided install: disk, name, password, desktop, then it"
+    );
     println!("                                   downloads KDE Plasma, Seal Store, Chrome and Windows support");
     println!("    sudo sealinstall --advanced    Menu with every option (dual boot, filesystem, bootloader, ...)");
     println!();
     println!("OPTIONS:");
-    println!("    --advanced             Open the full configuration menu instead of the guided install");
+    println!(
+        "    --advanced             Open the full configuration menu instead of the guided install"
+    );
     println!("    --config <file>        Load configuration file (like archinstall --config)");
     println!("    --save-default <file>  Write default Seal Linux config file and exit");
     println!("    --silent               Run installation non-interactively using --config");
@@ -83,7 +87,10 @@ fn main() {
         let cfg = InstallConfig::default();
         match cfg.save(&out) {
             Ok(()) => {
-                println!("Wrote default sealinstall configuration to {}", out.display());
+                println!(
+                    "Wrote default sealinstall configuration to {}",
+                    out.display()
+                );
                 return;
             }
             Err(e) => {

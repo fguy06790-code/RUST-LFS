@@ -247,10 +247,7 @@ pub extern "C" fn peloader_gui_set_trace(enabled: c_int) {
 }
 
 #[no_mangle]
-pub extern "C" fn peloader_gui_resolve(
-    dll_name: *const c_char,
-    func_name: *const c_char,
-) -> usize {
+pub extern "C" fn peloader_gui_resolve(dll_name: *const c_char, func_name: *const c_char) -> usize {
     if dll_name.is_null() || func_name.is_null() {
         return 0;
     }
@@ -318,7 +315,10 @@ extern "win64" fn u32_message_box_a(
     };
 
     if trace_enabled() {
-        eprintln!("[peloader-gui] MessageBoxA(title={:?}, body={:?})", title, body);
+        eprintln!(
+            "[peloader-gui] MessageBoxA(title={:?}, body={:?})",
+            title, body
+        );
     }
 
     let (dpy, screen, wm_del) = {
@@ -346,7 +346,8 @@ extern "win64" fn u32_message_box_a(
     unsafe {
         let root = x11::XRootWindow(dpy, screen);
         let black = x11::XBlackPixel(dpy, screen);
-        let xwin = x11::XCreateSimpleWindow(dpy, root, 200, 200, win_w, win_h, 1, black, 0x00F0_F0F0);
+        let xwin =
+            x11::XCreateSimpleWindow(dpy, root, 200, 200, win_w, win_h, 1, black, 0x00F0_F0F0);
 
         if let Ok(ctitle) = CString::new(title.as_str()) {
             x11::XStoreName(dpy, xwin, ctitle.as_ptr());
@@ -390,9 +391,25 @@ extern "win64" fn u32_message_box_a(
 
                     // OK button
                     x11::XSetForeground(dpy, gc, 0x00E1_E1E1);
-                    x11::XFillRectangle(dpy, xwin, gc, btn_x, btn_y, btn_w as c_uint, btn_h as c_uint);
+                    x11::XFillRectangle(
+                        dpy,
+                        xwin,
+                        gc,
+                        btn_x,
+                        btn_y,
+                        btn_w as c_uint,
+                        btn_h as c_uint,
+                    );
                     x11::XSetForeground(dpy, gc, 0x0060_6060);
-                    x11::XDrawRectangle(dpy, xwin, gc, btn_x, btn_y, btn_w as c_uint, btn_h as c_uint);
+                    x11::XDrawRectangle(
+                        dpy,
+                        xwin,
+                        gc,
+                        btn_x,
+                        btn_y,
+                        btn_w as c_uint,
+                        btn_h as c_uint,
+                    );
                     x11::XSetForeground(dpy, gc, 0x0000_0000);
                     x11::XDrawString(dpy, xwin, gc, btn_x + 34, btn_y + 18, ok_label.as_ptr(), 2);
                     x11::XFlush(dpy);
@@ -597,7 +614,10 @@ extern "win64" fn u32_create_window_ex_a(
 
 extern "win64" fn u32_show_window(hwnd: usize, cmd_show: i32) -> i32 {
     if trace_enabled() {
-        eprintln!("[peloader-gui] ShowWindow(hwnd=0x{:x}, cmd={})", hwnd, cmd_show);
+        eprintln!(
+            "[peloader-gui] ShowWindow(hwnd=0x{:x}, cmd={})",
+            hwnd, cmd_show
+        );
     }
     let st = state().lock().unwrap();
     if st.display == 0 {
@@ -1028,13 +1048,7 @@ extern "win64" fn gdi_set_bk_mode(hdc: usize, mode: i32) -> i32 {
     }
 }
 
-extern "win64" fn gdi_text_out_a(
-    hdc: usize,
-    x: i32,
-    y: i32,
-    text: *const c_char,
-    len: i32,
-) -> i32 {
+extern "win64" fn gdi_text_out_a(hdc: usize, x: i32, y: i32, text: *const c_char, len: i32) -> i32 {
     if text.is_null() || len <= 0 {
         return 0;
     }
@@ -1051,18 +1065,20 @@ extern "win64" fn gdi_text_out_a(
         x11::XSetForeground(dpy, dc.gc as x11::GC, dc.text_color);
         x11::XSetBackground(dpy, dc.gc as x11::GC, dc.bk_color);
         // XDrawString uses the font baseline; shift down ~14px to match Win32 top-left origin.
-        x11::XDrawString(dpy, dc.xwin, dc.gc as x11::GC, x, y + 14, text, len as c_int);
+        x11::XDrawString(
+            dpy,
+            dc.xwin,
+            dc.gc as x11::GC,
+            x,
+            y + 14,
+            text,
+            len as c_int,
+        );
     }
     1
 }
 
-extern "win64" fn gdi_rectangle(
-    hdc: usize,
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-) -> i32 {
+extern "win64" fn gdi_rectangle(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) -> i32 {
     let st = state().lock().unwrap();
     if st.display == 0 {
         return 0;

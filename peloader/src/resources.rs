@@ -25,7 +25,11 @@ fn rd32(p: usize) -> u32 {
 
 /// Start of the module's resource directory in memory.
 fn resource_root(module: usize) -> Option<usize> {
-    let base = if module == 0 { loader::get_module_handle(None) } else { module };
+    let base = if module == 0 {
+        loader::get_module_handle(None)
+    } else {
+        module
+    };
     if base == 0 || rd16(base) != 0x5A4D {
         return None;
     }
@@ -96,7 +100,12 @@ fn find_entry(root: usize, dir: usize, want: Option<&ResName>) -> Option<u32> {
 }
 
 /// Address of the IMAGE_RESOURCE_DATA_ENTRY (the HRSRC).
-fn find_resource(module: usize, rtype: &ResName, name: &ResName, lang: Option<u16>) -> Option<usize> {
+fn find_resource(
+    module: usize,
+    rtype: &ResName,
+    name: &ResName,
+    lang: Option<u16>,
+) -> Option<usize> {
     let root = resource_root(module)?;
     let t = find_entry(root, root, Some(rtype))?;
     if t & 0x8000_0000 == 0 {
@@ -141,23 +150,43 @@ pub fn load_string(module: usize, id: u32) -> Option<String> {
 }
 
 extern "win64" fn find_resource_a(module: usize, name: usize, rtype: usize) -> usize {
-    find_resource(module, &name_from_ptr(rtype, false), &name_from_ptr(name, false), None)
-        .unwrap_or_else(|| kernel32::fail(ERROR_RESOURCE_NOT_FOUND, 0))
+    find_resource(
+        module,
+        &name_from_ptr(rtype, false),
+        &name_from_ptr(name, false),
+        None,
+    )
+    .unwrap_or_else(|| kernel32::fail(ERROR_RESOURCE_NOT_FOUND, 0))
 }
 
 extern "win64" fn find_resource_w(module: usize, name: usize, rtype: usize) -> usize {
-    find_resource(module, &name_from_ptr(rtype, true), &name_from_ptr(name, true), None)
-        .unwrap_or_else(|| kernel32::fail(ERROR_RESOURCE_NOT_FOUND, 0))
+    find_resource(
+        module,
+        &name_from_ptr(rtype, true),
+        &name_from_ptr(name, true),
+        None,
+    )
+    .unwrap_or_else(|| kernel32::fail(ERROR_RESOURCE_NOT_FOUND, 0))
 }
 
 extern "win64" fn find_resource_ex_a(module: usize, rtype: usize, name: usize, lang: u16) -> usize {
-    find_resource(module, &name_from_ptr(rtype, false), &name_from_ptr(name, false), Some(lang))
-        .unwrap_or_else(|| kernel32::fail(ERROR_RESOURCE_NOT_FOUND, 0))
+    find_resource(
+        module,
+        &name_from_ptr(rtype, false),
+        &name_from_ptr(name, false),
+        Some(lang),
+    )
+    .unwrap_or_else(|| kernel32::fail(ERROR_RESOURCE_NOT_FOUND, 0))
 }
 
 extern "win64" fn find_resource_ex_w(module: usize, rtype: usize, name: usize, lang: u16) -> usize {
-    find_resource(module, &name_from_ptr(rtype, true), &name_from_ptr(name, true), Some(lang))
-        .unwrap_or_else(|| kernel32::fail(ERROR_RESOURCE_NOT_FOUND, 0))
+    find_resource(
+        module,
+        &name_from_ptr(rtype, true),
+        &name_from_ptr(name, true),
+        Some(lang),
+    )
+    .unwrap_or_else(|| kernel32::fail(ERROR_RESOURCE_NOT_FOUND, 0))
 }
 
 extern "win64" fn load_resource(module: usize, hres: usize) -> usize {
