@@ -1,4 +1,4 @@
-//! `sealflash` — Cross-platform Rust bootable USB creator for Seal Linux ISOs & raw images.
+//! `sealflash` - Cross-platform Rust bootable USB creator for Seal Linux ISOs & raw images.
 
 mod devices;
 mod flash;
@@ -6,20 +6,20 @@ mod sha256;
 
 use std::env;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process;
 
 const VERSION: &str = "0.1.0";
 
 fn print_usage() {
     println!(
-        "sealflash {} — Bootable USB creator for Seal Linux (Linux & Windows)",
+        "sealflash {} - Bootable USB creator for Seal Linux (Linux & Windows)",
         VERSION
     );
     println!();
     println!("USAGE:");
     println!(
-        "    sealflash                                            (Interactive USB flash wizard)"
+        "    sealflash [image.iso]                                (Step-by-step wizard; also: drop an ISO on sealflash.exe)"
     );
     println!(
         "    sealflash list                                       (List removable USB drives)"
@@ -63,14 +63,107 @@ fn cmd_list() {
     }
 }
 
-fn run_interactive() -> Result<(), String> {
+/// A path as typed or pasted: Windows "Copy as path" adds quotes, drag-and-drop may too.
+fn clean_path(s: &str) -> String {
+    s.trim_start_matches('\u{feff}') // byte-order mark from some Windows pipes
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .to_string()
+}
+
+/// .iso / .img files next to sealflash itself, in the current folder and in Downloads.
+fn find_images() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+    {
+        dirs.push(dir);
+    }
+    if let Ok(dir) = env::current_dir() {
+        dirs.push(dir);
+    }
+    if let Some(home) = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME")) {
+        dirs.push(PathBuf::from(home).join("Downloads"));
+    }
+    let mut found: Vec<PathBuf> = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            let ext = p
+                .extension()
+                .map(|x| x.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            if (ext == "iso" || ext == "img") && p.is_file() && !found.contains(&p) {
+                found.push(p);
+            }
+        }
+    }
+    // Seal Linux images first, newest first (an old download should not be the default).
+    found.sort_by_key(|p| {
+        let name = p
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        let modified = std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        (!name.contains("seal"), std::cmp::Reverse(modified))
+    });
+    found
+}
+
+fn choose_image() -> Result<String, String> {
+    let images = find_images();
+    if images.is_empty() {
+        let p = clean_path(&prompt(
+            "Path to the .iso file (you can drag it into this window): ",
+        ));
+        return if p.is_empty() {
+            Err("no image path provided".into())
+        } else {
+            Ok(p)
+        };
+    }
+    println!("\nImages found:");
+    for (i, p) in images.iter().enumerate() {
+        let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        println!(
+            "  {}) {}  ({:.0} MiB)",
+            i + 1,
+            p.display(),
+            size as f64 / (1024.0 * 1024.0)
+        );
+    }
+    let sel = clean_path(&prompt(
+        "Pick a number (Enter = 1, the newest), or type/drag another file's path: ",
+    ));
+    if sel.is_empty() {
+        return Ok(images[0].display().to_string());
+    }
+    match sel.parse::<usize>() {
+        Ok(n) if (1..=images.len()).contains(&n) => Ok(images[n - 1].display().to_string()),
+        _ => Ok(sel),
+    }
+}
+
+fn run_interactive(image: Option<String>) -> Result<(), String> {
     println!("==============================================================");
-    println!("  SEALFLASH {} — Seal Linux Bootable USB Creator", VERSION);
+    println!("  SEALFLASH {} - Seal Linux Bootable USB Creator", VERSION);
     println!("==============================================================");
 
-    let img_path = prompt("Path to .iso or .img file: ");
-    if img_path.is_empty() {
-        return Err("no image path provided".into());
+    let img_path = match image {
+        Some(p) => {
+            println!("Image: {}", p);
+            p
+        }
+        None => choose_image()?,
+    };
+    if !Path::new(&img_path).is_file() {
+        return Err(format!("'{}' is not a file", img_path));
     }
 
     let devs = devices::list_usb_devices();
@@ -88,7 +181,7 @@ fn run_interactive() -> Result<(), String> {
                 d.model
             );
         }
-        let sel = prompt("Select drive number (or enter path): ");
+        let sel = clean_path(&prompt("Select drive number (or enter path): "));
         if let Ok(idx) = sel.parse::<usize>() {
             if idx >= 1 && idx <= devs.len() {
                 devs[idx - 1].path.clone()
@@ -104,9 +197,14 @@ fn run_interactive() -> Result<(), String> {
         return Err("no target USB device selected".into());
     }
 
+    let label = devs
+        .iter()
+        .find(|d| d.path.eq_ignore_ascii_case(&target))
+        .map(|d| format!("{} ({}, {})", target, d.model, d.size_human()))
+        .unwrap_or_else(|| target.clone());
     println!(
-        "\nWARNING: ALL DATA ON '{}' WILL BE PERMANENTLY ERASED!",
-        target
+        "\nWARNING: ALL DATA ON {} WILL BE PERMANENTLY ERASED!",
+        label
     );
     if prompt("Type YES to flash: ") != "YES" {
         println!("Cancelled.");
@@ -149,14 +247,37 @@ fn cmd_write(args: &[String]) -> Result<(), String> {
     flash::write_image(img_path, dev_path, verify, allow_non_removable, dry_run)
 }
 
+/// True when sealflash has a console window of its own, i.e. it was double-clicked (or an
+/// ISO was dropped on it) rather than run from a terminal. That window closes as soon as
+/// sealflash exits, so the wizard waits for Enter first.
+#[cfg(windows)]
+fn own_console_window() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+    }
+    let mut ids = [0u32; 2];
+    unsafe { GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) == 1 }
+}
+
+#[cfg(not(windows))]
+fn own_console_window() -> bool {
+    false
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
-    if args.len() == 1 {
-        if let Err(e) = run_interactive() {
+    // No arguments, or one image file (an ISO dropped onto sealflash.exe): the wizard.
+    let dropped = (args.len() == 2 && Path::new(&args[1]).is_file()).then(|| args[1].clone());
+    if args.len() == 1 || dropped.is_some() {
+        let res = run_interactive(dropped);
+        if let Err(e) = &res {
             eprintln!("sealflash: {}", e);
-            process::exit(1);
         }
-        return;
+        if own_console_window() {
+            prompt("\nPress Enter to close this window...");
+        }
+        process::exit(if res.is_ok() { 0 } else { 1 });
     }
 
     let res = match args[1].as_str() {

@@ -1,0 +1,3 @@
+// Windows resources for sealflash.exe (compiled by build.rs with windres for GNU builds).
+1 ICON "seal.ico"
+1 24 "sealflash.manifest"

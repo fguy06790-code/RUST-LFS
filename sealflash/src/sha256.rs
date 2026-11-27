@@ -202,6 +202,37 @@ impl Sha256 {
     }
 }
 
+/// SHA-256 of the first `len` bytes of a disk device. Raw disks (Windows especially) only
+/// allow reads in whole sectors, so this always reads full 1 MiB blocks (the last one may be
+/// short at the end of the device) and hashes just the bytes it needs.
+pub fn hash_device_prefix<R: Read>(reader: &mut R, len: u64) -> io::Result<String> {
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1024 * 1024];
+    let mut remaining = len;
+    while remaining > 0 {
+        let mut got = 0;
+        while got < buf.len() {
+            match reader.read(&mut buf[got..])? {
+                0 => break,
+                n => got += n,
+            }
+            if got as u64 >= remaining {
+                break;
+            }
+        }
+        if got == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "device ended before expected image length",
+            ));
+        }
+        let take = (got as u64).min(remaining) as usize;
+        hasher.update(&buf[..take]);
+        remaining -= take as u64;
+    }
+    Ok(hasher.finalize_hex())
+}
+
 pub fn hash_exact_bytes<R: Read>(reader: &mut R, mut remaining: u64) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1024 * 1024];

@@ -82,7 +82,8 @@ pub fn list_usb_devices() -> Vec<UsbDevice> {
 #[cfg(target_os = "windows")]
 pub fn list_usb_devices() -> Vec<UsbDevice> {
     use std::process::Command;
-    let ps = "Get-Disk | Where-Object { $_.BusType -eq 'USB' } | ForEach-Object { \"$($_.Number)|$($_.Size)|$($_.FriendlyName)\" }";
+    // USB disks only, and never the disk Windows boots or runs from (e.g. Windows To Go).
+    let ps = "Get-Disk | Where-Object { $_.BusType -eq 'USB' -and -not $_.IsBoot -and -not $_.IsSystem } | ForEach-Object { \"$($_.Number)|$($_.Size)|$($_.FriendlyName)\" }";
     let mut out = Vec::new();
     let res = Command::new("powershell")
         .args(["-NoProfile", "-Command", ps])
@@ -167,9 +168,14 @@ pub fn prepare_device_for_write(dev_path: &str) -> Result<(), String> {
         .strip_prefix(r"\\.\physicaldrive")
     {
         if let Ok(num) = num_str.parse::<u32>() {
+            // Windows refuses raw writes into a mounted volume: dismount every volume on the
+            // drive (removing its drive letter), then delete the partition table.
+            println!("  Dismounting and clearing disk {}...", num);
             let ps = format!(
-                "Clear-Disk -Number {} -RemoveData -RemoveOEM -Confirm:$false -ErrorAction SilentlyContinue",
-                num
+                "Get-Partition -DiskNumber {n} -ErrorAction SilentlyContinue | Where-Object DriveLetter | \
+                 ForEach-Object {{ mountvol \"$($_.DriveLetter):\" /p | Out-Null }}; \
+                 Clear-Disk -Number {n} -RemoveData -RemoveOEM -Confirm:$false -ErrorAction SilentlyContinue",
+                n = num
             );
             let _ = Command::new("powershell")
                 .args(["-NoProfile", "-Command", &ps])

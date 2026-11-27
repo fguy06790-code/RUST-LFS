@@ -1,7 +1,7 @@
 //! Raw ISO/IMG block writer with live MB/s progress bar and SHA-256 readback verification.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::Instant;
 
@@ -9,6 +9,8 @@ use crate::devices;
 use crate::sha256::{self, Sha256};
 
 const CHUNK_SIZE: usize = 4 * 1024 * 1024; // 4 MiB aligned writes
+/// Raw disk writes must be whole sectors; 4096 covers both 512-byte and 4K-sector drives.
+const SECTOR: usize = 4096;
 
 fn print_progress(done: u64, total: u64, start: Instant) {
     let pct = if total > 0 {
@@ -31,6 +33,25 @@ fn print_progress(done: u64, total: u64, start: Instant) {
         mb_s
     );
     let _ = io::stdout().flush();
+}
+
+/// Reads up to `buf.len()` bytes, retrying short reads, so every chunk but the last is full.
+fn read_full(src: &mut File, buf: &mut [u8]) -> io::Result<usize> {
+    let mut got = 0;
+    while got < buf.len() {
+        match src.read(&mut buf[got..])? {
+            0 => break,
+            n => got += n,
+        }
+    }
+    Ok(got)
+}
+
+/// Zero-pads `buf[..n]` up to a whole number of sectors and returns the padded length.
+fn pad_to_sector(buf: &mut [u8], n: usize) -> usize {
+    let aligned = n.div_ceil(SECTOR) * SECTOR;
+    buf[n..aligned].fill(0);
+    aligned
 }
 
 pub fn write_image(
@@ -85,7 +106,7 @@ pub fn write_image(
     if dry_run {
         println!("[dry-run] unmount partitions on {}", device_path);
         println!(
-            "[dry-run] stream {} bytes in 4 MiB chunks -> {} + fsync",
+            "[dry-run] stream {} bytes in 4 MiB chunks -> {} (first 4 MiB last) + fsync",
             total_bytes, device_path
         );
         if verify {
@@ -112,36 +133,41 @@ pub fn write_image(
                 device_path, e
             )
         })?;
+    let write_err = |e: io::Error| format!("write error on {}: {}", device_path, e);
 
-    let mut buf = vec![0u8; CHUNK_SIZE];
-    let mut written: u64 = 0;
     let mut hasher = Sha256::new();
     let start = Instant::now();
-
     println!("==> [sealflash] Flashing image...");
-    loop {
-        let n = src
-            .read(&mut buf)
-            .map_err(|e| format!("read error: {}", e))?;
-        if n == 0 {
-            break;
-        }
-        // Pad final partial sector to 512 bytes when writing to raw Windows/Linux block devices
-        let write_len = if n % 512 != 0 {
-            let aligned = (n + 511) & !511;
-            for b in &mut buf[n..aligned] {
-                *b = 0;
-            }
-            aligned
-        } else {
-            n
-        };
 
-        dst.write_all(&buf[..write_len])
-            .map_err(|e| format!("write error on {}: {}", device_path, e))?;
-        hasher.update(&buf[..n]);
-        written += n as u64;
-        print_progress(written, total_bytes, start);
+    // The first chunk holds the partition table. It is written last, so the drive has no
+    // readable partitions while flashing: the OS cannot mount (and then lock) part of it
+    // halfway through, which is what makes raw writes fail on Windows.
+    let mut head = vec![0u8; CHUNK_SIZE];
+    let head_len = read_full(&mut src, &mut head).map_err(|e| format!("read error: {}", e))?;
+    hasher.update(&head[..head_len]);
+    let mut written = head_len as u64;
+
+    if head_len == CHUNK_SIZE {
+        dst.seek(SeekFrom::Start(CHUNK_SIZE as u64))
+            .map_err(write_err)?;
+        let mut buf = vec![0u8; CHUNK_SIZE];
+        loop {
+            let n = read_full(&mut src, &mut buf).map_err(|e| format!("read error: {}", e))?;
+            if n == 0 {
+                break;
+            }
+            let write_len = pad_to_sector(&mut buf, n);
+            dst.write_all(&buf[..write_len]).map_err(write_err)?;
+            hasher.update(&buf[..n]);
+            written += n as u64;
+            print_progress(written, total_bytes, start);
+        }
+        dst.seek(SeekFrom::Start(0)).map_err(write_err)?;
+    }
+    let head_write = pad_to_sector(&mut head, head_len);
+    dst.write_all(&head[..head_write]).map_err(write_err)?;
+    if head_len < CHUNK_SIZE {
+        print_progress(written, total_bytes, start); // small image: the loop never ran
     }
     println!();
 
@@ -160,12 +186,12 @@ pub fn write_image(
         );
         let mut dev_in = File::open(device_path)
             .map_err(|e| format!("failed reopening {} for verification: {}", device_path, e))?;
-        let dev_hash = sha256::hash_exact_bytes(&mut dev_in, total_bytes)
+        let dev_hash = sha256::hash_device_prefix(&mut dev_in, total_bytes)
             .map_err(|e| format!("verification read failed: {}", e))?;
         println!("  USB    SHA-256: {}", dev_hash);
         if src_hash != dev_hash {
             return Err(
-                "SHA-256 MISMATCH! USB write may be corrupted — re-flash or try another drive."
+                "SHA-256 MISMATCH! USB write may be corrupted - re-flash or try another drive."
                     .into(),
             );
         }
@@ -201,14 +227,43 @@ pub fn verify_image(image_path: &Path, device_path: &str) -> Result<(), String> 
             device_path, e
         )
     })?;
-    let dev_hash = sha256::hash_exact_bytes(&mut dev, total)
+    let dev_hash = sha256::hash_device_prefix(&mut dev, total)
         .map_err(|e| format!("device hash failed: {}", e))?;
     println!("  Target SHA-256: {}", dev_hash);
 
     if src_hash == dev_hash {
-        println!("==> [sealflash] MATCH — USB matches source image byte-for-byte!");
+        println!("==> [sealflash] MATCH - USB matches source image byte-for-byte!");
         Ok(())
     } else {
         Err("SHA-256 MISMATCH between image and target device.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("sealflash-{}-{}", std::process::id(), name))
+    }
+
+    /// Writing to a plain file exercises the head-last path; the result must match exactly
+    /// (plus sector padding) and verify.
+    #[test]
+    fn writes_head_last_and_verifies() {
+        for size in [1000usize, CHUNK_SIZE, CHUNK_SIZE * 2 + 12345] {
+            let img = temp(&format!("img-{}", size));
+            let out = temp(&format!("out-{}", size));
+            let data: Vec<u8> = (0..size).map(|i| (i * 31 % 251) as u8).collect();
+            std::fs::write(&img, &data).unwrap();
+            let _ = std::fs::remove_file(&out);
+            write_image(&img, out.to_str().unwrap(), true, true, false).unwrap();
+            let got = std::fs::read(&out).unwrap();
+            assert_eq!(&got[..size], &data[..], "size {}", size);
+            assert_eq!(got.len() % SECTOR, 0);
+            assert!(got[size..].iter().all(|b| *b == 0));
+            let _ = std::fs::remove_file(&img);
+            let _ = std::fs::remove_file(&out);
+        }
     }
 }

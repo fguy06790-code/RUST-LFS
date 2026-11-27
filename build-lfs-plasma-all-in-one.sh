@@ -11602,7 +11602,7 @@ panic = "abort"
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/sealflash/src"
     cat > "${_ees_dst}/sealflash/src/main.rs" << '__LFS_AIO_EOF__'
-//! `sealflash` — Cross-platform Rust bootable USB creator for Seal Linux ISOs & raw images.
+//! `sealflash` - Cross-platform Rust bootable USB creator for Seal Linux ISOs & raw images.
 
 mod devices;
 mod flash;
@@ -11610,20 +11610,20 @@ mod sha256;
 
 use std::env;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process;
 
 const VERSION: &str = "0.1.0";
 
 fn print_usage() {
     println!(
-        "sealflash {} — Bootable USB creator for Seal Linux (Linux & Windows)",
+        "sealflash {} - Bootable USB creator for Seal Linux (Linux & Windows)",
         VERSION
     );
     println!();
     println!("USAGE:");
     println!(
-        "    sealflash                                            (Interactive USB flash wizard)"
+        "    sealflash [image.iso]                                (Step-by-step wizard; also: drop an ISO on sealflash.exe)"
     );
     println!(
         "    sealflash list                                       (List removable USB drives)"
@@ -11667,14 +11667,107 @@ fn cmd_list() {
     }
 }
 
-fn run_interactive() -> Result<(), String> {
+/// A path as typed or pasted: Windows "Copy as path" adds quotes, drag-and-drop may too.
+fn clean_path(s: &str) -> String {
+    s.trim_start_matches('\u{feff}') // byte-order mark from some Windows pipes
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .to_string()
+}
+
+/// .iso / .img files next to sealflash itself, in the current folder and in Downloads.
+fn find_images() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+    {
+        dirs.push(dir);
+    }
+    if let Ok(dir) = env::current_dir() {
+        dirs.push(dir);
+    }
+    if let Some(home) = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME")) {
+        dirs.push(PathBuf::from(home).join("Downloads"));
+    }
+    let mut found: Vec<PathBuf> = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            let ext = p
+                .extension()
+                .map(|x| x.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            if (ext == "iso" || ext == "img") && p.is_file() && !found.contains(&p) {
+                found.push(p);
+            }
+        }
+    }
+    // Seal Linux images first, newest first (an old download should not be the default).
+    found.sort_by_key(|p| {
+        let name = p
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        let modified = std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        (!name.contains("seal"), std::cmp::Reverse(modified))
+    });
+    found
+}
+
+fn choose_image() -> Result<String, String> {
+    let images = find_images();
+    if images.is_empty() {
+        let p = clean_path(&prompt(
+            "Path to the .iso file (you can drag it into this window): ",
+        ));
+        return if p.is_empty() {
+            Err("no image path provided".into())
+        } else {
+            Ok(p)
+        };
+    }
+    println!("\nImages found:");
+    for (i, p) in images.iter().enumerate() {
+        let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        println!(
+            "  {}) {}  ({:.0} MiB)",
+            i + 1,
+            p.display(),
+            size as f64 / (1024.0 * 1024.0)
+        );
+    }
+    let sel = clean_path(&prompt(
+        "Pick a number (Enter = 1, the newest), or type/drag another file's path: ",
+    ));
+    if sel.is_empty() {
+        return Ok(images[0].display().to_string());
+    }
+    match sel.parse::<usize>() {
+        Ok(n) if (1..=images.len()).contains(&n) => Ok(images[n - 1].display().to_string()),
+        _ => Ok(sel),
+    }
+}
+
+fn run_interactive(image: Option<String>) -> Result<(), String> {
     println!("==============================================================");
-    println!("  SEALFLASH {} — Seal Linux Bootable USB Creator", VERSION);
+    println!("  SEALFLASH {} - Seal Linux Bootable USB Creator", VERSION);
     println!("==============================================================");
 
-    let img_path = prompt("Path to .iso or .img file: ");
-    if img_path.is_empty() {
-        return Err("no image path provided".into());
+    let img_path = match image {
+        Some(p) => {
+            println!("Image: {}", p);
+            p
+        }
+        None => choose_image()?,
+    };
+    if !Path::new(&img_path).is_file() {
+        return Err(format!("'{}' is not a file", img_path));
     }
 
     let devs = devices::list_usb_devices();
@@ -11692,7 +11785,7 @@ fn run_interactive() -> Result<(), String> {
                 d.model
             );
         }
-        let sel = prompt("Select drive number (or enter path): ");
+        let sel = clean_path(&prompt("Select drive number (or enter path): "));
         if let Ok(idx) = sel.parse::<usize>() {
             if idx >= 1 && idx <= devs.len() {
                 devs[idx - 1].path.clone()
@@ -11708,9 +11801,14 @@ fn run_interactive() -> Result<(), String> {
         return Err("no target USB device selected".into());
     }
 
+    let label = devs
+        .iter()
+        .find(|d| d.path.eq_ignore_ascii_case(&target))
+        .map(|d| format!("{} ({}, {})", target, d.model, d.size_human()))
+        .unwrap_or_else(|| target.clone());
     println!(
-        "\nWARNING: ALL DATA ON '{}' WILL BE PERMANENTLY ERASED!",
-        target
+        "\nWARNING: ALL DATA ON {} WILL BE PERMANENTLY ERASED!",
+        label
     );
     if prompt("Type YES to flash: ") != "YES" {
         println!("Cancelled.");
@@ -11753,14 +11851,37 @@ fn cmd_write(args: &[String]) -> Result<(), String> {
     flash::write_image(img_path, dev_path, verify, allow_non_removable, dry_run)
 }
 
+/// True when sealflash has a console window of its own, i.e. it was double-clicked (or an
+/// ISO was dropped on it) rather than run from a terminal. That window closes as soon as
+/// sealflash exits, so the wizard waits for Enter first.
+#[cfg(windows)]
+fn own_console_window() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+    }
+    let mut ids = [0u32; 2];
+    unsafe { GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) == 1 }
+}
+
+#[cfg(not(windows))]
+fn own_console_window() -> bool {
+    false
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
-    if args.len() == 1 {
-        if let Err(e) = run_interactive() {
+    // No arguments, or one image file (an ISO dropped onto sealflash.exe): the wizard.
+    let dropped = (args.len() == 2 && Path::new(&args[1]).is_file()).then(|| args[1].clone());
+    if args.len() == 1 || dropped.is_some() {
+        let res = run_interactive(dropped);
+        if let Err(e) = &res {
             eprintln!("sealflash: {}", e);
-            process::exit(1);
         }
-        return;
+        if own_console_window() {
+            prompt("\nPress Enter to close this window...");
+        }
+        process::exit(if res.is_ok() { 0 } else { 1 });
     }
 
     let res = match args[1].as_str() {
@@ -11882,7 +12003,8 @@ pub fn list_usb_devices() -> Vec<UsbDevice> {
 #[cfg(target_os = "windows")]
 pub fn list_usb_devices() -> Vec<UsbDevice> {
     use std::process::Command;
-    let ps = "Get-Disk | Where-Object { $_.BusType -eq 'USB' } | ForEach-Object { \"$($_.Number)|$($_.Size)|$($_.FriendlyName)\" }";
+    // USB disks only, and never the disk Windows boots or runs from (e.g. Windows To Go).
+    let ps = "Get-Disk | Where-Object { $_.BusType -eq 'USB' -and -not $_.IsBoot -and -not $_.IsSystem } | ForEach-Object { \"$($_.Number)|$($_.Size)|$($_.FriendlyName)\" }";
     let mut out = Vec::new();
     let res = Command::new("powershell")
         .args(["-NoProfile", "-Command", ps])
@@ -11967,9 +12089,14 @@ pub fn prepare_device_for_write(dev_path: &str) -> Result<(), String> {
         .strip_prefix(r"\\.\physicaldrive")
     {
         if let Ok(num) = num_str.parse::<u32>() {
+            // Windows refuses raw writes into a mounted volume: dismount every volume on the
+            // drive (removing its drive letter), then delete the partition table.
+            println!("  Dismounting and clearing disk {}...", num);
             let ps = format!(
-                "Clear-Disk -Number {} -RemoveData -RemoveOEM -Confirm:$false -ErrorAction SilentlyContinue",
-                num
+                "Get-Partition -DiskNumber {n} -ErrorAction SilentlyContinue | Where-Object DriveLetter | \
+                 ForEach-Object {{ mountvol \"$($_.DriveLetter):\" /p | Out-Null }}; \
+                 Clear-Disk -Number {n} -RemoveData -RemoveOEM -Confirm:$false -ErrorAction SilentlyContinue",
+                n = num
             );
             let _ = Command::new("powershell")
                 .args(["-NoProfile", "-Command", &ps])
@@ -11989,7 +12116,7 @@ __LFS_AIO_EOF__
 //! Raw ISO/IMG block writer with live MB/s progress bar and SHA-256 readback verification.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::Instant;
 
@@ -11997,6 +12124,8 @@ use crate::devices;
 use crate::sha256::{self, Sha256};
 
 const CHUNK_SIZE: usize = 4 * 1024 * 1024; // 4 MiB aligned writes
+/// Raw disk writes must be whole sectors; 4096 covers both 512-byte and 4K-sector drives.
+const SECTOR: usize = 4096;
 
 fn print_progress(done: u64, total: u64, start: Instant) {
     let pct = if total > 0 {
@@ -12019,6 +12148,25 @@ fn print_progress(done: u64, total: u64, start: Instant) {
         mb_s
     );
     let _ = io::stdout().flush();
+}
+
+/// Reads up to `buf.len()` bytes, retrying short reads, so every chunk but the last is full.
+fn read_full(src: &mut File, buf: &mut [u8]) -> io::Result<usize> {
+    let mut got = 0;
+    while got < buf.len() {
+        match src.read(&mut buf[got..])? {
+            0 => break,
+            n => got += n,
+        }
+    }
+    Ok(got)
+}
+
+/// Zero-pads `buf[..n]` up to a whole number of sectors and returns the padded length.
+fn pad_to_sector(buf: &mut [u8], n: usize) -> usize {
+    let aligned = n.div_ceil(SECTOR) * SECTOR;
+    buf[n..aligned].fill(0);
+    aligned
 }
 
 pub fn write_image(
@@ -12073,7 +12221,7 @@ pub fn write_image(
     if dry_run {
         println!("[dry-run] unmount partitions on {}", device_path);
         println!(
-            "[dry-run] stream {} bytes in 4 MiB chunks -> {} + fsync",
+            "[dry-run] stream {} bytes in 4 MiB chunks -> {} (first 4 MiB last) + fsync",
             total_bytes, device_path
         );
         if verify {
@@ -12100,36 +12248,41 @@ pub fn write_image(
                 device_path, e
             )
         })?;
+    let write_err = |e: io::Error| format!("write error on {}: {}", device_path, e);
 
-    let mut buf = vec![0u8; CHUNK_SIZE];
-    let mut written: u64 = 0;
     let mut hasher = Sha256::new();
     let start = Instant::now();
-
     println!("==> [sealflash] Flashing image...");
-    loop {
-        let n = src
-            .read(&mut buf)
-            .map_err(|e| format!("read error: {}", e))?;
-        if n == 0 {
-            break;
-        }
-        // Pad final partial sector to 512 bytes when writing to raw Windows/Linux block devices
-        let write_len = if n % 512 != 0 {
-            let aligned = (n + 511) & !511;
-            for b in &mut buf[n..aligned] {
-                *b = 0;
-            }
-            aligned
-        } else {
-            n
-        };
 
-        dst.write_all(&buf[..write_len])
-            .map_err(|e| format!("write error on {}: {}", device_path, e))?;
-        hasher.update(&buf[..n]);
-        written += n as u64;
-        print_progress(written, total_bytes, start);
+    // The first chunk holds the partition table. It is written last, so the drive has no
+    // readable partitions while flashing: the OS cannot mount (and then lock) part of it
+    // halfway through, which is what makes raw writes fail on Windows.
+    let mut head = vec![0u8; CHUNK_SIZE];
+    let head_len = read_full(&mut src, &mut head).map_err(|e| format!("read error: {}", e))?;
+    hasher.update(&head[..head_len]);
+    let mut written = head_len as u64;
+
+    if head_len == CHUNK_SIZE {
+        dst.seek(SeekFrom::Start(CHUNK_SIZE as u64))
+            .map_err(write_err)?;
+        let mut buf = vec![0u8; CHUNK_SIZE];
+        loop {
+            let n = read_full(&mut src, &mut buf).map_err(|e| format!("read error: {}", e))?;
+            if n == 0 {
+                break;
+            }
+            let write_len = pad_to_sector(&mut buf, n);
+            dst.write_all(&buf[..write_len]).map_err(write_err)?;
+            hasher.update(&buf[..n]);
+            written += n as u64;
+            print_progress(written, total_bytes, start);
+        }
+        dst.seek(SeekFrom::Start(0)).map_err(write_err)?;
+    }
+    let head_write = pad_to_sector(&mut head, head_len);
+    dst.write_all(&head[..head_write]).map_err(write_err)?;
+    if head_len < CHUNK_SIZE {
+        print_progress(written, total_bytes, start); // small image: the loop never ran
     }
     println!();
 
@@ -12148,12 +12301,12 @@ pub fn write_image(
         );
         let mut dev_in = File::open(device_path)
             .map_err(|e| format!("failed reopening {} for verification: {}", device_path, e))?;
-        let dev_hash = sha256::hash_exact_bytes(&mut dev_in, total_bytes)
+        let dev_hash = sha256::hash_device_prefix(&mut dev_in, total_bytes)
             .map_err(|e| format!("verification read failed: {}", e))?;
         println!("  USB    SHA-256: {}", dev_hash);
         if src_hash != dev_hash {
             return Err(
-                "SHA-256 MISMATCH! USB write may be corrupted — re-flash or try another drive."
+                "SHA-256 MISMATCH! USB write may be corrupted - re-flash or try another drive."
                     .into(),
             );
         }
@@ -12189,15 +12342,44 @@ pub fn verify_image(image_path: &Path, device_path: &str) -> Result<(), String> 
             device_path, e
         )
     })?;
-    let dev_hash = sha256::hash_exact_bytes(&mut dev, total)
+    let dev_hash = sha256::hash_device_prefix(&mut dev, total)
         .map_err(|e| format!("device hash failed: {}", e))?;
     println!("  Target SHA-256: {}", dev_hash);
 
     if src_hash == dev_hash {
-        println!("==> [sealflash] MATCH — USB matches source image byte-for-byte!");
+        println!("==> [sealflash] MATCH - USB matches source image byte-for-byte!");
         Ok(())
     } else {
         Err("SHA-256 MISMATCH between image and target device.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("sealflash-{}-{}", std::process::id(), name))
+    }
+
+    /// Writing to a plain file exercises the head-last path; the result must match exactly
+    /// (plus sector padding) and verify.
+    #[test]
+    fn writes_head_last_and_verifies() {
+        for size in [1000usize, CHUNK_SIZE, CHUNK_SIZE * 2 + 12345] {
+            let img = temp(&format!("img-{}", size));
+            let out = temp(&format!("out-{}", size));
+            let data: Vec<u8> = (0..size).map(|i| (i * 31 % 251) as u8).collect();
+            std::fs::write(&img, &data).unwrap();
+            let _ = std::fs::remove_file(&out);
+            write_image(&img, out.to_str().unwrap(), true, true, false).unwrap();
+            let got = std::fs::read(&out).unwrap();
+            assert_eq!(&got[..size], &data[..], "size {}", size);
+            assert_eq!(got.len() % SECTOR, 0);
+            assert!(got[size..].iter().all(|b| *b == 0));
+            let _ = std::fs::remove_file(&img);
+            let _ = std::fs::remove_file(&out);
+        }
     }
 }
 __LFS_AIO_EOF__
@@ -12405,6 +12587,37 @@ impl Sha256 {
         }
         out
     }
+}
+
+/// SHA-256 of the first `len` bytes of a disk device. Raw disks (Windows especially) only
+/// allow reads in whole sectors, so this always reads full 1 MiB blocks (the last one may be
+/// short at the end of the device) and hashes just the bytes it needs.
+pub fn hash_device_prefix<R: Read>(reader: &mut R, len: u64) -> io::Result<String> {
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1024 * 1024];
+    let mut remaining = len;
+    while remaining > 0 {
+        let mut got = 0;
+        while got < buf.len() {
+            match reader.read(&mut buf[got..])? {
+                0 => break,
+                n => got += n,
+            }
+            if got as u64 >= remaining {
+                break;
+            }
+        }
+        if got == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "device ended before expected image length",
+            ));
+        }
+        let take = (got as u64).min(remaining) as usize;
+        hasher.update(&buf[..take]);
+        remaining -= take as u64;
+    }
+    Ok(hasher.finalize_hex())
 }
 
 pub fn hash_exact_bytes<R: Read>(reader: &mut R, mut remaining: u64) -> io::Result<String> {
