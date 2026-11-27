@@ -4,7 +4,7 @@
 //!   - Parses `\EFI\SealBoot\sealboot.conf` from the EFI System Partition (ESP)
 //!   - Auto-detects Linux kernels (`\vmlinuz`), GRUB (`\EFI\SealLinux\grubx64.efi`),
 //!     and Windows Boot Manager (`\EFI\Microsoft\Boot\bootmgfw.efi`)
-//!   - Renders the Seal Linux hexagonal crystal emblem via UEFI GOP + interactive boot menu
+//!   - Draws the Seal Linux logo (the seal) via UEFI GOP next to an interactive boot menu
 //!   - Boots Linux kernels natively via EFI Stub (`LoadImage` + UTF-16 `load_options` + `StartImage`)
 //!     and chainloads Windows / GRUB seamlessly
 
@@ -51,7 +51,7 @@ fn load_config(bs: *mut EfiBootServices, root: *mut EfiFileProtocol) -> BootConf
     if cfg.count == 0 {
         if fs::file_exists(root, "\\vmlinuz") {
             cfg.push(BootEntry::image(
-                "Seal Linux 0.1.0 (EFI Stub — KDE Plasma)",
+                "Seal Linux 0.1.0 (EFI Stub - KDE Plasma)",
                 "\\vmlinuz",
                 "root=LABEL=SEALROOT initrd=\\initrd.img rw quiet",
             ));
@@ -94,16 +94,28 @@ fn load_config(bs: *mut EfiBootServices, root: *mut EfiFileProtocol) -> BootConf
     cfg
 }
 
+/// `n` in decimal, written into `buf` (no allocator in UEFI).
+fn format_u32(mut n: u32, buf: &mut [u8; 10]) -> &str {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    core::str::from_utf8(&buf[i..]).unwrap_or("?")
+}
+
 fn draw_countdown(con_out: *mut EfiSimpleTextOutputProtocol, row: usize, countdown: Option<u32>) {
     unsafe {
         ((*con_out).set_cursor_position)(con_out, 2, row);
         if let Some(secs) = countdown {
             ((*con_out).set_attribute)(con_out, ATTR_YELLOW_ON_BLACK);
             print_ascii(con_out, "Auto-booting default entry in ");
-            let digit = [b'0' + (secs.min(9) as u8)];
-            if let Ok(s) = core::str::from_utf8(&digit) {
-                print_ascii(con_out, s);
-            }
+            let mut digits = [0u8; 10];
+            print_ascii(con_out, format_u32(secs, &mut digits));
             print_ascii(con_out, "s...        ");
         } else {
             ((*con_out).set_attribute)(con_out, ATTR_GRAY_ON_BLACK);
@@ -123,22 +135,22 @@ fn draw_menu(
         ((*con_out).set_attribute)(con_out, ATTR_WHITE_ON_BLACK);
         ((*con_out).clear_screen)(con_out);
         ((*con_out).enable_cursor)(con_out, false);
-        ((*con_out).set_cursor_position)(con_out, 2, 1);
         ((*con_out).set_attribute)(con_out, ATTR_CYAN_ON_BLACK);
     }
 
-    print_ascii(
-        con_out,
-        "========================================================\n",
-    );
-    print_ascii(
-        con_out,
-        "  SEALBOOT 0.1.0 — Seal Linux UEFI Boot Manager (Rust)\n",
-    );
-    print_ascii(
-        con_out,
-        "========================================================\n\n",
-    );
+    // The UEFI text console only shows ASCII; each header line is placed at column 2.
+    const RULE: &str = "======================================================";
+    for (row, text) in [
+        RULE,
+        "SEALBOOT 0.1.0 - Seal Linux UEFI Boot Manager (Rust)",
+        RULE,
+    ]
+    .iter()
+    .enumerate()
+    {
+        unsafe { ((*con_out).set_cursor_position)(con_out, 2, 1 + row) };
+        print_ascii(con_out, text);
+    }
 
     for (i, entry) in cfg.entries.iter().take(cfg.count).enumerate() {
         unsafe {
@@ -206,7 +218,7 @@ fn boot_efi_entry(
             unsafe { ((*con_out).set_attribute)(con_out, ATTR_YELLOW_ON_BLACK) };
             print_ascii(
                 con_out,
-                "sealboot: ERROR — file not found on EFI System Partition!\n",
+                "sealboot: ERROR - file not found on EFI System Partition!\n",
             );
             print_ascii(con_out, "Press any key to return to menu...\n");
             return 1;
@@ -316,7 +328,14 @@ pub unsafe extern "efiapi" fn efi_main(
 
     let cfg = load_config(bs, root);
     let mut selected: usize = 0;
-    let mut timer: Option<u32> = if cfg.timeout_secs > 0 {
+    // Auto-boot only when there is something to boot: with only "Reboot System" and
+    // "Power Off" left, the countdown would restart the machine over and over.
+    let has_bootable = cfg
+        .entries
+        .iter()
+        .take(cfg.count)
+        .any(|e| !matches!(e.kind, EntryKind::Reboot | EntryKind::Shutdown));
+    let mut timer: Option<u32> = if cfg.timeout_secs > 0 && has_bootable {
         Some(cfg.timeout_secs)
     } else {
         None

@@ -75,7 +75,7 @@ fn print_help() {
     println!("        panels: display | audio | network | bluetooth | power | appearance | keyboard | datetime | users | sddm | about");
     println!("    seal-settings display [list|set|scale|rotate|primary|enable|disable|brightness|nightlight|gui]");
     println!("    seal-settings audio [status|volume <0-150%>|mute|gui]");
-    println!("    seal-settings network [status|wifi <on|off>|scan|connect <ssid> <pass>|saved|forget <name>|gui]");
+    println!("    seal-settings network [status|wifi <on|off>|scan|connect <ssid> [pass]|saved|forget <name>|gui]");
     println!("    seal-settings bluetooth [status|on|off|scan|gui]");
     println!("    seal-settings power [status|profile <performance|balanced|power-saver>|gui]");
     println!("    seal-settings customize [status|widgets <on|off|edit>|dock <bottom|left|right>|browser [app]|icons <theme>|rice-reset|baloo <on|off>|effects <lite|full>|gui]");
@@ -114,6 +114,44 @@ fn capture_cmd(prog: &str, args: &[&str]) -> Option<String> {
         Some(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
         None
+    }
+}
+
+/// Connects to a Wi-Fi network without putting the password on any command line, where
+/// every user on the machine could read it (`ps`, /proc/<pid>/cmdline).
+///
+/// No password given: nmcli asks for it itself, with hidden typing (open networks just
+/// connect). Password given: it is written to nmcli's standard input (`--ask` mode).
+fn wifi_connect(ssid: &str, password: Option<&str>) -> i32 {
+    let args = ["--ask", "device", "wifi", "connect", ssid];
+    let Some(pass) = password else {
+        return run_cmd("nmcli", &args);
+    };
+    eprintln!(
+        "note: a password typed on the command line stays in your shell history; \
+         next time leave it out and type it when asked."
+    );
+    let child = Command::new("nmcli")
+        .args(args)
+        .stdin(process::Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("seal-settings: failed to run nmcli: {}", e);
+            return 1;
+        }
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        // nmcli reads the secret as one line; a failed write shows up as nmcli's own error.
+        let _ = writeln!(stdin, "{}", pass);
+    }
+    match child.wait() {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(e) => {
+            eprintln!("seal-settings: nmcli failed: {}", e);
+            1
+        }
     }
 }
 
@@ -496,18 +534,16 @@ fn cmd_network(args: &[String]) -> i32 {
             }
         }
         "connect" => {
-            if args.len() < 3 {
-                eprintln!("Usage: seal-settings network connect <SSID> <password>");
+            if args.len() < 2 {
+                eprintln!("Usage: seal-settings network connect <SSID> [password]");
+                eprintln!("       (leave the password out to type it hidden)");
                 return 2;
             }
-            if has_cmd("nmcli") {
-                return run_cmd(
-                    "nmcli",
-                    &["device", "wifi", "connect", &args[1], "password", &args[2]],
-                );
+            if !has_cmd("nmcli") {
+                eprintln!("seal-settings: NetworkManager (`nmcli`) not installed.");
+                return 1;
             }
-            eprintln!("seal-settings: NetworkManager (`nmcli`) not installed.");
-            1
+            wifi_connect(&args[1], args.get(2).map(|s| s.as_str()))
         }
         "saved" | "connections" => {
             if has_cmd("nmcli") {
@@ -529,7 +565,7 @@ fn cmd_network(args: &[String]) -> i32 {
         }
         "gui" => cmd_gui(Some("network")),
         _ => {
-            eprintln!("Usage: seal-settings network [status|wifi <on|off>|scan|connect <ssid> <pass>|saved|forget <name>|gui]");
+            eprintln!("Usage: seal-settings network [status|wifi <on|off>|scan|connect <ssid> [pass]|saved|forget <name>|gui]");
             2
         }
     }
@@ -1668,8 +1704,15 @@ fn run_interactive_menu() {
             }
             "3" => {
                 let _ = cmd_network(&["status".into()]);
-                let sub = prompt("Action (enter=back, `scan`, `connect <ssid> <pass>`, `gui`): ");
-                if !sub.is_empty() {
+                let sub = prompt("Action (enter=back, `scan`, `connect`, `gui`): ");
+                if sub == "connect" || sub.starts_with("connect ") {
+                    // Ask for the name on its own line (names can contain spaces); nmcli then
+                    // asks for the password with hidden typing.
+                    let ssid = prompt("Wi-Fi network name: ");
+                    if !ssid.is_empty() && has_cmd("nmcli") {
+                        let _ = wifi_connect(&ssid, None);
+                    }
+                } else if !sub.is_empty() {
                     let parts: Vec<String> =
                         sub.split_whitespace().map(|s| s.to_string()).collect();
                     let _ = cmd_network(&parts);

@@ -4822,7 +4822,7 @@ fn print_help() {
     println!("        panels: display | audio | network | bluetooth | power | appearance | keyboard | datetime | users | sddm | about");
     println!("    seal-settings display [list|set|scale|rotate|primary|enable|disable|brightness|nightlight|gui]");
     println!("    seal-settings audio [status|volume <0-150%>|mute|gui]");
-    println!("    seal-settings network [status|wifi <on|off>|scan|connect <ssid> <pass>|saved|forget <name>|gui]");
+    println!("    seal-settings network [status|wifi <on|off>|scan|connect <ssid> [pass]|saved|forget <name>|gui]");
     println!("    seal-settings bluetooth [status|on|off|scan|gui]");
     println!("    seal-settings power [status|profile <performance|balanced|power-saver>|gui]");
     println!("    seal-settings customize [status|widgets <on|off|edit>|dock <bottom|left|right>|browser [app]|icons <theme>|rice-reset|baloo <on|off>|effects <lite|full>|gui]");
@@ -4861,6 +4861,44 @@ fn capture_cmd(prog: &str, args: &[&str]) -> Option<String> {
         Some(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
         None
+    }
+}
+
+/// Connects to a Wi-Fi network without putting the password on any command line, where
+/// every user on the machine could read it (`ps`, /proc/<pid>/cmdline).
+///
+/// No password given: nmcli asks for it itself, with hidden typing (open networks just
+/// connect). Password given: it is written to nmcli's standard input (`--ask` mode).
+fn wifi_connect(ssid: &str, password: Option<&str>) -> i32 {
+    let args = ["--ask", "device", "wifi", "connect", ssid];
+    let Some(pass) = password else {
+        return run_cmd("nmcli", &args);
+    };
+    eprintln!(
+        "note: a password typed on the command line stays in your shell history; \
+         next time leave it out and type it when asked."
+    );
+    let child = Command::new("nmcli")
+        .args(args)
+        .stdin(process::Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("seal-settings: failed to run nmcli: {}", e);
+            return 1;
+        }
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        // nmcli reads the secret as one line; a failed write shows up as nmcli's own error.
+        let _ = writeln!(stdin, "{}", pass);
+    }
+    match child.wait() {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(e) => {
+            eprintln!("seal-settings: nmcli failed: {}", e);
+            1
+        }
     }
 }
 
@@ -5243,18 +5281,16 @@ fn cmd_network(args: &[String]) -> i32 {
             }
         }
         "connect" => {
-            if args.len() < 3 {
-                eprintln!("Usage: seal-settings network connect <SSID> <password>");
+            if args.len() < 2 {
+                eprintln!("Usage: seal-settings network connect <SSID> [password]");
+                eprintln!("       (leave the password out to type it hidden)");
                 return 2;
             }
-            if has_cmd("nmcli") {
-                return run_cmd(
-                    "nmcli",
-                    &["device", "wifi", "connect", &args[1], "password", &args[2]],
-                );
+            if !has_cmd("nmcli") {
+                eprintln!("seal-settings: NetworkManager (`nmcli`) not installed.");
+                return 1;
             }
-            eprintln!("seal-settings: NetworkManager (`nmcli`) not installed.");
-            1
+            wifi_connect(&args[1], args.get(2).map(|s| s.as_str()))
         }
         "saved" | "connections" => {
             if has_cmd("nmcli") {
@@ -5276,7 +5312,7 @@ fn cmd_network(args: &[String]) -> i32 {
         }
         "gui" => cmd_gui(Some("network")),
         _ => {
-            eprintln!("Usage: seal-settings network [status|wifi <on|off>|scan|connect <ssid> <pass>|saved|forget <name>|gui]");
+            eprintln!("Usage: seal-settings network [status|wifi <on|off>|scan|connect <ssid> [pass]|saved|forget <name>|gui]");
             2
         }
     }
@@ -6415,8 +6451,15 @@ fn run_interactive_menu() {
             }
             "3" => {
                 let _ = cmd_network(&["status".into()]);
-                let sub = prompt("Action (enter=back, `scan`, `connect <ssid> <pass>`, `gui`): ");
-                if !sub.is_empty() {
+                let sub = prompt("Action (enter=back, `scan`, `connect`, `gui`): ");
+                if sub == "connect" || sub.starts_with("connect ") {
+                    // Ask for the name on its own line (names can contain spaces); nmcli then
+                    // asks for the password with hidden typing.
+                    let ssid = prompt("Wi-Fi network name: ");
+                    if !ssid.is_empty() && has_cmd("nmcli") {
+                        let _ = wifi_connect(&ssid, None);
+                    }
+                } else if !sub.is_empty() {
                     let parts: Vec<String> =
                         sub.split_whitespace().map(|s| s.to_string()).collect();
                     let _ = cmd_network(&parts);
@@ -12409,7 +12452,7 @@ __LFS_AIO_EOF__
 //!   - Parses `\EFI\SealBoot\sealboot.conf` from the EFI System Partition (ESP)
 //!   - Auto-detects Linux kernels (`\vmlinuz`), GRUB (`\EFI\SealLinux\grubx64.efi`),
 //!     and Windows Boot Manager (`\EFI\Microsoft\Boot\bootmgfw.efi`)
-//!   - Renders the Seal Linux hexagonal crystal emblem via UEFI GOP + interactive boot menu
+//!   - Draws the Seal Linux logo (the seal) via UEFI GOP next to an interactive boot menu
 //!   - Boots Linux kernels natively via EFI Stub (`LoadImage` + UTF-16 `load_options` + `StartImage`)
 //!     and chainloads Windows / GRUB seamlessly
 
@@ -12456,7 +12499,7 @@ fn load_config(bs: *mut EfiBootServices, root: *mut EfiFileProtocol) -> BootConf
     if cfg.count == 0 {
         if fs::file_exists(root, "\\vmlinuz") {
             cfg.push(BootEntry::image(
-                "Seal Linux 0.1.0 (EFI Stub — KDE Plasma)",
+                "Seal Linux 0.1.0 (EFI Stub - KDE Plasma)",
                 "\\vmlinuz",
                 "root=LABEL=SEALROOT initrd=\\initrd.img rw quiet",
             ));
@@ -12499,16 +12542,28 @@ fn load_config(bs: *mut EfiBootServices, root: *mut EfiFileProtocol) -> BootConf
     cfg
 }
 
+/// `n` in decimal, written into `buf` (no allocator in UEFI).
+fn format_u32(mut n: u32, buf: &mut [u8; 10]) -> &str {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    core::str::from_utf8(&buf[i..]).unwrap_or("?")
+}
+
 fn draw_countdown(con_out: *mut EfiSimpleTextOutputProtocol, row: usize, countdown: Option<u32>) {
     unsafe {
         ((*con_out).set_cursor_position)(con_out, 2, row);
         if let Some(secs) = countdown {
             ((*con_out).set_attribute)(con_out, ATTR_YELLOW_ON_BLACK);
             print_ascii(con_out, "Auto-booting default entry in ");
-            let digit = [b'0' + (secs.min(9) as u8)];
-            if let Ok(s) = core::str::from_utf8(&digit) {
-                print_ascii(con_out, s);
-            }
+            let mut digits = [0u8; 10];
+            print_ascii(con_out, format_u32(secs, &mut digits));
             print_ascii(con_out, "s...        ");
         } else {
             ((*con_out).set_attribute)(con_out, ATTR_GRAY_ON_BLACK);
@@ -12528,22 +12583,22 @@ fn draw_menu(
         ((*con_out).set_attribute)(con_out, ATTR_WHITE_ON_BLACK);
         ((*con_out).clear_screen)(con_out);
         ((*con_out).enable_cursor)(con_out, false);
-        ((*con_out).set_cursor_position)(con_out, 2, 1);
         ((*con_out).set_attribute)(con_out, ATTR_CYAN_ON_BLACK);
     }
 
-    print_ascii(
-        con_out,
-        "========================================================\n",
-    );
-    print_ascii(
-        con_out,
-        "  SEALBOOT 0.1.0 — Seal Linux UEFI Boot Manager (Rust)\n",
-    );
-    print_ascii(
-        con_out,
-        "========================================================\n\n",
-    );
+    // The UEFI text console only shows ASCII; each header line is placed at column 2.
+    const RULE: &str = "======================================================";
+    for (row, text) in [
+        RULE,
+        "SEALBOOT 0.1.0 - Seal Linux UEFI Boot Manager (Rust)",
+        RULE,
+    ]
+    .iter()
+    .enumerate()
+    {
+        unsafe { ((*con_out).set_cursor_position)(con_out, 2, 1 + row) };
+        print_ascii(con_out, text);
+    }
 
     for (i, entry) in cfg.entries.iter().take(cfg.count).enumerate() {
         unsafe {
@@ -12611,7 +12666,7 @@ fn boot_efi_entry(
             unsafe { ((*con_out).set_attribute)(con_out, ATTR_YELLOW_ON_BLACK) };
             print_ascii(
                 con_out,
-                "sealboot: ERROR — file not found on EFI System Partition!\n",
+                "sealboot: ERROR - file not found on EFI System Partition!\n",
             );
             print_ascii(con_out, "Press any key to return to menu...\n");
             return 1;
@@ -12721,7 +12776,14 @@ pub unsafe extern "efiapi" fn efi_main(
 
     let cfg = load_config(bs, root);
     let mut selected: usize = 0;
-    let mut timer: Option<u32> = if cfg.timeout_secs > 0 {
+    // Auto-boot only when there is something to boot: with only "Reboot System" and
+    // "Power Off" left, the countdown would restart the machine over and over.
+    let has_bootable = cfg
+        .entries
+        .iter()
+        .take(cfg.count)
+        .any(|e| !matches!(e.kind, EntryKind::Reboot | EntryKind::Shutdown));
+    let mut timer: Option<u32> = if cfg.timeout_secs > 0 && has_bootable {
         Some(cfg.timeout_secs)
     } else {
         None
@@ -13407,8 +13469,8 @@ fn parse_u32(s: &str) -> Option<u32> {
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/sealboot/src"
     cat > "${_ees_dst}/sealboot/src/gop.rs" << '__LFS_AIO_EOF__'
-//! UEFI Graphics Output Protocol (GOP) renderer that draws the Seal Linux
-//! Arctic hexagonal crystal crest & copper diamond accents directly in the framebuffer.
+//! UEFI Graphics Output Protocol (GOP) renderer: draws the Seal Linux logo (the seal on a
+//! white disc) in the top-right corner of the framebuffer, blended over what is there.
 
 use core::ffi::c_void;
 use core::ptr;
@@ -13416,6 +13478,14 @@ use core::ptr;
 use crate::uefi::{
     EfiBootServices, EfiGraphicsOutputProtocol, EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, EFI_SUCCESS,
 };
+
+/// Width and height of the logo bitmap (see tools/gen_sealboot_logo.py).
+const LOGO_SIZE: i32 = 128;
+/// The logo as raw RGBA pixels, row by row, generated from branding/seal-logo.png.
+static LOGO_RGBA: &[u8; (LOGO_SIZE * LOGO_SIZE * 4) as usize] = include_bytes!("seal_logo.rgba");
+
+/// Space between the logo and the screen edges, in pixels.
+const MARGIN: i32 = 36;
 
 struct Framebuffer {
     base: *mut u32,
@@ -13434,91 +13504,53 @@ impl Framebuffer {
         }
     }
 
-    fn put_pixel(&self, x: i32, y: i32, color: u32) {
-        if x >= 0 && y >= 0 && x < self.width && y < self.height {
-            let idx = (y as isize) * (self.stride as isize) + (x as isize);
-            unsafe {
-                ptr::write_volatile(self.base.offset(idx), color);
-            }
+    fn unpack_color(&self, px: u32) -> (u8, u8, u8) {
+        let (hi, mid, lo) = ((px >> 16) as u8, (px >> 8) as u8, px as u8);
+        if self.is_bgr {
+            (hi, mid, lo)
+        } else {
+            (lo, mid, hi)
         }
     }
 
-    fn fill_diamond(&self, cx: i32, cy: i32, radius: i32, color: u32) {
-        for dy in -radius..=radius {
-            let span = radius - dy.abs();
-            for dx in -span..=span {
-                self.put_pixel(cx + dx, cy + dy, color);
-            }
-        }
+    fn index(&self, x: i32, y: i32) -> Option<isize> {
+        (x >= 0 && y >= 0 && x < self.width && y < self.height)
+            .then(|| (y as isize) * (self.stride as isize) + (x as isize))
     }
 
-    fn fill_circle(&self, cx: i32, cy: i32, r: i32, color: u32) {
-        let r2 = r * r;
-        for dy in -r..=r {
-            for dx in -r..=r {
-                if dx * dx + dy * dy <= r2 {
-                    self.put_pixel(cx + dx, cy + dy, color);
-                }
-            }
-        }
-    }
-
-    /// Draws the Seal Linux hexagonal crystal emblem in the top-right corner of the UEFI display.
-    fn draw_seal_badge(&self) {
-        let rad = 58;
-        let cx = self.width - rad - 44;
-        let cy = rad + 36;
-        if cx < 100 || cy < 60 {
+    /// Blends an RGBA pixel over the framebuffer pixel at (x, y).
+    fn blend_pixel(&self, x: i32, y: i32, r: u8, g: u8, b: u8, a: u8) {
+        let Some(idx) = self.index(x, y) else {
+            return;
+        };
+        if a == 0 {
             return;
         }
+        let color = if a == 255 {
+            self.pack_color(r, g, b)
+        } else {
+            let old = unsafe { ptr::read_volatile(self.base.offset(idx)) };
+            let (or, og, ob) = self.unpack_color(old);
+            let mix = |new: u8, old: u8| -> u8 {
+                ((new as u32 * a as u32 + old as u32 * (255 - a as u32) + 127) / 255) as u8
+            };
+            self.pack_color(mix(r, or), mix(g, og), mix(b, ob))
+        };
+        unsafe { ptr::write_volatile(self.base.offset(idx), color) };
+    }
 
-        let navy = self.pack_color(0x0F, 0x17, 0x2A);
-        let cyan = self.pack_color(0x38, 0xBD, 0xF8);
-        let deep_cyan = self.pack_color(0x02, 0x84, 0xC7);
-        let white = self.pack_color(0xF8, 0xFA, 0xFC);
-        let copper = self.pack_color(0xF9, 0x73, 0x16);
-
-        // Flat-top / pointy-top hexagon test: max(|dx|, |dx|/2 + |dy|*0.866) <= R
-        for dy in -rad..=rad {
-            for dx in -rad..=rad {
-                let ax = dx.abs();
-                let ay = dy.abs();
-                // Integer approximation: sqrt(3)/2 ~= 866 / 1000
-                let d_hex = (ax * 1000).max(ax * 500 + ay * 866);
-                if d_hex <= rad * 1000 {
-                    if d_hex >= (rad - 7) * 1000 {
-                        let col = if dx + dy > 0 { deep_cyan } else { cyan };
-                        self.put_pixel(cx + dx, cy + dy, col);
-                    } else {
-                        self.put_pixel(cx + dx, cy + dy, navy);
-                    }
-                }
-            }
+    /// Draws the seal logo in the top-right corner (skipped on screens too small for it).
+    fn draw_logo(&self) {
+        let left = self.width - LOGO_SIZE - MARGIN;
+        let top = MARGIN;
+        if left < 320 || self.height < LOGO_SIZE + 2 * MARGIN {
+            return;
         }
-
-        // Inner circular emblem ring
-        let ring_o = 40 * 40;
-        let ring_i = 34 * 34;
-        for dy in -40..=40 {
-            for dx in -40..=40 {
-                let d2 = dx * dx + dy * dy;
-                if d2 <= ring_o && d2 >= ring_i {
-                    self.put_pixel(cx + dx, cy + dy, white);
-                }
-            }
+        for (i, &[r, g, b, a]) in LOGO_RGBA.as_chunks::<4>().0.iter().enumerate() {
+            let x = left + (i as i32 % LOGO_SIZE);
+            let y = top + (i as i32 / LOGO_SIZE);
+            self.blend_pixel(x, y, r, g, b, a);
         }
-
-        // Minimalist curving seal silhouette inside the ring
-        self.fill_circle(cx + 8, cy - 12, 9, white);
-        self.fill_circle(cx + 4, cy + 4, 13, white);
-        self.fill_circle(cx - 10, cy + 12, 11, white);
-        self.fill_circle(cx - 16, cy - 2, 7, cyan);
-        self.fill_circle(cx + 10, cy - 14, 2, navy);
-
-        // Three Rust-copper crystalline diamond accents (top, bottom, right)
-        self.fill_diamond(cx, cy - 38, 7, copper);
-        self.fill_diamond(cx, cy + 38, 7, copper);
-        self.fill_diamond(cx + 38, cy, 6, copper);
     }
 }
 
@@ -13547,6 +13579,7 @@ pub fn draw_seal_crest(bs: *mut EfiBootServices) {
 
     let fb_base = unsafe { (*mode).frame_buffer_base };
     let pixel_fmt = unsafe { (*info).pixel_format };
+    // 0 = RGB, 1 = BGR (8 bits each); bitmask and blt-only modes have no direct framebuffer.
     if fb_base == 0 || (pixel_fmt != 0 && pixel_fmt != 1) {
         return;
     }
@@ -13558,7 +13591,7 @@ pub fn draw_seal_crest(bs: *mut EfiBootServices) {
         stride: unsafe { (*info).pixels_per_scan_line as i32 },
         is_bgr: pixel_fmt == 1,
     };
-    fb.draw_seal_badge();
+    fb.draw_logo();
 }
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/sealboot"
@@ -32554,23 +32587,24 @@ fn load_native_dll(key: &str, path: &Path, trace: bool) -> Result<usize, String>
         );
         reg.order.push(key.to_string());
     }
-    nt::register_module(base, image.size, entry, &path_win);
 
     if let Err(e) = image
         .resolve_imports(&pe, trace)
         .and_then(|_| image.apply_protections(&pe))
     {
+        // `image` is unmapped when it drops here, so forget the module everywhere.
         let mut reg = modules().lock().unwrap();
         reg.by_name.remove(key);
         reg.order.retain(|k| k != key);
         return Err(e);
     }
+    // Only now in PEB->Ldr: the loader lists have no removal, and a failed load is unmapped.
+    nt::register_module(base, image.size, entry, &path_win);
     let callbacks = image.setup_tls(&pe);
     if let Some(m) = modules().lock().unwrap().by_name.get_mut(key) {
         m.tls_callbacks = callbacks.clone();
     }
     // The mapping lives for the whole process (IAT / GetProcAddress pointers).
-    let size = image.size;
     core::mem::forget(image);
 
     run_tls_callbacks(&callbacks, base, DLL_PROCESS_ATTACH);
@@ -32599,7 +32633,6 @@ fn load_native_dll(key: &str, path: &Path, trace: bool) -> Result<usize, String>
     if let Some(m) = modules().lock().unwrap().by_name.get_mut(key) {
         m.attached = true;
     }
-    let _ = size;
     Ok(base)
 }
 
@@ -32903,12 +32936,12 @@ impl LoadedImage {
                     sec.name, va, image.size
                 ));
             }
-            if raw_size == 0 {
+            // Nothing in the file for this section (uninitialized data, or a broken header
+            // pointing past the end of the file): it stays zero-filled.
+            if raw_size == 0 || raw_off >= raw.len() {
                 continue;
             }
-            let copy_len = raw_size
-                .min(image.size - va)
-                .min(raw.len().saturating_sub(raw_off));
+            let copy_len = raw_size.min(image.size - va).min(raw.len() - raw_off);
             unsafe {
                 core::ptr::copy_nonoverlapping(
                     raw.as_ptr().add(raw_off),
@@ -33163,17 +33196,51 @@ impl LoadedImage {
         Ok(())
     }
 
+    /// True when the `len` bytes at address `addr` lie inside this image.
+    fn contains(&self, addr: usize, len: usize) -> bool {
+        let base = self.base as usize;
+        addr >= base
+            && addr
+                .checked_add(len)
+                .is_some_and(|end| end <= base + self.size)
+    }
+
     /// The image's TLS template (raw data copied into each thread's TLS block).
+    ///
+    /// The directory holds absolute addresses that peloader copies from and writes to, so
+    /// each is checked to lie inside the image; broken parts are dropped with a warning
+    /// instead of crashing peloader.
     fn tls_template(&self, pe: &PeFile) -> Option<nt::TlsTemplate> {
+        /// Larger zero-fill areas than this are certainly a broken header.
+        const MAX_ZERO_FILL: usize = 64 << 20;
         let d = pe.data_dir(IMAGE_DIRECTORY_ENTRY_TLS)?;
         let t = d.virtual_address as usize;
         let start = self.read_u64(t).ok()? as usize;
         let end = self.read_u64(t + 8).ok()? as usize;
-        let index_va = self.read_u64(t + 16).ok()? as usize;
-        let zero_fill = self.read_u32(t + 32).ok()? as usize;
+        let mut index_va = self.read_u64(t + 16).ok()? as usize;
+        let mut zero_fill = self.read_u32(t + 32).ok()? as usize;
+        let mut raw_len = end.saturating_sub(start);
+        if raw_len > 0 && !self.contains(start, raw_len) {
+            eprintln!(
+                "[peloader] warning: TLS data 0x{start:x}..0x{end:x} is outside the image; ignored"
+            );
+            raw_len = 0;
+        }
+        if index_va != 0 && !self.contains(index_va, 4) {
+            eprintln!(
+                "[peloader] warning: TLS index slot 0x{index_va:x} is outside the image; ignored"
+            );
+            index_va = 0;
+        }
+        if zero_fill > MAX_ZERO_FILL {
+            eprintln!(
+                "[peloader] warning: TLS zero-fill of {zero_fill} bytes is not plausible; ignored"
+            );
+            zero_fill = 0;
+        }
         Some(nt::TlsTemplate {
             raw_start: start,
-            raw_len: end.saturating_sub(start),
+            raw_len,
             zero_fill,
             index_slot: index_va,
         })
@@ -33188,9 +33255,8 @@ impl LoadedImage {
         let Ok(list) = self.read_u64(t + 24) else {
             return out;
         };
-        let base = self.base as usize;
         let mut p = list as usize;
-        while p >= base && p + 8 <= base + self.size {
+        while self.contains(p, 8) {
             let cb = unsafe { core::ptr::read_unaligned(p as *const u64) } as usize;
             if cb == 0 {
                 break;
@@ -33454,6 +33520,46 @@ pub fn missing_imports(pe: &PeFile, raw: &[u8]) -> Vec<String> {
         }
     }
     missing
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Corrupted programs must never make the parser or the `--check` / `--info` readers
+    /// panic: they read untrusted files, so every bad offset has to end in a clean "no".
+    #[test]
+    fn corrupted_programs_do_not_panic() {
+        let good = include_bytes!("../../tests/hello_dll.exe");
+        assert!(PeFile::parse(good).is_ok());
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..2000 {
+            let mut bad = good.to_vec();
+            // Mostly hit the headers (offsets, sizes, directories), sometimes anywhere.
+            let span = if round % 4 == 0 {
+                bad.len()
+            } else {
+                0x400.min(bad.len())
+            };
+            for _ in 0..1 + next() % 8 {
+                let at = (next() as usize) % span;
+                bad[at] = next() as u8;
+            }
+            if round % 50 == 0 {
+                bad.truncate((next() as usize) % good.len());
+            }
+            if let Ok(pe) = PeFile::parse(&bad) {
+                let _ = describe_imports(&pe, &bad);
+                let _ = missing_imports(&pe, &bad);
+            }
+        }
+    }
 }
 __LFS_AIO_EOF__
     mkdir -p "${_ees_dst}/peloader/src"

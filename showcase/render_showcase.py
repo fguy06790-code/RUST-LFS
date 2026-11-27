@@ -4,7 +4,7 @@ Seal Linux — HD Showcase Video Generator (zero pip dependencies)
 
 Renders a smooth 960x540 @ 20 FPS TrueColor Motion-JPEG (.avi) showcase video
 compositing:
-  - The exact Seal Linux hexagonal crystal logo (`branding/seal-logo.jpg`),
+  - The exact Seal Linux seal logo (`branding/seal-logo.jpg`),
     featured in SealBoot, installer, top menu bar, dock Start Menu,
     Neofetch image output inside Konsole, and closing title card
   - The matching Seal Linux Arctic wallpaper (`branding/seal-wallpaper.jpg`)
@@ -256,8 +256,8 @@ def draw_seal_logo_square(cr, logo_entry, x: float, y: float, size: float, radiu
     stroke_rounded(cr, x, y, size, size, radius, (0.0, 0.90, 1.0, 0.65), 1.4)
 
 
-def draw_hex_logo(cr, logo_entry, cx: float, cy: float, radius: float, glow: float = 1.0):
-    """Draw the exact Seal Linux logo clipped to a glowing Arctic hexagon."""
+def draw_boot_logo(cr, logo_entry, cx: float, cy: float, radius: float, glow: float = 1.0):
+    """Draw the seal on a white disc with a soft glow, as the real SealBoot menu draws it."""
     surf, _buf, lw, lh = logo_entry
     pat = libcairo.cairo_pattern_create_radial(cx, cy, radius * 0.4, cx, cy, radius * 1.48)
     libcairo.cairo_pattern_add_color_stop_rgba(pat, 0.0, 0.0, 0.90, 1.0, 0.38 * glow)
@@ -267,33 +267,19 @@ def draw_hex_logo(cr, logo_entry, cx: float, cy: float, radius: float, glow: flo
     libcairo.cairo_fill(cr)
     libcairo.cairo_pattern_destroy(pat)
 
-    def hex_path(rad):
-        libcairo.cairo_new_path(cr)
-        for i in range(6):
-            ang = math.radians(60 * i - 90)
-            px = cx + rad * math.cos(ang)
-            py = cy + rad * math.sin(ang)
-            if i == 0:
-                libcairo.cairo_move_to(cr, px, py)
-            else:
-                libcairo.cairo_line_to(cr, px, py)
-        libcairo.cairo_close_path(cr)
-
     libcairo.cairo_save(cr)
-    hex_path(radius)
+    libcairo.cairo_new_path(cr)
+    libcairo.cairo_arc(cr, cx, cy, radius, 0, 2 * math.pi)
+    libcairo.cairo_set_source_rgba(cr, 0.973, 0.980, 0.988, 1.0)
+    libcairo.cairo_fill_preserve(cr)
     libcairo.cairo_clip(cr)
-    # Crop slightly inward (1.36x) so the hexagonal seal crest fills the hex nicely
-    scale = (radius * 2.55) / lw
+    # The seal fills ~78% of the disc, like sealboot's bitmap.
+    scale = (radius * 1.56) / lw
     libcairo.cairo_translate(cr, cx - (lw / 2) * scale, cy - (lh / 2) * scale)
     libcairo.cairo_scale(cr, scale, scale)
     libcairo.cairo_set_source_surface(cr, surf, 0, 0)
     libcairo.cairo_paint(cr)
     libcairo.cairo_restore(cr)
-
-    hex_path(radius)
-    libcairo.cairo_set_source_rgba(cr, 0.0, 0.90, 1.0, 0.92)
-    libcairo.cairo_set_line_width(cr, 2.0)
-    libcairo.cairo_stroke(cr)
 
 
 def draw_circle_logo(cr, logo_entry, cx: float, cy: float, radius: float):
@@ -478,7 +464,7 @@ def render_scene_1_sealboot(cr, logo_entry, t: float):
     libcairo.cairo_pattern_destroy(pat)
 
     pulse = 0.8 + 0.2 * math.sin(t * 4.0)
-    draw_hex_logo(cr, logo_entry, W / 2, 114, 58, glow=pulse)
+    draw_boot_logo(cr, logo_entry, W / 2, 114, 58, glow=pulse)
 
     draw_text(cr, "SEAL LINUX  •  SealBoot UEFI 2.10", 0, 190, "DejaVu Sans Bold 18", (0.94, 0.99, 1.0, 0.98), align=1, width=W)
     draw_text(cr, "Custom #![no_std] x86_64 Rust Bootloader  (BOOTX64.EFI)", 0, 220, "DejaVu Sans Mono 9.5", (0.36, 0.88, 0.95, 0.88), align=1, width=W)

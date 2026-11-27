@@ -164,7 +164,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       fillRR(x, y, sz, sz, radius, null, 'rgba(0, 229, 255, 0.65)', 1.4);
     }
 
-    function drawHexLogo(cx, cy, rad, glow = 1.0) {
+    // The seal on a white disc with a soft glow, as the real SealBoot menu draws it.
+    function drawBootLogo(cx, cy, rad, glow = 1.0) {
       ctx.save();
       const g = ctx.createRadialGradient(cx, cy, rad * 0.35, cx, cy, rad * 1.5);
       g.addColorStop(0, `rgba(0, 229, 255, ${0.38 * glow})`);
@@ -172,28 +173,15 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       ctx.fillStyle = g;
       ctx.beginPath(); ctx.arc(cx, cy, rad * 1.5, 0, Math.PI * 2); ctx.fill();
 
-      const hex = (r) => {
-        ctx.beginPath();
-        for (let i = 0; i < 6; i++) {
-          const a = (Math.PI / 180) * (60 * i - 90);
-          const px = cx + r * Math.cos(a), py = cy + r * Math.sin(a);
-          i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
-        }
-        ctx.closePath();
-      };
-      ctx.save();
-      hex(rad);
+      ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fill();
       ctx.clip();
       const im = imgs.logo;
       if (im && im.complete && im.naturalWidth > 0) {
-        const s = rad * 2.55;
+        const s = rad * 1.56;  // the seal fills ~78% of the disc, like sealboot's bitmap
         ctx.drawImage(im, cx - s / 2, cy - s / 2, s, s);
       }
-      ctx.restore();
-      hex(rad);
-      ctx.strokeStyle = 'rgba(0, 229, 255, 0.92)';
-      ctx.lineWidth = 2.0;
-      ctx.stroke();
       ctx.restore();
     }
 
@@ -359,7 +347,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         const bg = ctx.createLinearGradient(0, 0, 0, H);
         bg.addColorStop(0, '#070f1f'); bg.addColorStop(1, '#0d1c33');
         ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
-        drawHexLogo(W / 2, 114, 58, 0.8 + 0.2 * Math.sin(t * 4));
+        drawBootLogo(W / 2, 114, 58, 0.8 + 0.2 * Math.sin(t * 4));
         ctx.textAlign = 'center';
         ctx.font = 'bold 24px system-ui, sans-serif'; ctx.fillStyle = '#f0fcff';
         ctx.fillText('SEAL LINUX  •  SealBoot UEFI 2.10', W / 2, 208);
@@ -556,7 +544,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         const logs = [
           ['$ peloader --trace --dll-dir sys32 hello_dll.exe', '#5cf5cc'],
           ['[peloader] mapped 16384B PE32+ at 0x0000000140000000', '#c2e6fa'],
-          ['[peloader] loading external DLL \'seal_helper.dll\'', '#00e5ff'],
+          ["[peloader] loading external DLL 'seal_helper.dll'", '#00e5ff'],
           ['[peloader] calling DllMain (DLL_PROCESS_ATTACH) -> OK', '#5cf5c7'],
           ['[peloader] IAT resolved: kernel32, ntdll, seal_helper', '#c2e6fa'],
           ['Hello from Seal Linux PE32+ DLL (SealGreet OK)!', '#fff59e'],

@@ -483,23 +483,24 @@ fn load_native_dll(key: &str, path: &Path, trace: bool) -> Result<usize, String>
         );
         reg.order.push(key.to_string());
     }
-    nt::register_module(base, image.size, entry, &path_win);
 
     if let Err(e) = image
         .resolve_imports(&pe, trace)
         .and_then(|_| image.apply_protections(&pe))
     {
+        // `image` is unmapped when it drops here, so forget the module everywhere.
         let mut reg = modules().lock().unwrap();
         reg.by_name.remove(key);
         reg.order.retain(|k| k != key);
         return Err(e);
     }
+    // Only now in PEB->Ldr: the loader lists have no removal, and a failed load is unmapped.
+    nt::register_module(base, image.size, entry, &path_win);
     let callbacks = image.setup_tls(&pe);
     if let Some(m) = modules().lock().unwrap().by_name.get_mut(key) {
         m.tls_callbacks = callbacks.clone();
     }
     // The mapping lives for the whole process (IAT / GetProcAddress pointers).
-    let size = image.size;
     core::mem::forget(image);
 
     run_tls_callbacks(&callbacks, base, DLL_PROCESS_ATTACH);
@@ -528,7 +529,6 @@ fn load_native_dll(key: &str, path: &Path, trace: bool) -> Result<usize, String>
     if let Some(m) = modules().lock().unwrap().by_name.get_mut(key) {
         m.attached = true;
     }
-    let _ = size;
     Ok(base)
 }
 
@@ -832,12 +832,12 @@ impl LoadedImage {
                     sec.name, va, image.size
                 ));
             }
-            if raw_size == 0 {
+            // Nothing in the file for this section (uninitialized data, or a broken header
+            // pointing past the end of the file): it stays zero-filled.
+            if raw_size == 0 || raw_off >= raw.len() {
                 continue;
             }
-            let copy_len = raw_size
-                .min(image.size - va)
-                .min(raw.len().saturating_sub(raw_off));
+            let copy_len = raw_size.min(image.size - va).min(raw.len() - raw_off);
             unsafe {
                 core::ptr::copy_nonoverlapping(
                     raw.as_ptr().add(raw_off),
@@ -1092,17 +1092,51 @@ impl LoadedImage {
         Ok(())
     }
 
+    /// True when the `len` bytes at address `addr` lie inside this image.
+    fn contains(&self, addr: usize, len: usize) -> bool {
+        let base = self.base as usize;
+        addr >= base
+            && addr
+                .checked_add(len)
+                .is_some_and(|end| end <= base + self.size)
+    }
+
     /// The image's TLS template (raw data copied into each thread's TLS block).
+    ///
+    /// The directory holds absolute addresses that peloader copies from and writes to, so
+    /// each is checked to lie inside the image; broken parts are dropped with a warning
+    /// instead of crashing peloader.
     fn tls_template(&self, pe: &PeFile) -> Option<nt::TlsTemplate> {
+        /// Larger zero-fill areas than this are certainly a broken header.
+        const MAX_ZERO_FILL: usize = 64 << 20;
         let d = pe.data_dir(IMAGE_DIRECTORY_ENTRY_TLS)?;
         let t = d.virtual_address as usize;
         let start = self.read_u64(t).ok()? as usize;
         let end = self.read_u64(t + 8).ok()? as usize;
-        let index_va = self.read_u64(t + 16).ok()? as usize;
-        let zero_fill = self.read_u32(t + 32).ok()? as usize;
+        let mut index_va = self.read_u64(t + 16).ok()? as usize;
+        let mut zero_fill = self.read_u32(t + 32).ok()? as usize;
+        let mut raw_len = end.saturating_sub(start);
+        if raw_len > 0 && !self.contains(start, raw_len) {
+            eprintln!(
+                "[peloader] warning: TLS data 0x{start:x}..0x{end:x} is outside the image; ignored"
+            );
+            raw_len = 0;
+        }
+        if index_va != 0 && !self.contains(index_va, 4) {
+            eprintln!(
+                "[peloader] warning: TLS index slot 0x{index_va:x} is outside the image; ignored"
+            );
+            index_va = 0;
+        }
+        if zero_fill > MAX_ZERO_FILL {
+            eprintln!(
+                "[peloader] warning: TLS zero-fill of {zero_fill} bytes is not plausible; ignored"
+            );
+            zero_fill = 0;
+        }
         Some(nt::TlsTemplate {
             raw_start: start,
-            raw_len: end.saturating_sub(start),
+            raw_len,
             zero_fill,
             index_slot: index_va,
         })
@@ -1117,9 +1151,8 @@ impl LoadedImage {
         let Ok(list) = self.read_u64(t + 24) else {
             return out;
         };
-        let base = self.base as usize;
         let mut p = list as usize;
-        while p >= base && p + 8 <= base + self.size {
+        while self.contains(p, 8) {
             let cb = unsafe { core::ptr::read_unaligned(p as *const u64) } as usize;
             if cb == 0 {
                 break;
@@ -1383,4 +1416,44 @@ pub fn missing_imports(pe: &PeFile, raw: &[u8]) -> Vec<String> {
         }
     }
     missing
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Corrupted programs must never make the parser or the `--check` / `--info` readers
+    /// panic: they read untrusted files, so every bad offset has to end in a clean "no".
+    #[test]
+    fn corrupted_programs_do_not_panic() {
+        let good = include_bytes!("../../tests/hello_dll.exe");
+        assert!(PeFile::parse(good).is_ok());
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..2000 {
+            let mut bad = good.to_vec();
+            // Mostly hit the headers (offsets, sizes, directories), sometimes anywhere.
+            let span = if round % 4 == 0 {
+                bad.len()
+            } else {
+                0x400.min(bad.len())
+            };
+            for _ in 0..1 + next() % 8 {
+                let at = (next() as usize) % span;
+                bad[at] = next() as u8;
+            }
+            if round % 50 == 0 {
+                bad.truncate((next() as usize) % good.len());
+            }
+            if let Ok(pe) = PeFile::parse(&bad) {
+                let _ = describe_imports(&pe, &bad);
+                let _ = missing_imports(&pe, &bad);
+            }
+        }
+    }
 }
